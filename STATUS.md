@@ -14,7 +14,7 @@ The shell is implemented in small, independently verified batches. A task is not
 
 | Task | Scope | Status | Exit criterion |
 |---|---|---|---|
-| S00 | Independent Rust and GPUI bootstrap | IMPLEMENTED_OFFLINE | The pinned stack builds and opens an ordinary GPUI window. |
+| S00 | Independent Rust and GPUI bootstrap | ACCEPTED_LIVE | The pinned stack builds and opens an ordinary GPUI window. |
 | S01 | Layer-shell and output feasibility | NOT_STARTED | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
 | S02 | Live capture feasibility | NOT_STARTED | One live source updates and resizes, closes safely, and stops while hidden. |
 | S03 | Domain state and coordinator | NOT_STARTED | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
@@ -39,7 +39,7 @@ Recorded on 2026-11-17:
 - The packaged binary selects the pinned Mesa Intel Vulkan manifest. The Vulkan loader reports Intel Iris Xe Graphics through that manifest.
 - The GNOME Wayland smoke test exits with code 0 after opening the ordinary `rshell` xdg-shell window, setting its title and app ID, committing its surface, and requesting a graceful shutdown.
 
-User visual confirmation is still pending, so S00 remains `IMPLEMENTED_OFFLINE` instead of `ACCEPTED_LIVE`.
+The user visually confirmed that the ordinary window rendered and worked correctly. This satisfies the live acceptance requirement, so S00 is `ACCEPTED_LIVE`.
 
 ## Deferred compositor and native integration
 
