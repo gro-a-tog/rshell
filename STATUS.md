@@ -15,7 +15,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | Task | Scope | Status | Exit criterion |
 |---|---|---|---|
 | S00 | Independent Rust and GPUI bootstrap | ACCEPTED_LIVE | The pinned stack builds and opens an ordinary GPUI window. |
-| S01 | Layer-shell and output feasibility | NOT_STARTED | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
+| S01 | Layer-shell and output feasibility | IMPLEMENTED_OFFLINE | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
 | S02 | Live capture feasibility | NOT_STARTED | One live source updates and resizes, closes safely, and stops while hidden. |
 | S03 | Domain state and coordinator | NOT_STARTED | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | NOT_STARTED | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
@@ -40,6 +40,21 @@ Recorded on 2026-11-17:
 - The GNOME Wayland smoke test exits with code 0 after opening the ordinary `rshell` xdg-shell window, setting its title and app ID, committing its surface, and requesting a graceful shutdown.
 
 The user visually confirmed that the ordinary window rendered and worked correctly. This satisfies the live acceptance requirement, so S00 is `ACCEPTED_LIVE`.
+
+## S01 offline verification
+
+Recorded on 2026-11-17:
+
+- The `--layer-shell-test` harness opens an xdg-shell underlay and one layer-shell surface for each output with a stable output UUID identity.
+- Each surface uses the `rshell.layer-shell-test` namespace, a top-left anchor, a positive exclusive zone, on-demand keyboard interactivity, a transparent background, and a restricted input region.
+- The surface contains real GPUI Kit controls for click recording, activation requests, and resize requests.
+- Activation and local focus are logged as requests. The harness does not claim that compositor activation or keyboard focus succeeded.
+- Output removal is treated as hotplug. Removing the last output does not advance the session generation.
+- GPUI 0.3.11 exposes display changes but no compositor connection lifecycle signal. The harness therefore does not infer a new compositor session from output count. Reconnect after a compositor connection change remains unverified until an explicit connection signal is available.
+- `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass in the pinned development shell.
+- `nix flake check --no-build .` and `nix build .#default --no-link --print-out-paths` pass with Nixpkgs revision `1d060086d60cb76a40cf37109f979d88a5bd6396`.
+
+Live acceptance is still pending. It must verify real placement, namespace, exclusive zones, input regions, fractional scale, resize, click-through, controls, keyboard focus, focus return, output removal and re-add, teardown, and recreation. S01 is `IMPLEMENTED_OFFLINE`, not `ACCEPTED_LIVE`.
 
 ## Deferred compositor and native integration
 
