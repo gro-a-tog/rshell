@@ -7,6 +7,9 @@ mod capture;
 mod domain;
 mod layer_shell;
 mod services;
+// S05 Meniscus material tokens and motion. Consumed by S06+ views.
+#[allow(dead_code)]
+mod theme;
 
 use std::{
     cell::Cell,
