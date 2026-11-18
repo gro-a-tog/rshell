@@ -5285,6 +5285,11 @@ name = "rshell"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "image",
+ "rustix",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

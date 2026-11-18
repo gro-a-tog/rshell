@@ -1,27 +1,41 @@
 mod app;
+mod capture;
 mod layer_shell;
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 const SMOKE_TEST_DELAY: Duration = Duration::from_secs(3);
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
+const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunMode {
     Normal,
     SmokeTest,
     LayerShellTest,
+    CaptureTest,
 }
 
 fn main() {
     let mut mode = RunMode::Normal;
     let mut layer_shell_test_seconds = LAYER_SHELL_TEST_DEFAULT_SECONDS;
+    let mut capture_test_seconds = CAPTURE_TEST_DEFAULT_SECONDS;
+    let mut capture_target_app_id = None;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--smoke-test" => mode = RunMode::SmokeTest,
             "--layer-shell-test" => mode = RunMode::LayerShellTest,
+            "--capture-test" => mode = RunMode::CaptureTest,
             "--layer-shell-test-seconds" => {
                 let value = args.next().unwrap_or_else(|| {
                     eprintln!("--layer-shell-test-seconds requires a value");
@@ -32,16 +46,36 @@ fn main() {
                     std::process::exit(2);
                 });
             }
+            "--capture-test-seconds" => {
+                let value = args.next().unwrap_or_else(|| {
+                    eprintln!("--capture-test-seconds requires a value");
+                    std::process::exit(2);
+                });
+                capture_test_seconds = value.parse().unwrap_or_else(|_| {
+                    eprintln!("invalid --capture-test-seconds value: {value}");
+                    std::process::exit(2);
+                });
+            }
+            "--capture-app-id" => {
+                capture_target_app_id = Some(args.next().unwrap_or_else(|| {
+                    eprintln!("--capture-app-id requires a value");
+                    std::process::exit(2);
+                }));
+            }
             _ => {}
         }
     }
 
     let layer_shell_failed = Rc::new(Cell::new(false));
+    let capture_failed = Arc::new(AtomicBool::new(false));
+    let capture_received_frame = Arc::new(AtomicBool::new(false));
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run({
             let layer_shell_failed = layer_shell_failed.clone();
+            let capture_failed = Arc::clone(&capture_failed);
+            let capture_received_frame = Arc::clone(&capture_received_frame);
             move |cx| {
                 gpui_kit::init(cx);
 
@@ -85,11 +119,55 @@ fn main() {
                             }
                         }
                     }
+                    RunMode::CaptureTest => {
+                        let options = capture::CaptureOptions {
+                            target_app_id: capture_target_app_id,
+                        };
+                        match capture::open(
+                            cx,
+                            options,
+                            Arc::clone(&capture_failed),
+                            Arc::clone(&capture_received_frame),
+                        ) {
+                            Ok(_) => {
+                                eprintln!(
+                                    "rshell capture test: harness opened; timeout={capture_test_seconds}s"
+                                );
+                                cx.spawn(async move |cx| {
+                                    cx.background_executor()
+                                        .timer(Duration::from_secs(capture_test_seconds))
+                                        .await;
+                                    eprintln!("rshell capture test: requesting shutdown");
+                                    cx.update(|cx| cx.quit());
+                                })
+                                .detach();
+                            }
+                            Err(error) => {
+                                eprintln!("rshell capture test: {error}");
+                                capture_failed.store(true, Ordering::Release);
+                                cx.spawn(async move |cx| {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(100))
+                                        .await;
+                                    cx.update(|cx| cx.quit());
+                                })
+                                .detach();
+                            }
+                        }
+                    }
                 }
             }
         });
 
     if layer_shell_failed.get() {
+        std::process::exit(1);
+    }
+
+    if mode == RunMode::CaptureTest
+        && (capture_failed.load(Ordering::Acquire)
+            || !capture_received_frame.load(Ordering::Acquire))
+    {
+        eprintln!("rshell capture test: no verified live frame was received");
         std::process::exit(1);
     }
 

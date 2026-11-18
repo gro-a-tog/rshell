@@ -8,3 +8,8 @@ publish = false
 
 [dependencies]
 gpui-kit = "=0.9.0"
+image = { version = "=0.25.10", default-features = false }
+rustix = { version = "=1.1.6", features = ["event", "fs"] }
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
