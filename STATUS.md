@@ -19,7 +19,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S02 | Live capture feasibility | IMPLEMENTED_OFFLINE | One live source updates and resizes, closes safely, and stops while hidden. Live acceptance pending: requires a usable Hyprland session with per-window capture support. |
 | S03 | Domain state and coordinator | IMPLEMENTED_OFFLINE | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | IMPLEMENTED_OFFLINE | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
-| S05 | Meniscus materials and motion | NOT_STARTED | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
+| S05 | Meniscus materials and motion | IMPLEMENTED_OFFLINE | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
 | S06 | Top bar and keyboard behavior | NOT_STARTED | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | NOT_STARTED | Real data and actions cover missing hardware, denied operations, and daemon restarts. |
 | S08 | Controls, OSD, and inhibition | NOT_STARTED | Controls report pending, failed, and unavailable states and dismiss correctly. |
@@ -86,10 +86,26 @@ Recorded on 2026-11-18:
 - `src/services/command_server.rs` implements length-prefixed framed command messages (version + 64 KiB size cap) for the local command interface (overview, controls, notifications, float mode).
 - `serde 1.0.229` and `serde_json 1.0.154` are promoted to direct dependencies (already present in the lockfile as transitives).
 - `HyprlandError` covers socket-not-found, IO, and JSON errors as distinct variants.
-- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 35 tests, including the S04 snapshot/reconciliation cases.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 48 tests, including the S04 snapshot/reconciliation cases.
 - `services` modules are marked `allow(dead_code)` until consumed by S05+ views; `command_server` is likewise held for the S04 command path.
 
 S04 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because it is pure protocol parsing and framing; S05+ views will consume it against a live Hyprland session.
+
+## S05 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/theme.rs` resolves material tokens once and retains provenance through layered configuration (built-in, system, user, session).
+- Built-in light reference for paper, ambient glass, utility glass, frost, and droplet; dark mode is intentionally not auto-generated (the design leaves dark mode open).
+- Tokens cover colors, material density, shape, spacing, type, focus, and motion; the external workspace number stays adapter metadata, not theme identity.
+- `ControlState` (resting, hovered, focused, pressed, disabled) maps to background, border, and text colors via pure functions, testable without a display.
+- Paper is opaque; glass surfaces keep text legible over difficult wallpaper.
+- WCAG luminance and contrast helpers enforce a minimum 4.5:1 text contrast at every interaction state and at 1.0, 4/3, and 5/3 scale.
+- `src/theme/materials.rs` renders GPUI elements: paper (opaque), ambient glass, utility glass, frost, droplet, and button controls, each honoring the resolved state colors.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 48 tests, including the S05 material/state/scale cases.
+- `theme` and `materials` modules are marked `allow(dead_code)` until consumed by S06+ views.
+
+S05 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because materials are pure token resolution and GPUI element construction; live visual verification happens with S06+ views against a real display.
 
 ## Deferred compositor and native integration
 
