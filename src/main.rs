@@ -6,6 +6,7 @@ mod capture;
 #[allow(dead_code)]
 mod domain;
 mod layer_shell;
+mod services;
 
 use std::{
     cell::Cell,

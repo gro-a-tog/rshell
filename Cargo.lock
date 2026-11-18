@@ -5287,6 +5287,8 @@ dependencies = [
  "gpui-kit",
  "image",
  "rustix",
+ "serde",
+ "serde_json",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
