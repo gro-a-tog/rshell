@@ -16,7 +16,7 @@ The shell is implemented in small, independently verified batches. A task is not
 |---|---|---|---|
 | S00 | Independent Rust and GPUI bootstrap | ACCEPTED_LIVE | The pinned stack builds and opens an ordinary GPUI window. |
 | S01 | Layer-shell and output feasibility | IMPLEMENTED_OFFLINE | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
-| S02 | Live capture feasibility | NOT_STARTED | One live source updates and resizes, closes safely, and stops while hidden. |
+| S02 | Live capture feasibility | IMPLEMENTED_OFFLINE | One live source updates and resizes, closes safely, and stops while hidden. Live acceptance pending: requires a usable Hyprland session with per-window capture support. |
 | S03 | Domain state and coordinator | NOT_STARTED | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | NOT_STARTED | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
 | S05 | Meniscus materials and motion | NOT_STARTED | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
