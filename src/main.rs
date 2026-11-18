@@ -1,5 +1,10 @@
 mod app;
+// S03 plain-Rust state and coordination. Later milestones consume this API.
+#[allow(dead_code)]
+mod application;
 mod capture;
+#[allow(dead_code)]
+mod domain;
 mod layer_shell;
 
 use std::{

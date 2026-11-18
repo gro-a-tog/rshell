@@ -12,44 +12,7 @@ const SURFACE_SIZE: (f32, f32) = (800., 120.);
 const CONTROL_REGION_SIZE: (f32, f32) = (360., 72.);
 const EXCLUSIVE_ZONE: f32 = 36.;
 
-/// A stable identity for a compositor output.
-///
-/// GPUI exposes a UUID for a display. The string form keeps the domain and
-/// adapter code independent from the UUID crate while preserving the exact
-/// stable identity reported by the platform.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct OutputIdentity(String);
-
-impl OutputIdentity {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for OutputIdentity {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-/// Identifies one compositor session.
-///
-/// A session generation changes when the compositor connection is replaced.
-/// Surface state must never cross that boundary.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct SessionGeneration(u64);
-
-impl SessionGeneration {
-    pub const INITIAL: Self = Self(1);
-
-    pub fn value(self) -> u64 {
-        self.0
-    }
-}
+pub use crate::domain::{OutputIdentity, SessionGeneration};
 
 /// The key used for a per-output layer-shell surface.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

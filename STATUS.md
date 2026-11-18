@@ -17,7 +17,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S00 | Independent Rust and GPUI bootstrap | ACCEPTED_LIVE | The pinned stack builds and opens an ordinary GPUI window. |
 | S01 | Layer-shell and output feasibility | IMPLEMENTED_OFFLINE | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
 | S02 | Live capture feasibility | IMPLEMENTED_OFFLINE | One live source updates and resizes, closes safely, and stops while hidden. Live acceptance pending: requires a usable Hyprland session with per-window capture support. |
-| S03 | Domain state and coordinator | NOT_STARTED | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
+| S03 | Domain state and coordinator | IMPLEMENTED_OFFLINE | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | NOT_STARTED | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
 | S05 | Meniscus materials and motion | NOT_STARTED | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
 | S06 | Top bar and keyboard behavior | NOT_STARTED | Real bounded state and input behavior pass. |
@@ -55,6 +55,25 @@ Recorded on 2026-11-17:
 - `nix flake check --no-build .` and `nix build .#default --no-link --print-out-paths` pass with Nixpkgs revision `1d060086d60cb76a40cf37109f979d88a5bd6396`.
 
 Live acceptance is still pending. It must verify real placement, namespace, exclusive zones, input regions, fractional scale, resize, click-through, controls, keyboard focus, focus return, output removal and re-add, teardown, and recreation. S01 is `IMPLEMENTED_OFFLINE`, not `ACCEPTED_LIVE`.
+
+## S03 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/domain.rs` holds plain Rust state with no GPUI types. Identities are separate types for output, workspace, window, notification, and session generation.
+- The external workspace number is adapter metadata next to the stable `WorkspaceId`. Renumbering a workspace does not change float-mode ownership.
+- A window keeps an optional stable workspace and output reference. The compositor window address is not part of the identity.
+- Panel state is one explicit choice: closed, controls, notifications, or overview. Panels are mutually exclusive, so opening one closes the previous one and toggling the open panel closes it.
+- `ShellState` keeps only confirmed backend state. The coordinator keeps pending actions in a separate map, tagged with the session generation.
+- `Coordinator::begin_action` validates the action against confirmed state and returns a typed `ActionRequest`. A removed window or workspace is rejected with a typed `CommandError`.
+- `Coordinator::apply_result` applies a typed result. A result from an older session or for an action that is no longer pending is ignored. A failed result records the error and leaves confirmed state unchanged.
+- Reconnect advances the session generation and drops outputs, workspaces, windows, focus, float ownership, pending actions, the open panel, and the last error. Notification history is kept because the notification server owns it.
+- Notification history is bounded and replaces an entry that reuses an identity.
+- Output removal is hotplug, so it does not advance the session generation. Removing an output removes its windows.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass in the pinned development shell. The test suite has 27 tests, including the S03 lifecycle cases.
+- `domain` and `application` are marked `allow(dead_code)` for now. S04 through S12 consume this API; no production view uses it yet.
+
+S03 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because it is pure state and coordination.
 
 ## Deferred compositor and native integration
 
