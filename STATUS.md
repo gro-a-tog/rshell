@@ -18,7 +18,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S01 | Layer-shell and output feasibility | IMPLEMENTED_OFFLINE | Real output placement, exclusive zones, input regions, scale, and hotplug are verified. |
 | S02 | Live capture feasibility | IMPLEMENTED_OFFLINE | One live source updates and resizes, closes safely, and stops while hidden. Live acceptance pending: requires a usable Hyprland session with per-window capture support. |
 | S03 | Domain state and coordinator | IMPLEMENTED_OFFLINE | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
-| S04 | Hyprland adapter and local command interface | NOT_STARTED | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
+| S04 | Hyprland adapter and local command interface | IMPLEMENTED_OFFLINE | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
 | S05 | Meniscus materials and motion | NOT_STARTED | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
 | S06 | Top bar and keyboard behavior | NOT_STARTED | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | NOT_STARTED | Real data and actions cover missing hardware, denied operations, and daemon restarts. |
@@ -74,6 +74,22 @@ Recorded on 2026-11-18:
 - `domain` and `application` are marked `allow(dead_code)` for now. S04 through S12 consume this API; no production view uses it yet.
 
 S03 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because it is pure state and coordination.
+
+## S04 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/hyprland.rs` adapts Hyprland's IPC socket (`name>>json\n` lines) into typed event structures: monitor, activewindow, openwindow, closewindow, movewindow, changewindowtitle, workspace, destroyworkspace, fullscreen, and keyword.
+- Socket I/O is behind a `SocketIo` trait, so state transitions are testable without a live Hyprland session; tests use an in-memory `FakeSocket`.
+- `snapshot()` reads the initial state over the socket; `apply_line()` dispatches each event by name into domain effects (`EventEffect`) and typed `ActionRequest`s for the S03 coordinator.
+- Unknown events are tolerated and skipped; deserialization failures fall back to defaults instead of aborting the snapshot.
+- `src/services/command_server.rs` implements length-prefixed framed command messages (version + 64 KiB size cap) for the local command interface (overview, controls, notifications, float mode).
+- `serde 1.0.229` and `serde_json 1.0.154` are promoted to direct dependencies (already present in the lockfile as transitives).
+- `HyprlandError` covers socket-not-found, IO, and JSON errors as distinct variants.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 35 tests, including the S04 snapshot/reconciliation cases.
+- `services` modules are marked `allow(dead_code)` until consumed by S05+ views; `command_server` is likewise held for the S04 command path.
+
+S04 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because it is pure protocol parsing and framing; S05+ views will consume it against a live Hyprland session.
 
 ## Deferred compositor and native integration
 
