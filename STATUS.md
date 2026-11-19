@@ -20,7 +20,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S03 | Domain state and coordinator | IMPLEMENTED_OFFLINE | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | IMPLEMENTED_OFFLINE | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
 | S05 | Meniscus materials and motion | IMPLEMENTED_OFFLINE | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
-| S06 | Top bar and keyboard behavior | NOT_STARTED | Real bounded state and input behavior pass. |
+| S06 | Top bar and keyboard behavior | IMPLEMENTED_OFFLINE | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | NOT_STARTED | Real data and actions cover missing hardware, denied operations, and daemon restarts. |
 | S08 | Controls, OSD, and inhibition | NOT_STARTED | Controls report pending, failed, and unavailable states and dismiss correctly. |
 | S09 | Notifications and history | NOT_STARTED | Protocol, history, unread, and single-owner behavior pass. |
@@ -102,10 +102,25 @@ Recorded on 2026-11-18:
 - Paper is opaque; glass surfaces keep text legible over difficult wallpaper.
 - WCAG luminance and contrast helpers enforce a minimum 4.5:1 text contrast at every interaction state and at 1.0, 4/3, and 5/3 scale.
 - `src/theme/materials.rs` renders GPUI elements: paper (opaque), ambient glass, utility glass, frost, droplet, and button controls, each honoring the resolved state colors.
-- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 48 tests, including the S05 material/state/scale cases.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 57 tests, including the S05 material/state/scale cases and the S06 top bar rendering cases.
 - `theme` and `materials` modules are marked `allow(dead_code)` until consumed by S06+ views.
 
 S05 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because materials are pure token resolution and GPUI element construction; live visual verification happens with S06+ views against a real display.
+
+## S06 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/top_bar.rs` renders the top bar: workspace strip (left), bounded active-window title with ellipsis truncation (center), clock and status cluster (right).
+- The bar is built on S03 `ShellState` (workspaces, active window, focused workspace) and S05 theme tokens (paper for focused workspace, ambient glass otherwise).
+- Active-window title is truncated at 60 characters to avoid collision at narrow logical widths.
+- Workspace strip clicks dispatch through a callback that the S03 coordinator consumes as `Action::FocusWorkspace`.
+- The status surface does not implement `gpui_kit::Focusable`, so it never seizes keyboard focus by default; panels (S08) own focus when open and restore it on dismissal.
+- Clock updates via `tick()`; time is overridable in tests.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 57 tests.
+- `top_bar` is marked `allow(dead_code)` until wired into `app.rs` composition.
+
+S06 is `IMPLEMENTED_OFFLINE`. Its live acceptance (real bar placement, workspace click focus, title updates, clock, keyboard focus policy) happens with S01 layer-shell surfaces on a live Hyprland session.
 
 ## Deferred compositor and native integration
 
