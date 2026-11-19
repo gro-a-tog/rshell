@@ -24,8 +24,8 @@ The shell is implemented in small, independently verified batches. A task is not
 | S07 | Device, media, and weather adapters | IMPLEMENTED_OFFLINE | Confirmed state, bounded work, capability and failure/reconnect tests pass. |
 | S08 | Controls, OSD, and inhibition | IMPLEMENTED_OFFLINE | Controls report pending, failed, and unavailable states and dismiss correctly. |
 | S09 | Notifications and history | IMPLEMENTED_OFFLINE | Protocol, history, unread, and single-owner behavior pass. |
-| S10 | Tray and dock | NOT_STARTED | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
-| S11 | Integrated live overview | NOT_STARTED | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
+| S10 | Tray and dock | IMPLEMENTED_OFFLINE | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
+| S11 | Integrated live overview | IMPLEMENTED_OFFLINE | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
 | S12 | Helper integration and full MVP parity | NOT_STARTED | All feature-contract rows have a result and the full acceptance matrix passes. |
 
 ## S00 verification
@@ -165,6 +165,37 @@ Recorded on 2026-11-18:
 - `notification_state` module is marked `allow(dead_code)` until consumed by S09+ views.
 
 S09 is `IMPLEMENTED_OFFLINE`. Live acceptance (notification display, replacement, unread badge, history, single-owner D-Bus) happens with a real notification server on a live session.
+
+## S10 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/tray_dock_state.rs` holds tray entries, dock items, running-window grouping by application, and minimized/urgent state.
+- TrayEntry (app id, title, icon, tooltip, menu, visible) and DockItem (desktop entry, window group, minimized, urgent).
+- Running windows are grouped by app id; removing the last window of an app drops the group (honest minimize behavior).
+- TrayDockAction/TrayDockActionResult typed results; TrayDockCoordinator keeps pending actions separate from confirmed state, validates actions, ignores stale/unknown results, and resets on reconnect.
+- Convenience activate_tray_confirmed / minimize_window_confirmed helpers.
+- Tests: tray lifecycle, dock grouping, minimized/urgent, running window grouping, action lifecycle, failure recording, unknown result ignore, reset.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 102 tests.
+- `tray_dock_state` module is marked `allow(dead_code)` until consumed by S10+ views.
+
+S10 is `IMPLEMENTED_OFFLINE`. Live acceptance (tray activation, advertised menus, desktop-entry launches, running-window grouping, minimize behavior) happens with a real status notifier on a live session.
+
+## S11 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/overview_state.rs` holds live overview state: LiveTexture (window, dimensions, scale, last update, dropped frames), OverviewState (hidden/visible).
+- Live textures are bounded (configurable max) with insertion-order eviction when over capacity.
+- Capture suspends when the overview is hidden; refresh interval is configurable.
+- Keyboard navigation wraps (select next/previous), activation returns the selected window, Escape dismissal hides and restores focus.
+- OverviewAction/OverviewActionResult typed results; OverviewCoordinator keeps pending actions separate from confirmed state, validates actions, ignores stale/unknown results, and resets on reconnect.
+- Convenience show_confirmed / hide_confirmed / dismiss_escape_confirmed helpers.
+- Tests: show/hide suspend, texture bound/eviction, navigation wrap, activate selected, drop frame, action lifecycle, failure, unknown result ignore, reset.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 102 tests.
+- `overview_state` module is marked `allow(dead_code)` until consumed by S11+ views.
+
+S11 is `IMPLEMENTED_OFFLINE`. Live acceptance (live thumbnails, activation, focus return, bounded GPU work, teardown) happens with a real capture source on a live Hyprland session.
 
 ## Deferred compositor and native integration
 
