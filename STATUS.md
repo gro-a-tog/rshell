@@ -23,7 +23,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S06 | Top bar and keyboard behavior | IMPLEMENTED_OFFLINE | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | IMPLEMENTED_OFFLINE | Confirmed state, bounded work, capability and failure/reconnect tests pass. |
 | S08 | Controls, OSD, and inhibition | IMPLEMENTED_OFFLINE | Controls report pending, failed, and unavailable states and dismiss correctly. |
-| S09 | Notifications and history | NOT_STARTED | Protocol, history, unread, and single-owner behavior pass. |
+| S09 | Notifications and history | IMPLEMENTED_OFFLINE | Protocol, history, unread, and single-owner behavior pass. |
 | S10 | Tray and dock | NOT_STARTED | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
 | S11 | Integrated live overview | NOT_STARTED | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
 | S12 | Helper integration and full MVP parity | NOT_STARTED | All feature-contract rows have a result and the full acceptance matrix passes. |
@@ -150,6 +150,21 @@ Recorded on 2026-11-18:
 - `control_state` module is marked `allow(dead_code)` until consumed by S08+ views.
 
 S08 is `IMPLEMENTED_OFFLINE`. Live acceptance (control panel open/close, OSD appearance/dismissal, inhibition keep-awake) happens with S06+ views on a live session.
+
+## S09 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/notification_state.rs` holds notification server state with replacement IDs, unread state, close reasons, actions, and single-owner enforcement.
+- `NotificationServerState.upsert` replaces by identity (one entry per notification ID); `mark_read`/`mark_all_read` track unread count; `close`/`close_all` record close reasons.
+- Single-owner enforcement via `set_owner`/`owns_service` — only one process owns the notification D-Bus name.
+- `NotificationAction`/`NotificationActionResult` typed results; `NotificationCoordinator` keeps pending actions separate from confirmed state, validates actions, ignores stale/unknown results, and resets on reconnect.
+- Convenience `receive_confirmed` / `dismiss_confirmed` helpers begin + complete actions atomically.
+- Tests: upsert replacement, mark read, close reason, close all, single owner, action lifecycle, unknown result ignore, reset.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 84 tests.
+- `notification_state` module is marked `allow(dead_code)` until consumed by S09+ views.
+
+S09 is `IMPLEMENTED_OFFLINE`. Live acceptance (notification display, replacement, unread badge, history, single-owner D-Bus) happens with a real notification server on a live session.
 
 ## Deferred compositor and native integration
 
