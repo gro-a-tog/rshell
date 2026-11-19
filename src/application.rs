@@ -147,6 +147,22 @@ impl Coordinator {
         true
     }
 
+    /// Focus a workspace: validate, mutate confirmed state, and complete the
+    /// pending action in one call. Used by local UI (top bar workspace strip).
+    pub fn focus_workspace(&mut self, id: WorkspaceId) -> bool {
+        let action = Action::FocusWorkspace(id);
+        let request = match self.begin_action(action) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        let ok = self.state.set_active_workspace(id);
+        let _ = self.apply_result(ActionResult::Completed {
+            action: request.id,
+            generation: request.generation,
+        });
+        ok
+    }
+
     /// Replace the compositor session.
     ///
     /// Obsolete references, pending actions, panel selection, and errors are

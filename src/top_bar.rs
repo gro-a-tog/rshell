@@ -10,11 +10,12 @@
 //! contract (this view does not implement [`Focusable`]). Panels (S08) own
 //! focus when open and restore it on dismissal.
 
-use gpui_kit::{Div, IntoElement, div, prelude::*, px};
+use gpui_kit::{Div, Render, div, prelude::*, px};
 
-use crate::domain::{ShellState, WorkspaceId};
-use crate::theme::ControlState;
-use crate::theme::{MaterialType, Tokens};
+use crate::application::Coordinator;
+use crate::domain::WorkspaceId;
+use crate::theme::ControlState as UiState;
+use crate::theme::{MaterialType, Tokens, materials};
 
 /// Maximum active-window title length before truncation.
 const MAX_TITLE_CHARS: usize = 60;
@@ -22,19 +23,16 @@ const MAX_TITLE_CHARS: usize = 60;
 /// The top bar surface.
 pub struct TopBarView {
     tokens: Tokens,
+    coordinator: Coordinator,
     time: String,
-    on_workspace_click: Option<Box<dyn Fn(WorkspaceId) + Send + Sync>>,
 }
 
 impl TopBarView {
-    pub fn new(
-        tokens: Tokens,
-        on_workspace_click: Option<Box<dyn Fn(WorkspaceId) + Send + Sync>>,
-    ) -> Self {
+    pub fn new(tokens: Tokens, coordinator: Coordinator) -> Self {
         Self {
             tokens,
+            coordinator,
             time: current_time(),
-            on_workspace_click,
         }
     }
 
@@ -48,26 +46,27 @@ impl TopBarView {
         self.time = time.into();
     }
 
-    /// Dispatch a workspace click to the registered callback.
-    pub fn on_workspace_click(&mut self, id: WorkspaceId) {
-        if let Some(callback) = &self.on_workspace_click {
-            callback(id);
-        }
+    /// The coordinator (and hence confirmed shell state).
+    pub fn coordinator(&self) -> &Coordinator {
+        &self.coordinator
     }
 
-    /// Render the bar from the current confirmed shell state.
-    pub fn render_bar(
+    pub fn coordinator_mut(&mut self) -> &mut Coordinator {
+        &mut self.coordinator
+    }
+}
+
+impl Render for TopBarView {
+    fn render(
         &mut self,
         _window: &mut gpui_kit::Window,
-        state: &ShellState,
+        cx: &mut gpui_kit::Context<Self>,
     ) -> impl IntoElement {
         let tokens = &self.tokens;
-        let (_bg, _border, text) = crate::theme::materials::resolve_style(
-            ControlState::Resting,
-            MaterialType::Ambient,
-            tokens,
-        );
+        let (_bg, _border, text) =
+            materials::resolve_style(UiState::Resting, MaterialType::Ambient, tokens);
 
+        let state = self.coordinator.state();
         let active_window = state.focused_window().and_then(|id| state.window(id));
         let title = active_window
             .map(|w| truncate_title(w.title()))
@@ -86,13 +85,16 @@ impl TopBarView {
             .flex()
             .items_center()
             .p_4()
-            .child(self.render_workspaces(&workspaces, focused_workspace))
+            .child(self.render_workspaces(cx, &workspaces, focused_workspace))
             .child(div().flex_1().flex().items_center().child(title))
             .child(self.render_status())
     }
+}
 
+impl TopBarView {
     fn render_workspaces(
         &mut self,
+        cx: &mut gpui_kit::Context<Self>,
         workspaces: &[crate::domain::Workspace],
         focused: Option<WorkspaceId>,
     ) -> Div {
@@ -105,34 +107,45 @@ impl TopBarView {
                 .name()
                 .map(|s| s.to_owned())
                 .unwrap_or_else(|| ws.number().to_string());
-            container = container.child(self.render_workspace_button(id, label, is_focused));
+            container = container.child(self.render_workspace_button(cx, id, label, is_focused));
         }
         container
     }
 
-    /// Render one workspace strip button (static label; click wiring in piece 2).
-    fn render_workspace_button(&mut self, id: WorkspaceId, label: String, focused: bool) -> Div {
+    /// Render one workspace strip button. Clicking focuses the workspace.
+    fn render_workspace_button(
+        &mut self,
+        cx: &mut gpui_kit::Context<Self>,
+        id: WorkspaceId,
+        label: String,
+        focused: bool,
+    ) -> Div {
         let kind = if focused {
             MaterialType::Paper
         } else {
             MaterialType::Ambient
         };
         let state = if focused {
-            ControlState::Focused
+            UiState::Focused
         } else {
-            ControlState::Resting
+            UiState::Resting
         };
         let (bg, _border, text) = crate::theme::materials::resolve_style(state, kind, &self.tokens);
-        let _ = id;
 
-        div()
+        let on_click = cx.listener(move |view, _, _, _| {
+            view.coordinator_mut().focus_workspace(id);
+        });
+
+        let mut b = div()
             .bg(bg)
             .text_color(text)
             .p_2()
             .rounded(px(6.0))
             .flex()
             .items_center()
-            .child(label)
+            .child(label);
+        b.interactivity().on_click(on_click);
+        b
     }
 
     fn render_status(&self) -> impl IntoElement {
@@ -159,16 +172,6 @@ fn current_time() -> String {
     let minutes = (secs / 60) % 60;
     let hours = (secs / 3600) % 24;
     format!("{hours:02}:{minutes:02}")
-}
-
-impl gpui_kit::Render for TopBarView {
-    fn render(
-        &mut self,
-        _window: &mut gpui_kit::Window,
-        _cx: &mut gpui_kit::Context<Self>,
-    ) -> impl IntoElement {
-        div().size_full()
-    }
 }
 
 #[cfg(test)]
@@ -198,13 +201,26 @@ mod tests {
     }
 
     #[test]
-    fn workspace_styles_resolve() {
-        let tokens = Tokens::built_in();
-        let (_bg, _border, _text) = crate::theme::materials::resolve_style(
-            ControlState::Focused,
-            MaterialType::Paper,
-            &tokens,
+    fn focus_workspace_sets_active() {
+        let _tokens = Tokens::built_in();
+        let mut coordinator = Coordinator::new();
+        coordinator
+            .state_mut()
+            .add_output(crate::domain::Output::new(
+                crate::domain::OutputIdentity::new("eDP-1"),
+            ));
+        coordinator
+            .state_mut()
+            .add_workspace(crate::domain::Workspace::new(
+                crate::domain::WorkspaceId::new(1),
+                1,
+            ));
+        assert!(coordinator.focus_workspace(crate::domain::WorkspaceId::new(1)));
+        assert_eq!(
+            coordinator.state().active_workspace(),
+            Some(crate::domain::WorkspaceId::new(1))
         );
-        let _ = tokens;
+        // Unknown workspace is rejected.
+        assert!(!coordinator.focus_workspace(crate::domain::WorkspaceId::new(99)));
     }
 }

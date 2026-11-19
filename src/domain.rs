@@ -676,6 +676,15 @@ impl ShellState {
         true
     }
 
+    /// Set the active workspace. Returns false if the workspace is unknown.
+    pub fn set_active_workspace(&mut self, id: WorkspaceId) -> bool {
+        if !self.workspaces.contains_key(&id) {
+            return false;
+        }
+        self.active_workspace = Some(id);
+        true
+    }
+
     pub fn notifications(&self) -> &NotificationHistory {
         &self.notifications
     }

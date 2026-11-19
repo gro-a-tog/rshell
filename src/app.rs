@@ -1,36 +1,33 @@
 use gpui_kit::{
-    App, Context, IntoElement, Render, Size, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px,
+    App, Context, Entity, Render, Size, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px,
 };
 
 use crate::application::Coordinator;
-use crate::theme::{ControlState, MaterialType, Tokens, materials};
+use crate::theme::ControlState;
+use crate::theme::{MaterialType, Tokens, materials};
 use crate::top_bar::TopBarView;
 
 /// The rshell application root.
 ///
-/// Owns theme tokens and the S03 coordinator (confirmed shell state), and
-/// renders the S06 top bar on top of the ambient material.
+/// Owns theme tokens and the top bar view entity (which holds the S03
+/// coordinator and confirmed shell state).
 pub struct ShellApp {
     tokens: Tokens,
-    coordinator: Coordinator,
-    top_bar: TopBarView,
+    top_bar: Entity<TopBarView>,
 }
 
 impl ShellApp {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let tokens = Tokens::built_in();
-        let top_bar = TopBarView::new(tokens.clone(), None);
-        Self {
-            tokens,
-            coordinator: Coordinator::new(),
-            top_bar,
-        }
+        let coordinator = Coordinator::new();
+        let top_bar = cx.new(|_| TopBarView::new(tokens.clone(), coordinator));
+        Self { tokens, top_bar }
     }
 }
 
 impl Render for ShellApp {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .bg(materials::resolve_style(
@@ -41,7 +38,7 @@ impl Render for ShellApp {
             .0)
             .flex()
             .flex_col()
-            .child(self.top_bar.render_bar(window, self.coordinator.state()))
+            .child(self.top_bar.clone())
             .child(
                 div()
                     .flex_1()
