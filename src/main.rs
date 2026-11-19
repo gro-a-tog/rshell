@@ -10,6 +10,9 @@ mod services;
 // S05 Meniscus material tokens and motion. Consumed by S06+ views.
 #[allow(dead_code)]
 mod theme;
+// S06 top bar and keyboard behavior. Depends on S01/S03/S04/S05.
+#[allow(dead_code)]
+mod top_bar;
 
 use std::{
     cell::Cell,
