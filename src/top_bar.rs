@@ -14,6 +14,7 @@ use gpui_kit::{Div, Render, div, prelude::*, px};
 
 use crate::application::Coordinator;
 use crate::domain::WorkspaceId;
+use crate::services::overview_state::OverviewCoordinator;
 use crate::theme::ControlState as UiState;
 use crate::theme::{MaterialType, Tokens, materials};
 
@@ -24,6 +25,8 @@ const MAX_TITLE_CHARS: usize = 60;
 pub struct TopBarView {
     tokens: Tokens,
     coordinator: Coordinator,
+    overview_coordinator: OverviewCoordinator,
+    overview_visible: bool,
     time: String,
 }
 
@@ -32,6 +35,8 @@ impl TopBarView {
         Self {
             tokens,
             coordinator,
+            overview_coordinator: OverviewCoordinator::new(),
+            overview_visible: false,
             time: current_time(),
         }
     }
@@ -87,7 +92,8 @@ impl Render for TopBarView {
             .p_4()
             .child(self.render_workspaces(cx, &workspaces, focused_workspace))
             .child(div().flex_1().flex().items_center().child(title))
-            .child(self.render_status())
+            .child(self.render_status(cx))
+            .child(self.render_overview(cx))
     }
 }
 
@@ -148,8 +154,116 @@ impl TopBarView {
         b
     }
 
-    fn render_status(&self) -> impl IntoElement {
-        div().flex().gap_4().items_center().child(self.time.clone())
+    fn render_status(&mut self, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        let overview_label = if self.overview_visible {
+            "Overview ▾"
+        } else {
+            "Overview ▸"
+        };
+        let on_overview_toggle = cx.listener(move |view, _, _, _| {
+            view.overview_visible = !view.overview_visible;
+            if view.overview_visible {
+                view.overview_coordinator.show_confirmed();
+            } else {
+                view.overview_coordinator.hide_confirmed();
+            }
+        });
+        let mut overview_btn = div()
+            .bg(crate::theme::materials::resolve_style(
+                UiState::Resting,
+                MaterialType::Paper,
+                &self.tokens,
+            )
+            .0)
+            .text_color(
+                crate::theme::materials::resolve_style(
+                    UiState::Resting,
+                    MaterialType::Paper,
+                    &self.tokens,
+                )
+                .2,
+            )
+            .p_1()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .child(overview_label);
+        overview_btn.interactivity().on_click(on_overview_toggle);
+        div()
+            .flex()
+            .gap_4()
+            .items_center()
+            .child(self.time.clone())
+            .child(overview_btn)
+    }
+
+    /// Render the live overview overlay when open.
+    fn render_overview(&mut self, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        if !self.overview_visible {
+            return div();
+        }
+
+        let state = self.overview_coordinator.state();
+        let textures: Vec<_> = state.textures().collect();
+        let selected = state.selected();
+
+        let (bg, _border, text) = crate::theme::materials::resolve_style(
+            UiState::Resting,
+            MaterialType::Ambient,
+            &self.tokens,
+        );
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(bg)
+            .text_color(text)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child("Live Overview (press Escape to dismiss)")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_4()
+                    .child(format!("textures: {}", textures.len()))
+                    .child(format!(
+                        "selected: {}",
+                        selected.map(|s| s.as_str()).unwrap_or("none")
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child({
+                                let mut b = div().child("Prev");
+                                b.interactivity()
+                                    .on_click(cx.listener(move |view, _, _, _| {
+                                        view.overview_coordinator.state_mut().select_next();
+                                    }));
+                                b
+                            })
+                            .child({
+                                let mut b = div().child("Next");
+                                b.interactivity()
+                                    .on_click(cx.listener(move |view, _, _, _| {
+                                        view.overview_coordinator.state_mut().select_previous();
+                                    }));
+                                b
+                            })
+                            .child({
+                                let mut b = div().child("Activate");
+                                b.interactivity()
+                                    .on_click(cx.listener(move |view, _, _, _| {
+                                        view.overview_coordinator.state_mut().activate_selected();
+                                    }));
+                                b
+                            }),
+                    ),
+            )
     }
 }
 
