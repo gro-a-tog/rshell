@@ -3,7 +3,6 @@ use gpui_kit::{
     prelude::*, px,
 };
 
-use crate::application::Coordinator;
 use crate::theme::ControlState;
 use crate::theme::{MaterialType, Tokens, materials};
 use crate::top_bar::TopBarView;
@@ -20,8 +19,7 @@ pub struct ShellApp {
 impl ShellApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let tokens = Tokens::built_in();
-        let coordinator = Coordinator::new();
-        let top_bar = cx.new(|_| TopBarView::new(tokens.clone(), coordinator));
+        let top_bar = cx.new(|_| TopBarView::new(tokens.clone()));
         Self { tokens, top_bar }
     }
 }

@@ -13,10 +13,13 @@
 use gpui_kit::{Div, Render, div, prelude::*, px};
 
 use crate::application::Coordinator;
-use crate::domain::WorkspaceId;
+use crate::domain::{SessionGeneration, WorkspaceId};
+use crate::services::hyprland::HyprlandAdapter;
 use crate::services::overview_state::OverviewCoordinator;
-use crate::theme::ControlState as UiState;
-use crate::theme::{MaterialType, Tokens, materials};
+use crate::services::state_sync::HyprlandStateSync;
+use crate::theme::{ControlState as UiState, MaterialType, Tokens, materials};
+use std::io::{self, BufRead};
+use std::os::unix::net::UnixStream;
 
 /// Maximum active-window title length before truncation.
 const MAX_TITLE_CHARS: usize = 60;
@@ -24,17 +27,69 @@ const MAX_TITLE_CHARS: usize = 60;
 /// The top bar surface.
 pub struct TopBarView {
     tokens: Tokens,
-    coordinator: Coordinator,
+    sync: HyprlandStateSync<UnixStream>,
     overview_coordinator: OverviewCoordinator,
     overview_visible: bool,
     time: String,
 }
 
+/// Connect to the Hyprland IPC socket and take an initial snapshot.
+///
+/// Degrades gracefully to an empty state when no Hyprland instance is
+/// running (e.g. the smoke test on GNOME), so the shell always opens.
+fn hyprland_sync() -> HyprlandStateSync<UnixStream> {
+    let stream = match hyprland_socket_path().and_then(|path| UnixStream::connect(&path).ok()) {
+        Some(stream) => stream,
+        None => return empty_sync(),
+    };
+    let _ = stream.set_nonblocking(true);
+
+    let mut events = Vec::new();
+    let mut reader = io::BufReader::new(&stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
+                if let Some((name, payload)) = trimmed.split_once(">>") {
+                    events.push((name.to_owned(), payload.to_owned()));
+                }
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => break,
+        }
+    }
+    drop(reader);
+
+    let adapter = HyprlandAdapter::new(stream, SessionGeneration::INITIAL);
+    let mut sync = HyprlandStateSync::new(adapter);
+    for (name, payload) in events {
+        sync.apply_event_line(&name, &payload);
+    }
+    sync
+}
+
+/// Return an empty sync when there is no Hyprland instance to connect to.
+fn empty_sync() -> HyprlandStateSync<UnixStream> {
+    let (stream, _peer) = UnixStream::pair().expect("unix stream pair");
+    let adapter = HyprlandAdapter::new(stream, SessionGeneration::INITIAL);
+    HyprlandStateSync::new(adapter)
+}
+
+/// Resolve the Hyprland IPC socket path from environment variables.
+fn hyprland_socket_path() -> Option<String> {
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    Some(format!("{xdg}/hypr/{signature}/.socket2.sock"))
+}
+
 impl TopBarView {
-    pub fn new(tokens: Tokens, coordinator: Coordinator) -> Self {
+    pub fn new(tokens: Tokens) -> Self {
         Self {
             tokens,
-            coordinator,
+            sync: hyprland_sync(),
             overview_coordinator: OverviewCoordinator::new(),
             overview_visible: false,
             time: current_time(),
@@ -53,11 +108,11 @@ impl TopBarView {
 
     /// The coordinator (and hence confirmed shell state).
     pub fn coordinator(&self) -> &Coordinator {
-        &self.coordinator
+        self.sync.coordinator()
     }
 
     pub fn coordinator_mut(&mut self) -> &mut Coordinator {
-        &mut self.coordinator
+        self.sync.coordinator_mut()
     }
 }
 
@@ -71,7 +126,7 @@ impl Render for TopBarView {
         let (_bg, _border, text) =
             materials::resolve_style(UiState::Resting, MaterialType::Ambient, tokens);
 
-        let state = self.coordinator.state();
+        let state = self.sync.state();
         let active_window = state.focused_window().and_then(|id| state.window(id));
         let title = active_window
             .map(|w| truncate_title(w.title()))
@@ -139,7 +194,7 @@ impl TopBarView {
         let (bg, _border, text) = crate::theme::materials::resolve_style(state, kind, &self.tokens);
 
         let on_click = cx.listener(move |view, _, _, _| {
-            view.coordinator_mut().focus_workspace(id);
+            view.sync.coordinator_mut().focus_workspace(id);
         });
 
         let mut b = div()
