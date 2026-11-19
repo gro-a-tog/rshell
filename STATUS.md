@@ -22,7 +22,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S05 | Meniscus materials and motion | IMPLEMENTED_OFFLINE | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
 | S06 | Top bar and keyboard behavior | IMPLEMENTED_OFFLINE | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | IMPLEMENTED_OFFLINE | Confirmed state, bounded work, capability and failure/reconnect tests pass. |
-| S08 | Controls, OSD, and inhibition | NOT_STARTED | Controls report pending, failed, and unavailable states and dismiss correctly. |
+| S08 | Controls, OSD, and inhibition | IMPLEMENTED_OFFLINE | Controls report pending, failed, and unavailable states and dismiss correctly. |
 | S09 | Notifications and history | NOT_STARTED | Protocol, history, unread, and single-owner behavior pass. |
 | S10 | Tray and dock | NOT_STARTED | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
 | S11 | Integrated live overview | NOT_STARTED | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
@@ -136,6 +136,20 @@ Recorded on 2026-11-18:
 - `device_state` and `dbus_adapter` modules are marked `allow(dead_code)` until consumed by S08+ views.
 
 S07 is `IMPLEMENTED_OFFLINE`. Real D-Bus adapters (PipeWire volume, UPower battery, NetworkManager, BlueZ, MPRIS, weather) follow the ServiceAdapter pattern; live daemon integration and missing-hardware/denied-operation cases await a live session.
+
+## S08 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/control_state.rs` holds pure controls/OSD/inhibition state: ControlStatus (idle/pending/success/failed/unavailable), Control, OsdItem (volume/brightness/media), InhibitionState (off/on).
+- `show_osd` evicts older items of the same kind so OSD never stacks unboundedly; `dismiss_osd`/`dismiss_all_osd` dismiss correctly.
+- Inhibition is one explicit on/off choice with toggle.
+- ControlAction/ControlActionResult typed results; ControlCoordinator keeps pending actions separate from confirmed state, validates actions, ignores stale/unknown results, and resets on reconnect.
+- Tests: control status transitions, OSD eviction/dismiss, inhibition toggle, action lifecycle, failure recording, unknown result ignore, reset.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 76 tests.
+- `control_state` module is marked `allow(dead_code)` until consumed by S08+ views.
+
+S08 is `IMPLEMENTED_OFFLINE`. Live acceptance (control panel open/close, OSD appearance/dismissal, inhibition keep-awake) happens with S06+ views on a live session.
 
 ## Deferred compositor and native integration
 
