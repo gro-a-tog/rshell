@@ -126,6 +126,12 @@ impl NotificationId {
     }
 }
 
+impl fmt::Display for NotificationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.serial)
+    }
+}
+
 /// An output known to the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Output {
@@ -527,6 +533,17 @@ impl ShellState {
             .retain(|_, window| window.output.as_ref() != Some(id));
         self.clear_focus_if_window_gone();
         true
+    }
+
+    /// Set the focused flag on an existing output.
+    pub fn set_output_focused(&mut self, id: &OutputIdentity, focused: bool) -> bool {
+        match self.outputs.get_mut(id) {
+            Some(output) => {
+                output.set_focused(focused);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {

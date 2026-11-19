@@ -9,6 +9,7 @@
 //! applied through [`Coordinator::apply_result`].
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::domain::{
     Action, ActionId, ActionRequest, ActionResult, NotificationId, PanelKind, PanelState,
@@ -21,6 +22,16 @@ pub enum CommandError {
     Workspace(WorkspaceId),
     Window(WindowId),
     Notification(NotificationId),
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Workspace(id) => write!(f, "unknown workspace {id}"),
+            Self::Window(id) => write!(f, "unknown window {id}"),
+            Self::Notification(id) => write!(f, "unknown notification {id}"),
+        }
+    }
 }
 
 /// In-flight actions, kept separate from confirmed backend state.

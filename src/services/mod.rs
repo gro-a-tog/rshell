@@ -2,3 +2,4 @@
 
 pub mod command_server;
 pub mod hyprland;
+pub mod state_sync;

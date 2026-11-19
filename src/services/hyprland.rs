@@ -149,7 +149,7 @@ pub enum EventEffect {
     WorkspaceAdded(WorkspaceId),
     WorkspaceRemoved(WorkspaceId),
     WorkspaceRenumbered(WorkspaceId),
-    WindowAdded(WindowId),
+    WindowAdded(WindowId, Option<WorkspaceId>),
     WindowRemoved(WindowId),
     WindowFocused(WindowId),
     FloatChanged(WorkspaceId),
@@ -295,7 +295,7 @@ impl<S: Read + Write + SocketIo> HyprlandAdapter<S> {
         Ok(result)
     }
 
-    fn apply_line(&mut self, name: &str, payload: &str, result: &mut EventResult) {
+    pub fn apply_line(&mut self, name: &str, payload: &str, result: &mut EventResult) {
         match name {
             "monitor" => {
                 let mon: MonitorEvent = serde_json::from_str(payload).unwrap_or_default();
@@ -332,7 +332,9 @@ impl<S: Read + Write + SocketIo> HyprlandAdapter<S> {
                 };
                 let was_new = self.state.windows.insert(evt.address, info).is_none();
                 if was_new {
-                    result.effects.push(EventEffect::WindowAdded(id.clone()));
+                    result
+                        .effects
+                        .push(EventEffect::WindowAdded(id.clone(), workspace_id));
                     if let Some(ws) = workspace_id {
                         result.actions.push(ActionRequest {
                             id: ActionId::new(0),
@@ -505,7 +507,7 @@ mod tests {
         assert!(
             effects
                 .iter()
-                .any(|e| matches!(e, EventEffect::WindowAdded(_)))
+                .any(|e| matches!(e, EventEffect::WindowAdded(_, _)))
         );
         assert!(
             effects
@@ -538,7 +540,7 @@ mod tests {
             result
                 .effects
                 .iter()
-                .any(|e| matches!(e, EventEffect::WindowAdded(_)))
+                .any(|e| matches!(e, EventEffect::WindowAdded(_, _)))
         );
         assert!(
             result
