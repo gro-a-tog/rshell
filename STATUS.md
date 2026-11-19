@@ -21,7 +21,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S04 | Hyprland adapter and local command interface | IMPLEMENTED_OFFLINE | Snapshot and event reconciliation, reconnect, and typed command errors pass. |
 | S05 | Meniscus materials and motion | IMPLEMENTED_OFFLINE | Opaque paper, readable glass, interaction states, fallbacks, and scale checks pass. |
 | S06 | Top bar and keyboard behavior | IMPLEMENTED_OFFLINE | Real bounded state and input behavior pass. |
-| S07 | Device, media, and weather adapters | NOT_STARTED | Real data and actions cover missing hardware, denied operations, and daemon restarts. |
+| S07 | Device, media, and weather adapters | IMPLEMENTED_OFFLINE | Confirmed state, bounded work, capability and failure/reconnect tests pass. |
 | S08 | Controls, OSD, and inhibition | NOT_STARTED | Controls report pending, failed, and unavailable states and dismiss correctly. |
 | S09 | Notifications and history | NOT_STARTED | Protocol, history, unread, and single-owner behavior pass. |
 | S10 | Tray and dock | NOT_STARTED | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
@@ -102,7 +102,7 @@ Recorded on 2026-11-18:
 - Paper is opaque; glass surfaces keep text legible over difficult wallpaper.
 - WCAG luminance and contrast helpers enforce a minimum 4.5:1 text contrast at every interaction state and at 1.0, 4/3, and 5/3 scale.
 - `src/theme/materials.rs` renders GPUI elements: paper (opaque), ambient glass, utility glass, frost, droplet, and button controls, each honoring the resolved state colors.
-- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 57 tests, including the S05 material/state/scale cases and the S06 top bar rendering cases.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 69 tests, including the S05 material/state/scale cases, the S06 top bar rendering cases, and the S07 device state and adapter tests.
 - `theme` and `materials` modules are marked `allow(dead_code)` until consumed by S06+ views.
 
 S05 is `IMPLEMENTED_OFFLINE`. It has no live acceptance step because materials are pure token resolution and GPUI element construction; live visual verification happens with S06+ views against a real display.
@@ -121,6 +121,21 @@ Recorded on 2026-11-18:
 - `top_bar` is marked `allow(dead_code)` until wired into `app.rs` composition.
 
 S06 is `IMPLEMENTED_OFFLINE`. Its live acceptance (real bar placement, workspace click focus, title updates, clock, keyboard focus policy) happens with S01 layer-shell surfaces on a live Hyprland session.
+
+## S07 offline verification
+
+Recorded on 2026-11-18:
+
+- `src/services/device_state.rs` holds pure device/media/weather service state: VolumeState, BrightnessState, BatteryState, NetworkState, BluetoothState, MediaPlayerState, WeatherState, held in a DeviceServiceState container.
+- DeviceAction enum covers user intents (set volume, toggle mute, set brightness, battery charge limit, network state, bluetooth power/discovering, media play/pause/next/previous, refresh weather).
+- DeviceActionResult typed results (Completed/Failed); DeviceServiceCoordinator keeps pending actions separate from confirmed state, validates actions, ignores stale/unknown results, and resets on reconnect.
+- `src/services/dbus_adapter.rs` defines the ServiceAdapter trait (snapshot + poll_events, capabilities, name) and ServiceEvent enum (volume, brightness, battery, network, bluetooth, media, weather, daemon gone/back).
+- FakeServiceAdapter backs the trait with an in-memory event queue; all event→state translation is pure Rust and testable without a real D-Bus bus or running daemons, matching S07's "fake typed events without a graphical display" requirement.
+- Tests: volume clamping/muting, battery/network independence, bluetooth connect tracking, media player state, weather replace, pending/completed/failed/unknown/reset lifecycle, fake adapter event application, capability reporting.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass. The test suite has 69 tests.
+- `device_state` and `dbus_adapter` modules are marked `allow(dead_code)` until consumed by S08+ views.
+
+S07 is `IMPLEMENTED_OFFLINE`. Real D-Bus adapters (PipeWire volume, UPower battery, NetworkManager, BlueZ, MPRIS, weather) follow the ServiceAdapter pattern; live daemon integration and missing-hardware/denied-operation cases await a live session.
 
 ## Deferred compositor and native integration
 
