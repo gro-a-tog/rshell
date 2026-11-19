@@ -80,7 +80,7 @@ pub enum NetworkType {
 }
 
 /// Network state per interface.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InterfaceState {
     Connected,
     Disconnected,
