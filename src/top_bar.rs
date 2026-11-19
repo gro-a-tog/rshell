@@ -13,7 +13,8 @@
 use gpui_kit::{Div, IntoElement, div, prelude::*, px};
 
 use crate::domain::{ShellState, WorkspaceId};
-use crate::theme::{ControlState, MaterialType, Tokens};
+use crate::theme::ControlState;
+use crate::theme::{MaterialType, Tokens};
 
 /// Maximum active-window title length before truncation.
 const MAX_TITLE_CHARS: usize = 60;
@@ -58,7 +59,6 @@ impl TopBarView {
     pub fn render_bar(
         &mut self,
         _window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Self>,
         state: &ShellState,
     ) -> impl IntoElement {
         let tokens = &self.tokens;
@@ -86,14 +86,13 @@ impl TopBarView {
             .flex()
             .items_center()
             .p_4()
-            .child(self.render_workspaces(cx, &workspaces, focused_workspace))
+            .child(self.render_workspaces(&workspaces, focused_workspace))
             .child(div().flex_1().flex().items_center().child(title))
             .child(self.render_status())
     }
 
     fn render_workspaces(
         &mut self,
-        cx: &mut gpui_kit::Context<Self>,
         workspaces: &[crate::domain::Workspace],
         focused: Option<WorkspaceId>,
     ) -> Div {
@@ -106,19 +105,13 @@ impl TopBarView {
                 .name()
                 .map(|s| s.to_owned())
                 .unwrap_or_else(|| ws.number().to_string());
-            container = container.child(self.render_workspace_button(cx, id, label, is_focused));
+            container = container.child(self.render_workspace_button(id, label, is_focused));
         }
         container
     }
 
-    /// Render one workspace strip button.
-    fn render_workspace_button(
-        &mut self,
-        cx: &mut gpui_kit::Context<Self>,
-        id: WorkspaceId,
-        label: String,
-        focused: bool,
-    ) -> Div {
+    /// Render one workspace strip button (static label; click wiring in piece 2).
+    fn render_workspace_button(&mut self, id: WorkspaceId, label: String, focused: bool) -> Div {
         let kind = if focused {
             MaterialType::Paper
         } else {
@@ -130,20 +123,16 @@ impl TopBarView {
             ControlState::Resting
         };
         let (bg, _border, text) = crate::theme::materials::resolve_style(state, kind, &self.tokens);
-        let on_click = cx.listener(move |view, _, _, _| {
-            view.on_workspace_click(id);
-        });
+        let _ = id;
 
-        let mut b = div()
+        div()
             .bg(bg)
             .text_color(text)
             .p_2()
             .rounded(px(6.0))
             .flex()
             .items_center()
-            .child(label);
-        b.interactivity().on_click(on_click);
-        b
+            .child(label)
     }
 
     fn render_status(&self) -> impl IntoElement {
