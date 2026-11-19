@@ -26,7 +26,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S09 | Notifications and history | IMPLEMENTED_OFFLINE | Protocol, history, unread, and single-owner behavior pass. |
 | S10 | Tray and dock | IMPLEMENTED_OFFLINE | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
 | S11 | Integrated live overview | IMPLEMENTED_OFFLINE | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
-| S12 | Helper integration and full MVP parity | NOT_STARTED | All feature-contract rows have a result and the full acceptance matrix passes. |
+| S12 | Helper integration and full MVP parity | BLOCKED | All feature-contract rows have a result and the full acceptance matrix passes. Blocked on G06 (native session lifecycle/desktop integration, deferred). |
 
 ## S00 verification
 
@@ -196,6 +196,15 @@ Recorded on 2026-11-18:
 - `overview_state` module is marked `allow(dead_code)` until consumed by S11+ views.
 
 S11 is `IMPLEMENTED_OFFLINE`. Live acceptance (live thumbnails, activation, focus return, bounded GPU work, teardown) happens with a real capture source on a live Hyprland session.
+
+## S12 blocked on G06
+
+Recorded on 2026-11-18:
+
+- S12 (helper integration and full MVP parity) depends on G06 (session lifecycle and desktop integration) plus S06, S08, S09, S10, S11.
+- S06, S08, S09, S10, S11 are all `IMPLEMENTED_OFFLINE`; their state layers and adapters are complete and verified.
+- G06 is deferred (NOT_STARTED) and covers native session lifecycle: session owner, GDM/GNOME integration, hyprlock/hypridle, wallpaper/night-light, portal/polkit/keyring, suspend/resume.
+- Until G06 is resolved, S12 cannot reach full MVP parity: there is no single session owner, no native helper integration, and no live lifecycle checks. The shell track source is complete through S11; S12 remains BLOCKED on G06, not on any shell source work.
 
 ## Deferred compositor and native integration
 
