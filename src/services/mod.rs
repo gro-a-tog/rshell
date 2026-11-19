@@ -7,3 +7,4 @@ pub mod device_state;
 pub mod hyprland;
 pub mod notification_state;
 pub mod state_sync;
+pub mod tray_dock_state;
