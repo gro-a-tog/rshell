@@ -193,8 +193,9 @@ impl TopBarView {
         };
         let (bg, _border, text) = crate::theme::materials::resolve_style(state, kind, &self.tokens);
 
-        let on_click = cx.listener(move |view, _, _, _| {
+        let on_click = cx.listener(move |view, _, _, cx| {
             view.sync.coordinator_mut().focus_workspace(id);
+            cx.notify();
         });
 
         let mut b = div()
@@ -215,13 +216,14 @@ impl TopBarView {
         } else {
             "Overview ▸"
         };
-        let on_overview_toggle = cx.listener(move |view, _, _, _| {
+        let on_overview_toggle = cx.listener(|view, _, _, cx| {
             view.overview_visible = !view.overview_visible;
             if view.overview_visible {
                 view.overview_coordinator.show_confirmed();
             } else {
                 view.overview_coordinator.hide_confirmed();
             }
+            cx.notify();
         });
         let mut overview_btn = div()
             .bg(crate::theme::materials::resolve_style(
