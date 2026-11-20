@@ -2,13 +2,7 @@
 //!
 //! Renders the shell's top bar: workspace strip (left), bounded active-window
 //! title (center), clock and status cluster (right). Built on plain Rust state
-//! (S03 domain) and theme tokens (S05). The view owns no persistent state
-//! besides the current time; everything else is derived from [`ShellState`]
-//! passed in at render time.
-//!
-//! Status surfaces do not seize keyboard focus by default, per the S06
-//! contract (this view does not implement [`Focusable`]). Panels (S08) own
-//! focus when open and restore it on dismissal.
+//! (S03 domain) and theme tokens (S05).
 
 use gpui_kit::{Div, IntoElement, Render, div, prelude::*, px};
 
@@ -34,9 +28,6 @@ pub struct TopBarView {
 }
 
 /// Connect to the Hyprland IPC socket and take an initial snapshot.
-///
-/// Degrades gracefully to an empty state when no Hyprland instance is
-/// running (e.g. the smoke test on GNOME), so the shell always opens.
 fn hyprland_sync() -> HyprlandStateSync<UnixStream> {
     let stream = match hyprland_socket_path().and_then(|path| UnixStream::connect(&path).ok()) {
         Some(stream) => stream,
@@ -63,9 +54,12 @@ fn hyprland_sync() -> HyprlandStateSync<UnixStream> {
     }
     drop(reader);
 
+    eprintln!("[rshell] read {} initial Hyprland events", events.len());
+
     let adapter = HyprlandAdapter::new(stream, SessionGeneration::INITIAL);
     let mut sync = HyprlandStateSync::new(adapter);
     for (name, payload) in events {
+        eprintln!("[rshell] Hyprland event: {} >> {}", name, payload);
         sync.apply_event_line(&name, &payload);
     }
     sync
@@ -138,6 +132,12 @@ impl Render for TopBarView {
 
         let workspaces: Vec<crate::domain::Workspace> = state.workspaces().cloned().collect();
 
+        eprintln!(
+            "[rshell] render: {} workspaces, focused={:?}",
+            workspaces.len(),
+            focused_workspace
+        );
+
         div()
             .size_full()
             .h(px(36.0))
@@ -194,6 +194,7 @@ impl TopBarView {
         let (bg, _border, text) = crate::theme::materials::resolve_style(state, kind, &self.tokens);
 
         let on_click = cx.listener(move |view, _, _, cx| {
+            eprintln!("[rshell] workspace {} clicked", id);
             view.sync.coordinator_mut().focus_workspace(id);
             cx.notify();
         });
@@ -217,12 +218,17 @@ impl TopBarView {
             "Overview ▸"
         };
         let on_overview_toggle = cx.listener(|view, _, _, cx| {
+            eprintln!(
+                "[rshell] overview toggle clicked, was_visible={}",
+                view.overview_visible
+            );
             view.overview_visible = !view.overview_visible;
             if view.overview_visible {
                 view.overview_coordinator.show_confirmed();
             } else {
                 view.overview_coordinator.hide_confirmed();
             }
+            eprintln!("[rshell] overview now visible={}", view.overview_visible);
             cx.notify();
         });
         let mut overview_btn = div()
@@ -260,15 +266,18 @@ impl TopBarView {
             return div();
         }
 
+        eprintln!("[rshell] rendering overlay");
+
         let state = self.overview_coordinator.state();
         let textures: Vec<_> = state.textures().collect();
         let selected = state.selected();
 
-        let (bg, _border, text) = crate::theme::materials::resolve_style(
+        let (mut bg, _border, text) = crate::theme::materials::resolve_style(
             UiState::Resting,
-            MaterialType::Paper,
+            MaterialType::Ambient,
             &self.tokens,
         );
+        bg.a = 0.85;
 
         div()
             .absolute()
@@ -298,6 +307,7 @@ impl TopBarView {
                             .child({
                                 let mut b = div().child("Prev");
                                 b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    eprintln!("[rshell] overlay prev clicked");
                                     view.overview_coordinator.state_mut().select_next();
                                 }));
                                 b
@@ -305,6 +315,7 @@ impl TopBarView {
                             .child({
                                 let mut b = div().child("Next");
                                 b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    eprintln!("[rshell] overlay next clicked");
                                     view.overview_coordinator.state_mut().select_previous();
                                 }));
                                 b
@@ -312,6 +323,7 @@ impl TopBarView {
                             .child({
                                 let mut b = div().child("Activate");
                                 b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    eprintln!("[rshell] overlay activate clicked");
                                     view.overview_coordinator.state_mut().activate_selected();
                                 }));
                                 b
@@ -321,6 +333,7 @@ impl TopBarView {
             .child(div().flex().gap_2().child({
                 let mut b = div().child("Close");
                 b.interactivity().on_click(cx.listener(|view, _, _, cx| {
+                    eprintln!("[rshell] overlay close clicked");
                     view.overview_visible = false;
                     view.overview_coordinator.hide_confirmed();
                     cx.notify();
