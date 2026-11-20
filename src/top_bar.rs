@@ -14,6 +14,8 @@ use crate::services::state_sync::HyprlandStateSync;
 use crate::theme::{ControlState as UiState, MaterialType, Tokens, materials};
 use std::io::{self, BufRead};
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
+use rustix::event::{poll, PollFd, PollFlags};
 
 /// Maximum active-window title length before truncation.
 const MAX_TITLE_CHARS: usize = 60;
@@ -33,26 +35,34 @@ fn hyprland_sync() -> HyprlandStateSync<UnixStream> {
         Some(stream) => stream,
         None => return empty_sync(),
     };
-    let _ = stream.set_nonblocking(true);
 
     let mut events = Vec::new();
-    let mut reader = io::BufReader::new(&stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-                if let Some((name, payload)) = trimmed.split_once(">>") {
-                    events.push((name.to_owned(), payload.to_owned()));
+
+    // Poll for initial data with a 2 second timeout (Hyprland sends state on connect)
+    let mut poll_fd = PollFd::new(&stream, PollFlags::IN);
+    match poll(&mut [poll_fd], Some(&rustix::event::Timespec { tv_sec: 2, tv_nsec: 0 })) {
+        Ok(n) if n > 0 => {
+            // Data is available, read it all non-blocking
+            let _ = stream.set_nonblocking(true);
+            let mut reader = io::BufReader::new(&stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
+                        if let Some((name, payload)) = trimmed.split_once(">>") {
+                            events.push((name.to_owned(), payload.to_owned()));
+                        }
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
                 }
             }
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => break,
         }
+        _ => {} // timeout or error, no initial data
     }
-    drop(reader);
 
     eprintln!("[rshell] read {} initial Hyprland events", events.len());
 
@@ -272,12 +282,12 @@ impl TopBarView {
         let textures: Vec<_> = state.textures().collect();
         let selected = state.selected();
 
-        let (mut bg, _border, text) = crate::theme::materials::resolve_style(
-            UiState::Resting,
-            MaterialType::Ambient,
-            &self.tokens,
-        );
-        bg.a = 0.85;
+        let bg = gpui_kit::Rgba {
+            r: 0.08, g: 0.08, b: 0.10, a: 0.95,
+        };
+        let text = gpui_kit::Rgba {
+            r: 0.95, g: 0.95, b: 1.0, a: 1.0,
+        };
 
         div()
             .absolute()
