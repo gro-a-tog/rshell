@@ -10,7 +10,7 @@
 //! contract (this view does not implement [`Focusable`]). Panels (S08) own
 //! focus when open and restore it on dismissal.
 
-use gpui_kit::{Div, Render, div, prelude::*, px};
+use gpui_kit::{Div, IntoElement, Render, div, prelude::*, px};
 
 use crate::application::Coordinator;
 use crate::domain::{SessionGeneration, WorkspaceId};
@@ -266,7 +266,7 @@ impl TopBarView {
 
         let (bg, _border, text) = crate::theme::materials::resolve_style(
             UiState::Resting,
-            MaterialType::Ambient,
+            MaterialType::Paper,
             &self.tokens,
         );
 
@@ -297,30 +297,36 @@ impl TopBarView {
                             .gap_2()
                             .child({
                                 let mut b = div().child("Prev");
-                                b.interactivity()
-                                    .on_click(cx.listener(move |view, _, _, _| {
-                                        view.overview_coordinator.state_mut().select_next();
-                                    }));
+                                b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    view.overview_coordinator.state_mut().select_next();
+                                }));
                                 b
                             })
                             .child({
                                 let mut b = div().child("Next");
-                                b.interactivity()
-                                    .on_click(cx.listener(move |view, _, _, _| {
-                                        view.overview_coordinator.state_mut().select_previous();
-                                    }));
+                                b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    view.overview_coordinator.state_mut().select_previous();
+                                }));
                                 b
                             })
                             .child({
                                 let mut b = div().child("Activate");
-                                b.interactivity()
-                                    .on_click(cx.listener(move |view, _, _, _| {
-                                        view.overview_coordinator.state_mut().activate_selected();
-                                    }));
+                                b.interactivity().on_click(cx.listener(|view, _, _, _| {
+                                    view.overview_coordinator.state_mut().activate_selected();
+                                }));
                                 b
                             }),
                     ),
             )
+            .child(div().flex().gap_2().child({
+                let mut b = div().child("Close");
+                b.interactivity().on_click(cx.listener(|view, _, _, cx| {
+                    view.overview_visible = false;
+                    view.overview_coordinator.hide_confirmed();
+                    cx.notify();
+                }));
+                b
+            }))
     }
 }
 
