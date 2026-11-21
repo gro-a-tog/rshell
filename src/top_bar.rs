@@ -144,8 +144,7 @@ impl Render for TopBarView {
 		let workspaces: Vec<crate::domain::Workspace> =
 			state.workspaces().cloned().collect();
 
-		div()
-			.size_full()
+		let bar = div()
 			.h(px(36.0))
 			.text_color(text)
 			.flex()
@@ -159,8 +158,14 @@ impl Render for TopBarView {
 					.items_center()
 					.child(title),
 			)
-			.child(self.render_status(cx))
-			.child(self.render_overview(cx))
+			.child(self.render_status(cx));
+
+		let overlay = self.render_overview(cx);
+
+		div()
+			.size_full()
+			.child(bar)
+			.child(overlay)
 	}
 }
 
