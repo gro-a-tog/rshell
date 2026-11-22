@@ -5284,11 +5284,14 @@ dependencies = [
 name = "rshell"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "chrono",
  "gpui-kit",
  "image",
  "rustix",
  "serde",
  "serde_json",
+ "uuid",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

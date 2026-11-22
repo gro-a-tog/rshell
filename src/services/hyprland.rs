@@ -1,600 +1,970 @@
-//! Hyprland IPC adapter.
+//! Hyprland IPC: request-socket queries, event-stream parsing, and commands.
 //!
-#![allow(dead_code)]
-//! Connects to Hyprland's unix socket, takes an initial snapshot, then parses
-//! JSON events into typed structures for the coordinator. All socket I/O lives
-//! behind a trait so the type-level state transitions are testable without a
-//! live Hyprland session.
+//! Hyprland exposes two unix sockets per compositor instance:
 //!
-//! Hyprland emits every event as a single line ending in `\n`, prefixed by an
-//! event name and `>>`. Monitor, activewindow, move, resize, fullscreen,
-//! focus, keyword, opened, closed, rename, and windowtitle events are replayed
-//! against the snapshot. After reconnect, old-generation results are discarded.
+//! - `.socket.sock` answers one request per connection. JSON queries use the
+//!   `j/` prefix. The compositor closes the connection after the reply.
+//! - `.socket2.sock` is a long-lived event stream. It replays nothing, so the
+//!   shell must subscribe first and then take a snapshot over the request
+//!   socket.
+//!
+//! Event payloads are text, not JSON. Fields are separated by commas and the
+//! last field (usually a window title) may itself contain commas. Parsing here
+//! is pure so the protocol rules are testable without a compositor.
 
 use std::{
-    collections::BTreeMap,
-    io::{self, BufRead, Read, Write},
-    sync::atomic::{AtomicBool, Ordering},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::domain::{
-    Action, ActionId, ActionRequest, OutputIdentity, SessionGeneration, WindowId, WorkspaceId,
-};
+/// Maximum bytes read from one request-socket reply.
+const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Error returned while speaking with the Hyprland IPC socket.
-#[derive(Debug)]
-pub enum HyprlandError {
-    SocketNotFound,
-    IoError(std::io::Error),
-    JsonError(serde_json::Error),
+/// Read and write timeout for one request-socket round trip.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// One compositor instance's socket paths.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SocketPaths {
+    command: PathBuf,
+    events: PathBuf,
 }
 
-impl std::fmt::Display for HyprlandError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl SocketPaths {
+    /// Resolve the sockets of the instance named by the environment.
+    pub fn from_env() -> Option<Self> {
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+        if signature.is_empty() {
+            return None;
+        }
+        Some(Self::for_instance(Path::new(&runtime_dir), &signature))
+    }
+
+    pub fn for_instance(runtime_dir: &Path, signature: &str) -> Self {
+        let base = runtime_dir.join("hypr").join(signature);
+        Self {
+            command: base.join(".socket.sock"),
+            events: base.join(".socket2.sock"),
+        }
+    }
+
+    pub fn command(&self) -> &Path {
+        &self.command
+    }
+
+    pub fn events(&self) -> &Path {
+        &self.events
+    }
+}
+
+/// A failure while speaking the Hyprland IPC protocol.
+#[derive(Debug)]
+pub enum IpcError {
+    Io(io::Error),
+    Json(serde_json::Error),
+    Protocol(String),
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SocketNotFound => f.write_str("hyprland ipc socket not found"),
-            Self::IoError(e) => {
-                f.write_str("hyprland ipc io error: ")?;
-                f.write_str(&e.to_string())?;
-                Ok(())
-            }
-            Self::JsonError(e) => {
-                f.write_str("hyprland ipc json error: ")?;
-                f.write_str(&e.to_string())?;
-                Ok(())
-            }
+            Self::Io(error) => write!(formatter, "hyprland ipc io error: {error}"),
+            Self::Json(error) => write!(formatter, "hyprland ipc json error: {error}"),
+            Self::Protocol(message) => write!(formatter, "hyprland ipc protocol error: {message}"),
         }
     }
 }
 
-impl std::error::Error for HyprlandError {}
+impl std::error::Error for IpcError {}
 
-impl From<std::io::Error> for HyprlandError {
-    fn from(error: std::io::Error) -> Self {
-        Self::IoError(error)
+impl From<io::Error> for IpcError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
     }
 }
 
-impl From<serde_json::Error> for HyprlandError {
+impl From<serde_json::Error> for IpcError {
     fn from(error: serde_json::Error) -> Self {
-        Self::JsonError(error)
+        Self::Json(error)
     }
 }
 
-/// One side of the unix socket used by Hyprland's IPC protocol.
-///
-/// Kept as a trait so tests can substitute an in-memory pair. Real connections
-/// go through `UnixSocketIo`. The adapter wraps the socket in a line reader
-/// internally, so this trait only needs to expose nonblocking mode.
-pub trait SocketIo {
-    fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()>;
+/// Send one request to the command socket and return the raw reply.
+pub fn request(paths: &SocketPaths, request: &str) -> Result<String, IpcError> {
+    let mut stream = UnixStream::connect(paths.command())?;
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+
+    let mut reply = Vec::new();
+    stream.take(MAX_REPLY_BYTES).read_to_end(&mut reply)?;
+    Ok(String::from_utf8_lossy(&reply).into_owned())
 }
 
-impl SocketIo for std::os::unix::net::UnixStream {
-    fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()> {
-        // Call the inherent `&self` method (the trait method takes `&mut self`
-        // and would recurse). `&mut UnixStream` coerces to `&UnixStream`.
-        std::os::unix::net::UnixStream::set_nonblocking(self, nonblocking)
-    }
+fn query_json<T: DeserializeOwned>(paths: &SocketPaths, command: &str) -> Result<T, IpcError> {
+    let reply = request(paths, &format!("j/{command}"))?;
+    Ok(serde_json::from_str(&reply)?)
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct MonitorEvent {
+/// One monitor as reported by `j/monitors`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Monitor {
+    pub id: i64,
     pub name: String,
-    pub width: i32,
-    pub height: i32,
-    #[serde(rename = "refreshRate")]
-    pub refresh_rate: i32,
-    pub transform: i32,
-    pub scale: f64,
     pub focused: bool,
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    pub scale: f64,
+    pub active_workspace: Option<i64>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct ActiveWindowEvent {
-    pub address: String,
+/// One workspace as reported by `j/workspaces`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Workspace {
+    pub id: i64,
+    pub name: String,
+    pub monitor: String,
+    pub windows: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct WindowEvent {
-    pub address: String,
-    #[serde(default)]
-    pub class: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub workspace: Option<String>,
-    #[serde(default)]
-    pub floating: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct MoveWindowEvent {
-    pub address: String,
-    pub workspace: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct ChangeWindowTitleEvent {
+/// One window as reported by `j/clients`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Client {
     pub address: String,
     pub title: String,
+    pub class: String,
+    pub workspace: Option<i64>,
+    pub monitor: Option<i64>,
+    pub floating: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct WorkspaceEvent {
-    pub id: Option<i32>,
-    pub name: Option<String>,
+/// A complete compositor snapshot taken over the request socket.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub monitors: Vec<Monitor>,
+    pub workspaces: Vec<Workspace>,
+    pub clients: Vec<Client>,
+    pub active_workspace: Option<i64>,
+    pub focused_window: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct FullscreenEvent {
+impl Snapshot {
+    /// Query every part of the snapshot. Order matters only for readability;
+    /// each query is independent.
+    pub fn fetch(paths: &SocketPaths) -> Result<Self, IpcError> {
+        let raw_monitors: Vec<RawMonitor> = query_json(paths, "monitors")?;
+        let raw_workspaces: Vec<RawWorkspace> = query_json(paths, "workspaces")?;
+        let raw_clients: Vec<RawClient> = query_json(paths, "clients")?;
+        let raw_active: RawWorkspace = query_json(paths, "activeworkspace")?;
+        let raw_focused: RawClient = query_json(paths, "activewindow")?;
+
+        Ok(Self {
+            monitors: raw_monitors
+                .into_iter()
+                .filter_map(Monitor::from_raw)
+                .collect(),
+            workspaces: raw_workspaces
+                .into_iter()
+                .filter_map(Workspace::from_raw)
+                .collect(),
+            clients: raw_clients
+                .into_iter()
+                .filter_map(Client::from_raw)
+                .collect(),
+            active_workspace: valid_workspace_id(raw_active.id),
+            focused_window: valid_address(&raw_focused.address),
+        })
+    }
+}
+
+impl Monitor {
+    fn from_raw(raw: RawMonitor) -> Option<Self> {
+        if raw.name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: raw.id,
+            name: raw.name,
+            focused: raw.focused,
+            x: raw.x,
+            y: raw.y,
+            width: raw.width,
+            height: raw.height,
+            scale: raw.scale,
+            active_workspace: raw.active_workspace.and_then(|w| valid_workspace_id(w.id)),
+        })
+    }
+}
+
+impl Workspace {
+    fn from_raw(raw: RawWorkspace) -> Option<Self> {
+        if raw.name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: raw.id,
+            name: raw.name,
+            monitor: raw.monitor,
+            windows: raw.windows,
+        })
+    }
+}
+
+impl Client {
+    fn from_raw(raw: RawClient) -> Option<Self> {
+        let address = valid_address(&raw.address)?;
+        Some(Self {
+            address,
+            title: raw.title,
+            class: raw.class,
+            workspace: raw.workspace.and_then(|w| valid_workspace_id(w.id)),
+            monitor: raw.monitor,
+            floating: raw.floating,
+        })
+    }
+}
+
+/// A workspace id that the shell can address. Special workspaces are negative.
+fn valid_workspace_id(id: i64) -> Option<i64> {
+    (id > 0).then_some(id)
+}
+
+/// A compositor window address.
+///
+/// The JSON queries report the address with a `0x` prefix. The event stream
+/// reports the same address without one. Both forms are normalized to the
+/// prefixed form, so an address from an event and an address from a snapshot
+/// name the same window.
+fn valid_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    let hex = address.strip_prefix("0x").unwrap_or(address);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{hex}"))
+}
+
+/// One event from `.socket2.sock`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    WorkspaceActivated {
+        id: Option<i64>,
+        name: String,
+    },
+    WorkspaceCreated {
+        id: Option<i64>,
+        name: String,
+    },
+    WorkspaceDestroyed {
+        id: Option<i64>,
+        name: String,
+    },
+    WorkspaceRenamed {
+        id: i64,
+        name: String,
+    },
+    WorkspaceMoved {
+        id: i64,
+        name: String,
+        monitor: String,
+    },
+    ActiveWindow {
+        address: Option<String>,
+    },
+    /// The legacy focused-window event. It carries the class and the title.
+    ActiveWindowLegacy {
+        class: String,
+        title: String,
+    },
+    OpenWindow {
+        address: String,
+        workspace: String,
+        class: String,
+        title: String,
+    },
+    CloseWindow {
+        address: String,
+    },
+    MoveWindow {
+        address: String,
+        workspace: Option<i64>,
+        workspace_name: String,
+    },
+    WindowTitle {
+        address: String,
+        title: String,
+    },
+    FocusedMonitor {
+        monitor: String,
+        workspace: String,
+    },
+    MonitorAdded {
+        name: String,
+    },
+    MonitorRemoved {
+        name: String,
+    },
+    FloatChanged {
+        address: String,
+        floating: bool,
+    },
+}
+
+/// Parse one event-stream line.
+///
+/// Returns `None` for unknown events and for malformed payloads. Malformed
+/// payloads are never turned into default objects.
+pub fn parse_event(line: &str) -> Option<Event> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    let (name, payload) = line.split_once(">>")?;
+    match name {
+        "workspace" => Some(Event::WorkspaceActivated {
+            id: payload.parse::<i64>().ok().filter(|id| *id > 0),
+            name: payload.to_owned(),
+        }),
+        "workspacev2" => {
+            let (id, name) = payload.split_once(',')?;
+            let id = id.parse::<i64>().ok()?;
+            Some(Event::WorkspaceActivated {
+                id: (id > 0).then_some(id),
+                name: name.to_owned(),
+            })
+        }
+        "createworkspace" => Some(Event::WorkspaceCreated {
+            id: payload.parse::<i64>().ok().filter(|id| *id > 0),
+            name: payload.to_owned(),
+        }),
+        "createworkspacev2" => {
+            let (id, name) = payload.split_once(',')?;
+            let id = id.parse::<i64>().ok()?;
+            Some(Event::WorkspaceCreated {
+                id: (id > 0).then_some(id),
+                name: name.to_owned(),
+            })
+        }
+        "destroyworkspace" => Some(Event::WorkspaceDestroyed {
+            id: payload.parse::<i64>().ok().filter(|id| *id > 0),
+            name: payload.to_owned(),
+        }),
+        "destroyworkspacev2" => {
+            let (id, name) = payload.split_once(',')?;
+            let id = id.parse::<i64>().ok()?;
+            Some(Event::WorkspaceDestroyed {
+                id: (id > 0).then_some(id),
+                name: name.to_owned(),
+            })
+        }
+        "renameworkspace" => {
+            let (id, name) = payload.split_once(',')?;
+            let id = id.parse::<i64>().ok()?;
+            Some(Event::WorkspaceRenamed {
+                id: (id > 0).then_some(id)?,
+                name: name.to_owned(),
+            })
+        }
+        "moveworkspace" => {
+            let (name, monitor) = payload.split_once(',')?;
+            Some(Event::WorkspaceMoved {
+                id: name.parse().ok()?,
+                name: name.to_owned(),
+                monitor: monitor.to_owned(),
+            })
+        }
+        "moveworkspacev2" => {
+            let mut fields = payload.splitn(3, ',');
+            let id = fields.next()?.parse().ok()?;
+            let name = fields.next()?.to_owned();
+            let monitor = fields.next()?.to_owned();
+            Some(Event::WorkspaceMoved { id, name, monitor })
+        }
+        "activewindow" => {
+            // Legacy payload: CLASS,TITLE. The address arrives on activewindowv2.
+            let (class, title) = payload.split_once(',').unwrap_or((payload, ""));
+            Some(Event::ActiveWindowLegacy {
+                class: class.to_owned(),
+                title: title.to_owned(),
+            })
+        }
+        "activewindowv2" => Some(Event::ActiveWindow {
+            address: valid_address(payload.trim()),
+        }),
+        "openwindow" => {
+            let mut fields = payload.splitn(4, ',');
+            let address = valid_address(fields.next()?)?;
+            let workspace = fields.next()?.to_owned();
+            let class = fields.next()?.to_owned();
+            let title = fields.next()?.to_owned();
+            Some(Event::OpenWindow {
+                address,
+                workspace,
+                class,
+                title,
+            })
+        }
+        "closewindow" => Some(Event::CloseWindow {
+            address: valid_address(payload.trim())?,
+        }),
+        "movewindow" => {
+            let (address, workspace) = payload.split_once(',')?;
+            Some(Event::MoveWindow {
+                address: valid_address(address)?,
+                workspace: workspace.parse().ok(),
+                workspace_name: workspace.to_owned(),
+            })
+        }
+        "movewindowv2" => {
+            let mut fields = payload.splitn(3, ',');
+            let address = valid_address(fields.next()?)?;
+            let workspace = fields.next()?.parse::<i64>().ok();
+            let workspace_name = fields.next()?.to_owned();
+            Some(Event::MoveWindow {
+                address,
+                workspace,
+                workspace_name,
+            })
+        }
+        "windowtitle" => Some(Event::WindowTitle {
+            address: valid_address(payload.trim())?,
+            title: String::new(),
+        }),
+        "windowtitlev2" => {
+            let (address, title) = payload.split_once(',')?;
+            Some(Event::WindowTitle {
+                address: valid_address(address)?,
+                title: title.to_owned(),
+            })
+        }
+        "focusedmon" => {
+            let (monitor, workspace) = payload.split_once(',')?;
+            Some(Event::FocusedMonitor {
+                monitor: monitor.to_owned(),
+                workspace: workspace.to_owned(),
+            })
+        }
+        "monitoradded" => Some(Event::MonitorAdded {
+            name: payload.to_owned(),
+        }),
+        "monitoraddedv2" => {
+            let mut fields = payload.splitn(3, ',');
+            let _id = fields.next()?;
+            let name = fields.next()?;
+            Some(Event::MonitorAdded {
+                name: name.to_owned(),
+            })
+        }
+        "monitorremoved" => Some(Event::MonitorRemoved {
+            name: payload.to_owned(),
+        }),
+        "changefloatingmode" => {
+            let (address, floating) = payload.split_once(',')?;
+            Some(Event::FloatChanged {
+                address: valid_address(address)?,
+                floating: floating.trim() == "1",
+            })
+        }
+        _ => None,
+    }
+}
+
+/// How the compositor expects a dispatch command.
+///
+/// Hyprland 0.57 moved the dispatcher to Lua. The old keyword syntax is a
+/// Lua syntax error there, and the Lua dispatcher does not exist before it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchSyntax {
+    /// Hyprland before 0.57: `dispatch workspace 3`.
+    Legacy,
+    /// Hyprland 0.57 and newer: `dispatch hl.dsp.focus({ workspace = 3 })`.
+    Lua,
+}
+
+impl DispatchSyntax {
+    /// Pick the syntax for a reported version such as `0.57.2`.
+    pub fn for_version(version: &str) -> Self {
+        let mut parts = version.trim().split('.');
+        let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+        let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+        match (major, minor) {
+            (Some(major), Some(minor)) if (major, minor) >= (0, 57) => Self::Lua,
+            _ => Self::Legacy,
+        }
+    }
+
+    /// The other syntax, used as a fallback when one command is rejected.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Legacy => Self::Lua,
+            Self::Lua => Self::Legacy,
+        }
+    }
+}
+
+/// Ask the compositor which version it runs.
+pub fn compositor_version(paths: &SocketPaths) -> Result<String, IpcError> {
+    let raw: RawVersion = query_json(paths, "version")?;
+    Ok(raw.version)
+}
+
+/// Ask the compositor to focus a normal workspace.
+pub fn dispatch_workspace(
+    paths: &SocketPaths,
+    id: u64,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    let command = workspace_dispatch_request(id, syntax);
+    let reply = request(paths, &command)?;
+    let reply = reply.trim();
+    if reply == "ok" {
+        Ok(())
+    } else {
+        Err(IpcError::Protocol(reply.to_owned()))
+    }
+}
+
+/// The request text that asks the compositor to focus a workspace.
+fn workspace_dispatch_request(id: u64, syntax: DispatchSyntax) -> String {
+    match syntax {
+        DispatchSyntax::Legacy => format!("dispatch workspace {id}"),
+        DispatchSyntax::Lua => format!("dispatch hl.dsp.focus({{ workspace = {id} }})"),
+    }
+}
+
+/// Ask the compositor to focus a normal workspace, trying the other syntax.
+///
+/// The reported version decides the first attempt. The second attempt covers
+/// a version that reports itself differently than it dispatches.
+pub fn dispatch_workspace_compatible(
+    paths: &SocketPaths,
+    id: u64,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    match dispatch_workspace(paths, id, syntax) {
+        Ok(()) => Ok(()),
+        Err(primary) => match dispatch_workspace(paths, id, syntax.other()) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(primary),
+        },
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawVersion {
     #[serde(default)]
-    pub fullscreen: Option<i32>,
+    version: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct KeywordEvent {
-    pub keyword: String,
-    pub value: String,
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawWorkspace {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    monitor: String,
+    #[serde(default)]
+    windows: u32,
 }
 
-/// Result of applying one event to state.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EventEffect {
-    OutputAdded(OutputIdentity),
-    OutputRemoved(OutputIdentity),
-    OutputChanged(OutputIdentity),
-    WorkspaceAdded(WorkspaceId),
-    WorkspaceRemoved(WorkspaceId),
-    WorkspaceRenumbered(WorkspaceId),
-    WindowAdded(WindowId, Option<WorkspaceId>),
-    WindowRemoved(WindowId),
-    WindowFocused(WindowId),
-    FloatChanged(WorkspaceId),
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMonitor {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    focused: bool,
+    #[serde(default)]
+    x: i64,
+    #[serde(default)]
+    y: i64,
+    #[serde(default)]
+    width: i64,
+    #[serde(default)]
+    height: i64,
+    #[serde(default = "default_scale")]
+    scale: f64,
+    #[serde(default)]
+    active_workspace: Option<RawWorkspaceId>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct EventResult {
-    pub effects: Vec<EventEffect>,
-    pub actions: Vec<ActionRequest>,
+fn default_scale() -> f64 {
+    1.0
 }
 
-impl EventResult {
-    pub fn new() -> Self {
-        Self::default()
-    }
+#[derive(Debug, Default, Deserialize)]
+struct RawWorkspaceId {
+    #[serde(default)]
+    id: i64,
 }
 
-/// Reads one logical IPC message from `io`.
-pub struct HyprlandLineReader<R> {
-    inner: io::BufReader<R>,
-}
-
-impl<R: io::Read> HyprlandLineReader<R> {
-    pub fn new(inner: R) -> Self {
-        Self {
-            inner: io::BufReader::new(inner),
-        }
-    }
-
-    fn read_event(&mut self) -> io::Result<Option<(String, String)>> {
-        let mut line = String::new();
-        if self.inner.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-        let Some((name, rest)) = trimmed.split_once(">>") else {
-            return Ok(Some((trimmed.to_owned(), String::new())));
-        };
-        Ok(Some((name.to_owned(), rest.to_owned())))
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct HyprlandConfig {
-    pub preferred_output: Option<String>,
-}
-
-/// Incremental state built from snapshots and events.
-#[derive(Clone, Debug)]
-pub struct HyprlandState {
-    pub config: HyprlandConfig,
-    pub generation: SessionGeneration,
-    pub monitors: BTreeMap<String, MonitorEvent>,
-    pub windows: BTreeMap<String, WindowInfo>,
-    pub workspaces: BTreeMap<i32, WorkspaceInfo>,
-    pub active_window: Option<String>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct WindowInfo {
-    pub class: Option<String>,
-    pub title: Option<String>,
-    pub workspace: Option<String>,
-    pub floating: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct WorkspaceInfo {
-    pub name: String,
-    pub floating: bool,
-}
-
-impl Default for HyprlandState {
-    fn default() -> Self {
-        Self {
-            config: HyprlandConfig::default(),
-            generation: SessionGeneration::INITIAL,
-            monitors: BTreeMap::new(),
-            windows: BTreeMap::new(),
-            workspaces: BTreeMap::new(),
-            active_window: None,
-        }
-    }
-}
-
-/// Adapts Hyprland's IPC protocol into domain actions and events.
-pub struct HyprlandAdapter<S: Read + Write + SocketIo> {
-    io: HyprlandLineReader<S>,
-    state: HyprlandState,
-    pending_stop: AtomicBool,
-}
-
-impl<S: Read + Write + SocketIo> HyprlandAdapter<S> {
-    pub fn new(io: S, generation: SessionGeneration) -> Self {
-        Self {
-            io: HyprlandLineReader::new(io),
-            state: HyprlandState {
-                generation,
-                ..Default::default()
-            },
-            pending_stop: AtomicBool::new(false),
-        }
-    }
-
-    pub fn generation(&self) -> SessionGeneration {
-        self.state.generation
-    }
-
-    pub fn state(&self) -> &HyprlandState {
-        &self.state
-    }
-
-    pub fn stop(&self) {
-        self.pending_stop.store(true, Ordering::Release);
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.pending_stop.load(Ordering::Acquire)
-    }
-
-    /// Take the initial snapshot over the socket.
-    ///
-    /// Hyprland sends each event as `name>>json\n`. We dispatch on `name` and
-    /// deserialize the payload into the matching typed structure.
-    ///
-    /// The `loop`/`match` form (rather than `while let`) is required because
-    /// `read_event()` borrows `self.io` mutably while the body needs `&mut self`
-    /// for `apply_line`.
-    #[allow(clippy::while_let_loop)]
-    pub fn snapshot(&mut self) -> Result<EventResult, HyprlandError> {
-        let mut result = EventResult::new();
-        loop {
-            match self.io.read_event()? {
-                Some((name, payload)) => {
-                    if name == "socket>>" {
-                        continue;
-                    }
-                    self.apply_line(&name, &payload, &mut result);
-                }
-                None => break,
-            }
-        }
-        Ok(result)
-    }
-
-    pub fn apply_line(&mut self, name: &str, payload: &str, result: &mut EventResult) {
-        match name {
-            "monitor" => {
-                let mon: MonitorEvent = serde_json::from_str(payload).unwrap_or_default();
-                let is_new = self
-                    .state
-                    .monitors
-                    .insert(mon.name.clone(), mon.clone())
-                    .is_none();
-                let id = OutputIdentity::new(mon.name.clone());
-                if is_new {
-                    result.effects.push(EventEffect::OutputAdded(id.clone()));
-                } else {
-                    result.effects.push(EventEffect::OutputChanged(id));
-                }
-                let _ = mon.focused;
-                // S03 owns preferred/focused flags; S04 sets them on reconcile.
-            }
-            "activewindow" => {
-                let evt: ActiveWindowEvent = serde_json::from_str(payload).unwrap_or_default();
-                self.state.active_window = Some(evt.address);
-            }
-            "openwindow" => {
-                let evt: WindowEvent = serde_json::from_str(payload).unwrap_or_default();
-                let id = WindowId::new(evt.address.clone());
-                let workspace_id = evt
-                    .workspace
-                    .as_deref()
-                    .and_then(|w| w.parse::<i32>().ok().map(|w| WorkspaceId::new(w as u64)));
-                let info = WindowInfo {
-                    class: evt.class.clone(),
-                    title: evt.title.clone(),
-                    workspace: evt.workspace.clone(),
-                    floating: evt.floating.unwrap_or(false),
-                };
-                let was_new = self.state.windows.insert(evt.address, info).is_none();
-                if was_new {
-                    result
-                        .effects
-                        .push(EventEffect::WindowAdded(id.clone(), workspace_id));
-                    if let Some(ws) = workspace_id {
-                        result.actions.push(ActionRequest {
-                            id: ActionId::new(0),
-                            generation: self.state.generation,
-                            action: Action::FocusWorkspace(ws),
-                        });
-                    }
-                }
-            }
-            "closewindow" => {
-                let evt: WindowEvent = serde_json::from_str(payload).unwrap_or_default();
-                let id = WindowId::new(evt.address.clone());
-                self.state.windows.remove(&evt.address);
-                result.effects.push(EventEffect::WindowRemoved(id));
-            }
-            "movewindow" => {
-                let evt: MoveWindowEvent = serde_json::from_str(payload).unwrap_or_default();
-                if let Some(info) = self.state.windows.get_mut(&evt.address) {
-                    info.workspace = evt.workspace.clone();
-                }
-            }
-            "changewindowtitle" => {
-                let evt: ChangeWindowTitleEvent = serde_json::from_str(payload).unwrap_or_default();
-                if let Some(info) = self.state.windows.get_mut(&evt.address) {
-                    info.title = Some(evt.title);
-                }
-            }
-            "workspace" | "createworkspace" => {
-                let evt: WorkspaceEvent = serde_json::from_str(payload).unwrap_or_default();
-                let id_num = evt.id.unwrap_or(0);
-                let id = WorkspaceId::new(id_num as u64);
-                let name = evt.name.clone().unwrap_or_default();
-                self.state.workspaces.insert(
-                    id_num,
-                    WorkspaceInfo {
-                        name,
-                        floating: false,
-                    },
-                );
-                result.effects.push(EventEffect::WorkspaceAdded(id));
-            }
-            "destroyworkspace" => {
-                let evt: WorkspaceEvent = serde_json::from_str(payload).unwrap_or_default();
-                if let Some(id_num) = evt.id {
-                    let id = WorkspaceId::new(id_num as u64);
-                    self.state.workspaces.remove(&id_num);
-                    result.effects.push(EventEffect::WorkspaceRemoved(id));
-                }
-            }
-            "fullscreen" => {
-                let _evt: FullscreenEvent = serde_json::from_str(payload).unwrap_or_default();
-                // Float ownership follows fullscreen state per workspace.
-            }
-            "keyword" => {
-                let _evt: KeywordEvent = serde_json::from_str(payload).unwrap_or_default();
-                // S01 owns monitor placement; parse here only if needed.
-            }
-            _ => {}
-        }
-    }
-
-    /// Convert event effects into domain actions for the coordinator.
-    pub fn build_actions(&self, result: &EventResult) -> Vec<ActionRequest> {
-        result.actions.clone()
-    }
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawClient {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    class: String,
+    #[serde(default)]
+    workspace: Option<RawWorkspaceId>,
+    #[serde(default)]
+    monitor: Option<i64>,
+    #[serde(default)]
+    floating: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
-    /// An in-memory socket pair for tests.
-    struct FakeSocket {
-        input: Vec<u8>,
-        output: Vec<u8>,
-        pos: usize,
-        nonblocking: bool,
-    }
-
-    impl FakeSocket {
-        fn new(input: &[u8]) -> Self {
-            Self {
-                input: input.to_vec(),
-                output: Vec::new(),
-                pos: 0,
-                nonblocking: false,
-            }
+    /// Captured from Hyprland 0.57.2 in a live session.
+    const WORKSPACES_JSON: &str = r#"[
+        {
+            "address": "1",
+            "id": 1,
+            "type": "normal",
+            "name": "1",
+            "monitor": "WAYLAND-1",
+            "monitorID": 0,
+            "windows": 0,
+            "hasfullscreen": false,
+            "lastwindow": "0x0",
+            "lastwindowtitle": "",
+            "ispersistent": false,
+            "tiledLayout": "dwindle"
         }
+    ]"#;
 
-        fn written(&self) -> Vec<u8> {
-            self.output.clone()
+    const ACTIVE_WORKSPACE_JSON: &str = r#"{
+        "address": "1",
+        "id": 1,
+        "type": "normal",
+        "name": "1",
+        "monitor": "WAYLAND-1",
+        "monitorID": 0,
+        "windows": 0,
+        "hasfullscreen": false,
+        "lastwindow": "0x0",
+        "lastwindowtitle": "",
+        "ispersistent": false,
+        "tiledLayout": "dwindle"
+    }"#;
+
+    const MONITORS_JSON: &str = r#"[
+        {
+            "id": 0,
+            "name": "WAYLAND-1",
+            "description": "",
+            "make": "",
+            "model": "",
+            "serial": "",
+            "width": 1280,
+            "height": 720,
+            "physicalWidth": 0,
+            "physicalHeight": 0,
+            "refreshRate": 60.00000,
+            "x": 0,
+            "y": 0,
+            "activeWorkspace": { "address": "1", "id": 1, "type": "normal", "name": "1" },
+            "specialWorkspace": { "address": "", "type": "", "name": "" },
+            "reserved": [0, 0, 0, 0],
+            "scale": 1,
+            "transform": 0,
+            "focused": true,
+            "dpmsStatus": true
         }
-    }
+    ]"#;
 
-    impl BufRead for FakeSocket {
-        fn fill_buf(&mut self) -> io::Result<&[u8]> {
-            Ok(&self.input[self.pos..])
+    const CLIENTS_JSON: &str = r#"[
+        {
+            "address": "0x55d1c3f0a2a0",
+            "mapped": true,
+            "hidden": false,
+            "at": [10, 10],
+            "size": [800, 600],
+            "workspace": { "id": 2, "name": "2" },
+            "floating": false,
+            "fullscreen": 0,
+            "title": "notes, draft, final",
+            "class": "foot",
+            "initialClass": "foot",
+            "monitor": 0
         }
+    ]"#;
 
-        fn consume(&mut self, amt: usize) {
-            self.pos += amt;
+    const ACTIVE_WINDOW_JSON: &str = r#"{
+        "address": "0x55d1c3f0a2a0",
+        "mapped": true,
+        "workspace": { "id": 2, "name": "2" },
+        "title": "notes, draft, final",
+        "class": "foot",
+        "monitor": 0
+    }"#;
+
+    fn decode_snapshot() -> Snapshot {
+        let workspaces: Vec<RawWorkspace> = serde_json::from_str(WORKSPACES_JSON).unwrap();
+        let monitors: Vec<RawMonitor> = serde_json::from_str(MONITORS_JSON).unwrap();
+        let clients: Vec<RawClient> = serde_json::from_str(CLIENTS_JSON).unwrap();
+        let active: RawWorkspace = serde_json::from_str(ACTIVE_WORKSPACE_JSON).unwrap();
+        let focused: RawClient = serde_json::from_str(ACTIVE_WINDOW_JSON).unwrap();
+        Snapshot {
+            monitors: monitors.into_iter().filter_map(Monitor::from_raw).collect(),
+            workspaces: workspaces
+                .into_iter()
+                .filter_map(Workspace::from_raw)
+                .collect(),
+            clients: clients.into_iter().filter_map(Client::from_raw).collect(),
+            active_workspace: valid_workspace_id(active.id),
+            focused_window: valid_address(&focused.address),
         }
-    }
-
-    impl Read for FakeSocket {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let available = self.input[self.pos..].len();
-            let n = buf.len().min(available);
-            buf[..n].copy_from_slice(&self.input[self.pos..self.pos + n]);
-            self.pos += n;
-            Ok(n)
-        }
-    }
-
-    impl Write for FakeSocket {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.output.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl SocketIo for FakeSocket {
-        fn set_nonblocking(&mut self, _nonblocking: bool) -> io::Result<()> {
-            self.nonblocking = _nonblocking;
-            Ok(())
-        }
-    }
-
-    fn line(name: &str, payload: &str) -> Vec<u8> {
-        format!("{name}>>{payload}\n").into_bytes()
-    }
-
-    fn ready_line() -> Vec<u8> {
-        b"socket>>ready\n".to_vec()
     }
 
     #[test]
-    fn snapshot_adds_monitors_and_windows() {
-        let input = [
-            ready_line(),
-            line(
-                "monitor",
-                r#"{"name":"eDP-1","width":1920,"height":1080,"refreshRate":60,"transform":1,"scale":1.0,"focused":true}"#,
-            ),
-            line(
-                "openwindow",
-                r#"{"address":"0x1","class":"kitty","title":"Term","workspace":"2","floating":false}"#,
-            ),
-            line(
-                "workspace",
-                r#"{"id":2,"name":"2"}"#,
-            ),
-        ]
-        .concat();
+    fn snapshot_fixture_keeps_titles_with_commas() {
+        let snapshot = decode_snapshot();
+        assert_eq!(snapshot.clients.len(), 1);
+        assert_eq!(snapshot.clients[0].title, "notes, draft, final");
+        assert_eq!(snapshot.clients[0].workspace, Some(2));
+        assert_eq!(snapshot.clients[0].monitor, Some(0));
+        assert_eq!(snapshot.focused_window.as_deref(), Some("0x55d1c3f0a2a0"));
+        assert_eq!(snapshot.active_workspace, Some(1));
+    }
 
-        let mut adapter = HyprlandAdapter::new(FakeSocket::new(&input), SessionGeneration::INITIAL);
-        let result = adapter.snapshot().expect("snapshot succeeds");
+    #[test]
+    fn snapshot_fixture_reads_monitors_and_workspaces() {
+        let snapshot = decode_snapshot();
+        assert_eq!(snapshot.monitors.len(), 1);
+        assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
+        assert!(snapshot.monitors[0].focused);
+        assert_eq!(snapshot.monitors[0].width, 1280);
+        assert_eq!(snapshot.workspaces.len(), 1);
+        assert_eq!(snapshot.workspaces[0].id, 1);
+        assert_eq!(snapshot.workspaces[0].monitor, "WAYLAND-1");
+    }
 
-        let effects: Vec<_> = result.effects.to_vec();
-        assert!(
-            effects
-                .iter()
-                .any(|e| matches!(e, EventEffect::OutputAdded(id) if id.as_str() == "eDP-1"))
+    #[test]
+    fn empty_active_window_has_no_focused_window() {
+        let raw: RawClient = serde_json::from_str("{}").unwrap();
+        assert!(Client::from_raw(raw).is_none());
+    }
+
+    #[test]
+    fn invalid_client_addresses_are_rejected() {
+        for address in ["", "0x", "0xzz", "not-hex"] {
+            let raw = RawClient {
+                address: address.to_owned(),
+                ..Default::default()
+            };
+            assert!(Client::from_raw(raw).is_none(), "address {address:?}");
+        }
+    }
+
+    #[test]
+    fn event_addresses_gain_the_prefix_that_snapshots_use() {
+        // The event stream reports the address without a prefix. Both forms
+        // must name the same window.
+        let raw = RawClient {
+            address: "55d1c3f0a2a0".to_owned(),
+            ..Default::default()
+        };
+        let client = Client::from_raw(raw).expect("a bare hex address is valid");
+        assert_eq!(client.address, "0x55d1c3f0a2a0");
+        assert_eq!(
+            valid_address("0x55d1c3f0a2a0").as_deref(),
+            Some("0x55d1c3f0a2a0")
         );
-        assert!(
-            effects
-                .iter()
-                .any(|e| matches!(e, EventEffect::WindowAdded(_, _)))
+    }
+
+    #[test]
+    fn special_workspace_ids_are_not_addressable() {
+        assert_eq!(valid_workspace_id(-99), None);
+        assert_eq!(valid_workspace_id(0), None);
+        assert_eq!(valid_workspace_id(3), Some(3));
+    }
+
+    #[test]
+    fn workspace_event_v2_parses_id_and_name() {
+        assert_eq!(
+            parse_event("workspacev2>>3,3"),
+            Some(Event::WorkspaceActivated {
+                id: Some(3),
+                name: "3".to_owned()
+            })
         );
-        assert!(
-            effects
-                .iter()
-                .any(|e| matches!(e, EventEffect::WorkspaceAdded(_)))
+    }
+
+    #[test]
+    fn workspace_event_legacy_parses_numeric_name() {
+        assert_eq!(
+            parse_event("workspace>>7"),
+            Some(Event::WorkspaceActivated {
+                id: Some(7),
+                name: "7".to_owned()
+            })
         );
-
-        let state = adapter.state();
-        assert!(state.monitors.contains_key("eDP-1"));
-        assert!(state.windows.contains_key("0x1"));
-        assert!(state.workspaces.contains_key(&2));
-    }
-
-    #[test]
-    fn close_window_emits_removed_effect() {
-        let input = [
-            ready_line(),
-            line(
-                "openwindow",
-                r#"{"address":"0x1","class":"kitty","title":"Term","workspace":"1","floating":false}"#,
-            ),
-            line("closewindow", r#"{"address":"0x1"}"#),
-        ]
-        .concat();
-
-        let mut adapter = HyprlandAdapter::new(FakeSocket::new(&input), SessionGeneration::INITIAL);
-        let result = adapter.snapshot().expect("snapshot succeeds");
-
-        assert!(
-            result
-                .effects
-                .iter()
-                .any(|e| matches!(e, EventEffect::WindowAdded(_, _)))
+        assert_eq!(
+            parse_event("workspace>>special:magic"),
+            Some(Event::WorkspaceActivated {
+                id: None,
+                name: "special:magic".to_owned()
+            })
         );
-        assert!(
-            result
-                .effects
-                .iter()
-                .any(|e| matches!(e, EventEffect::WindowRemoved(id) if id.as_str() == "0x1"))
+    }
+
+    #[test]
+    fn open_window_preserves_commas_in_title() {
+        assert_eq!(
+            parse_event("openwindow>>0x1234abcd,2,foot,notes, draft, final"),
+            Some(Event::OpenWindow {
+                address: "0x1234abcd".to_owned(),
+                workspace: "2".to_owned(),
+                class: "foot".to_owned(),
+                title: "notes, draft, final".to_owned(),
+            })
         );
-        assert!(!adapter.state().windows.contains_key("0x1"));
     }
 
     #[test]
-    fn unknown_event_is_tolerated() {
-        let input = [
-            ready_line(),
-            line("fullscreen", r#"{"address":"0x1","fullscreen":1}"#),
-            line("notarealevent", r#"{"foo":"bar"}"#),
-        ]
-        .concat();
-
-        let mut adapter = HyprlandAdapter::new(FakeSocket::new(&input), SessionGeneration::INITIAL);
-        let result = adapter.snapshot().expect("snapshot succeeds");
-        assert_eq!(result.effects.len(), 0);
+    fn window_title_preserves_commas() {
+        assert_eq!(
+            parse_event("windowtitlev2>>0x1234abcd,a, b, c"),
+            Some(Event::WindowTitle {
+                address: "0x1234abcd".to_owned(),
+                title: "a, b, c".to_owned(),
+            })
+        );
     }
 
     #[test]
-    fn second_snapshot_resets_monitor_state_without_changing_generation() {
-        let input = [
-            ready_line(),
-            line(
-                "monitor",
-                r#"{"name":"eDP-1","width":1920,"height":1080,"refreshRate":60,"transform":1,"scale":1.0,"focused":true}"#,
-            ),
-        ]
-        .concat();
-
-        let mut adapter = HyprlandAdapter::new(FakeSocket::new(&input), SessionGeneration::INITIAL);
-        adapter.snapshot().expect("first snapshot");
-        let gen_before = adapter.generation();
-        adapter.snapshot().expect("second snapshot");
-        assert_eq!(adapter.generation(), gen_before);
-        assert_eq!(adapter.state().monitors.len(), 1);
+    fn malformed_payloads_are_rejected() {
+        for line in [
+            "workspacev2>>notanumber,3",
+            "openwindow>>nothex,1,foot,title",
+            "closewindow>>0x",
+            "windowtitlev2>>0xzz,title",
+            "movewindowv2>>0x12",
+            "monitoraddedv2>>0",
+            "no-separator",
+        ] {
+            assert_eq!(parse_event(line), None, "line {line:?}");
+        }
     }
 
     #[test]
-    fn line_reader_splits_name_and_payload() {
-        let mut reader = HyprlandLineReader::new(Cursor::new(b"monitor>>{\"name\":\"x\"}\n"));
-        let (name, payload) = reader.read_event().unwrap().unwrap();
-        assert_eq!(name, "monitor");
-        assert_eq!(payload, r#"{"name":"x"}"#);
+    fn unknown_events_are_ignored() {
+        assert_eq!(parse_event("activelayout>>keyboard,English (US)"), None);
+        assert_eq!(parse_event("submap>>resize"), None);
     }
 
     #[test]
-    fn line_reader_returns_none_at_eof() {
-        let mut reader = HyprlandLineReader::new(Cursor::new(b""));
-        assert!(reader.read_event().unwrap().is_none());
+    fn active_window_v2_parses_address_and_empty_payload() {
+        assert_eq!(
+            parse_event("activewindowv2>>0xabc123"),
+            Some(Event::ActiveWindow {
+                address: Some("0xabc123".to_owned())
+            })
+        );
+        assert_eq!(
+            parse_event("activewindowv2>>"),
+            Some(Event::ActiveWindow { address: None })
+        );
+    }
+
+    #[test]
+    fn monitor_events_parse_names() {
+        assert_eq!(
+            parse_event("monitoraddedv2>>1,DP-2,Some Monitor"),
+            Some(Event::MonitorAdded {
+                name: "DP-2".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_event("monitorremoved>>DP-2"),
+            Some(Event::MonitorRemoved {
+                name: "DP-2".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn focused_monitor_parses_workspace_name() {
+        assert_eq!(
+            parse_event("focusedmon>>DP-2,4"),
+            Some(Event::FocusedMonitor {
+                monitor: "DP-2".to_owned(),
+                workspace: "4".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn float_and_move_events_parse() {
+        assert_eq!(
+            parse_event("changefloatingmode>>0x12ab,1"),
+            Some(Event::FloatChanged {
+                address: "0x12ab".to_owned(),
+                floating: true
+            })
+        );
+        assert_eq!(
+            parse_event("movewindowv2>>0x12ab,5,5"),
+            Some(Event::MoveWindow {
+                address: "0x12ab".to_owned(),
+                workspace: Some(5),
+                workspace_name: "5".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn socket_paths_follow_the_instance_signature() {
+        let paths = SocketPaths::for_instance(Path::new("/run/user/1000"), "abc_123");
+        assert_eq!(
+            paths.command(),
+            Path::new("/run/user/1000/hypr/abc_123/.socket.sock")
+        );
+        assert_eq!(
+            paths.events(),
+            Path::new("/run/user/1000/hypr/abc_123/.socket2.sock")
+        );
+    }
+
+    #[test]
+    fn dispatch_syntax_follows_the_compositor_version() {
+        assert_eq!(
+            DispatchSyntax::for_version("0.56.1"),
+            DispatchSyntax::Legacy
+        );
+        assert_eq!(DispatchSyntax::for_version("0.57.2"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::for_version("0.60.0"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::for_version("1.0.0"), DispatchSyntax::Lua);
+        assert_eq!(
+            DispatchSyntax::for_version("not a version"),
+            DispatchSyntax::Legacy
+        );
+    }
+
+    #[test]
+    fn dispatch_requests_match_the_compositor_syntax() {
+        assert_eq!(
+            workspace_dispatch_request(3, DispatchSyntax::Legacy),
+            "dispatch workspace 3"
+        );
+        assert_eq!(
+            workspace_dispatch_request(3, DispatchSyntax::Lua),
+            "dispatch hl.dsp.focus({ workspace = 3 })"
+        );
     }
 }

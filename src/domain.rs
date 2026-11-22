@@ -546,6 +546,13 @@ impl ShellState {
         }
     }
 
+    /// Mark exactly one output as focused, clearing every other output.
+    pub fn set_focused_output(&mut self, focused: Option<&OutputIdentity>) {
+        for (id, output) in self.outputs.iter_mut() {
+            output.set_focused(Some(id) == focused);
+        }
+    }
+
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
         self.workspaces.values()
     }
@@ -635,12 +642,50 @@ impl ShellState {
         true
     }
 
+    /// Change only the display name of an existing workspace.
+    pub fn set_workspace_name(&mut self, id: WorkspaceId, name: Option<String>) -> bool {
+        let Some(workspace) = self.workspaces.get_mut(&id) else {
+            return false;
+        };
+        workspace.name = name;
+        true
+    }
+
+    /// Change only the title of an existing window.
+    pub fn set_window_title(&mut self, id: &WindowId, title: impl Into<String>) -> bool {
+        let Some(window) = self.windows.get_mut(id) else {
+            return false;
+        };
+        window.title = truncate_chars(title.into(), MAX_WINDOW_TITLE_CHARS);
+        true
+    }
+
+    /// Move a window to another workspace, or to no workspace at all.
+    pub fn set_window_workspace(&mut self, id: &WindowId, workspace: Option<WorkspaceId>) -> bool {
+        let Some(window) = self.windows.get_mut(id) else {
+            return false;
+        };
+        window.workspace = workspace.filter(|workspace| self.workspaces.contains_key(workspace));
+        true
+    }
+
     pub fn active_workspace(&self) -> Option<WorkspaceId> {
         self.active_workspace
     }
 
     pub fn focused_window(&self) -> Option<&WindowId> {
         self.focused_window.as_ref()
+    }
+
+    /// Set or clear the focused window from confirmed compositor state.
+    pub fn set_focused_window(&mut self, id: Option<WindowId>) -> bool {
+        match id {
+            Some(id) => self.focus_window(&id),
+            None => {
+                self.focused_window = None;
+                true
+            }
+        }
     }
 
     pub fn focus_window(&mut self, id: &WindowId) -> bool {
@@ -708,13 +753,21 @@ impl ShellState {
     /// owned by the notification server, not by the compositor.
     pub fn reset_for_new_session(&mut self) -> SessionGeneration {
         self.session = self.session.next();
+        self.clear_compositor_state();
+        self.session
+    }
+
+    /// Drop compositor-scoped state without changing the session generation.
+    ///
+    /// Used when a fresh snapshot replaces the previous confirmed picture.
+    /// Notification history is kept.
+    pub fn clear_compositor_state(&mut self) {
         self.outputs.clear();
         self.workspaces.clear();
         self.windows.clear();
         self.active_workspace = None;
         self.focused_window = None;
         self.float_mode.clear();
-        self.session
     }
 
     fn clear_focus_if_window_gone(&mut self) {

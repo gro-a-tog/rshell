@@ -1,0 +1,750 @@
+//! Long-lived Hyprland session runtime.
+//!
+//! Two worker threads keep all socket work off the GPUI thread:
+//!
+//! - the event worker subscribes to `.socket2.sock`, then takes a request-socket
+//!   snapshot, then forwards parsed events in order;
+//! - the command worker turns typed workspace intent into compositor commands.
+//!
+//! The event worker reconnects with bounded backoff and always takes a fresh
+//! snapshot. Every connection attempt gets a new session number so the view can
+//! reject updates and command results from an obsolete connection.
+
+use std::{
+    io::{self, Read},
+    os::unix::net::UnixStream,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use async_channel::{Receiver, Sender, unbounded};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use crate::domain::{ActionId, WorkspaceId};
+use crate::services::hyprland::{self, DispatchSyntax, Event, Snapshot, SocketPaths};
+
+/// Connection attempts after a loss before the bar reports `offline` instead
+/// of `reconnecting`. The runtime keeps trying after that.
+pub const MAX_RETRIES: u32 = 8;
+
+/// How long one poll waits before the worker checks its stop flag.
+const POLL_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Upper bound for one unparsed event line, to keep a malformed stream bounded.
+const MAX_EVENT_LINE: usize = 64 * 1024;
+
+/// The dispatch syntax is not known yet.
+const SYNTAX_UNKNOWN: u8 = 0;
+
+/// The compositor uses the keyword dispatcher.
+const SYNTAX_LEGACY: u8 = 1;
+
+/// The compositor uses the Lua dispatcher.
+const SYNTAX_LUA: u8 = 2;
+
+fn syntax_code(syntax: DispatchSyntax) -> u8 {
+    match syntax {
+        DispatchSyntax::Legacy => SYNTAX_LEGACY,
+        DispatchSyntax::Lua => SYNTAX_LUA,
+    }
+}
+
+fn syntax_from_code(code: u8) -> DispatchSyntax {
+    match code {
+        SYNTAX_LUA => DispatchSyntax::Lua,
+        _ => DispatchSyntax::Legacy,
+    }
+}
+
+/// The dispatch syntax of the connected compositor.
+///
+/// The version is read once and then remembered. A compositor that does not
+/// answer keeps the keyword syntax, and the dispatcher tries both forms.
+fn resolve_dispatch_syntax(paths: &SocketPaths, known: &AtomicU8) -> DispatchSyntax {
+    let code = known.load(Ordering::Acquire);
+    if code != SYNTAX_UNKNOWN {
+        return syntax_from_code(code);
+    }
+
+    let syntax = match hyprland::compositor_version(paths) {
+        Ok(version) => DispatchSyntax::for_version(&version),
+        Err(_) => DispatchSyntax::Legacy,
+    };
+    let _ = known.compare_exchange(
+        SYNTAX_UNKNOWN,
+        syntax_code(syntax),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+    syntax
+}
+
+/// One message from the runtime to the view.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionUpdate {
+    /// A new connection exists. The view resets compositor state on a new id.
+    Connected { session: u64 },
+    /// The first confirmed picture of the new connection.
+    Snapshot { session: u64, snapshot: Snapshot },
+    /// One compositor event that followed the snapshot.
+    Event { session: u64, event: Event },
+    /// The connection ended. `retrying` says whether another attempt follows.
+    Disconnected {
+        session: u64,
+        reason: String,
+        retrying: bool,
+    },
+    /// A typed command finished, successfully or not.
+    CommandFinished {
+        session: u64,
+        action: ActionId,
+        result: Result<(), String>,
+    },
+}
+
+/// How the runtime finds the compositor.
+#[derive(Clone, Debug, Default)]
+pub struct SessionConfig {
+    pub paths: Option<SocketPaths>,
+}
+
+impl SessionConfig {
+    pub fn from_env() -> Self {
+        Self {
+            paths: SocketPaths::from_env(),
+        }
+    }
+}
+
+/// A typed request from the view to the command worker.
+#[derive(Clone, Debug)]
+struct Command {
+    session: u64,
+    action: ActionId,
+    workspace: WorkspaceId,
+}
+
+/// Owns the worker threads and the channels that connect them to the view.
+pub struct Session {
+    updates: Receiver<SessionUpdate>,
+    commands: Sender<Command>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Session {
+    pub fn start(config: SessionConfig) -> Self {
+        let (update_tx, update_rx) = unbounded();
+        let (command_tx, command_rx) = unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current_session = Arc::new(AtomicU64::new(0));
+        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
+
+        {
+            let config = config.clone();
+            let update_tx = update_tx.clone();
+            let stop = Arc::clone(&stop);
+            let current_session = Arc::clone(&current_session);
+            thread::Builder::new()
+                .name("rshell-hyprland-events".to_owned())
+                .spawn(move || event_worker(config, update_tx, stop, current_session))
+                .expect("spawn the Hyprland event worker");
+        }
+
+        {
+            let config = config.clone();
+            let update_tx = update_tx.clone();
+            let stop = Arc::clone(&stop);
+            let current_session = Arc::clone(&current_session);
+            let dispatch_syntax = Arc::clone(&dispatch_syntax);
+            thread::Builder::new()
+                .name("rshell-hyprland-commands".to_owned())
+                .spawn(move || {
+                    command_worker(
+                        config,
+                        command_rx,
+                        update_tx,
+                        stop,
+                        current_session,
+                        dispatch_syntax,
+                    )
+                })
+                .expect("spawn the Hyprland command worker");
+        }
+
+        Self {
+            updates: update_rx,
+            commands: command_tx,
+            stop,
+        }
+    }
+
+    pub fn receiver(&self) -> Receiver<SessionUpdate> {
+        self.updates.clone()
+    }
+
+    /// Queue a workspace focus request. Returns false when the worker is gone.
+    pub fn focus_workspace(&self, session: u64, action: ActionId, workspace: WorkspaceId) -> bool {
+        self.commands
+            .send_blocking(Command {
+                session,
+                action,
+                workspace,
+            })
+            .is_ok()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn event_worker(
+    config: SessionConfig,
+    updates: Sender<SessionUpdate>,
+    stop: Arc<AtomicBool>,
+    current_session: Arc<AtomicU64>,
+) {
+    let mut attempt: u32 = 0;
+    let mut session: u64 = 0;
+
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+
+        let Some(paths) = config.paths.clone() else {
+            let _ = updates.send_blocking(SessionUpdate::Disconnected {
+                session,
+                reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                retrying: false,
+            });
+            return;
+        };
+
+        let stream = match UnixStream::connect(paths.events()) {
+            Ok(stream) => stream,
+            Err(error) => {
+                if !report_and_wait(
+                    &updates,
+                    &stop,
+                    session,
+                    format!("event socket: {error}"),
+                    &mut attempt,
+                ) {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        // Subscribe before taking the snapshot. Anything that changes between
+        // the two steps arrives on the event stream and is applied afterwards.
+        session = session.saturating_add(1);
+        attempt = 0;
+        current_session.store(session, Ordering::Release);
+        if updates
+            .send_blocking(SessionUpdate::Connected { session })
+            .is_err()
+        {
+            return;
+        }
+
+        match Snapshot::fetch(&paths) {
+            Ok(snapshot) => {
+                if updates
+                    .send_blocking(SessionUpdate::Snapshot { session, snapshot })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(error) => {
+                if !report_and_wait(
+                    &updates,
+                    &stop,
+                    session,
+                    format!("snapshot: {error}"),
+                    &mut attempt,
+                ) {
+                    return;
+                }
+                continue;
+            }
+        }
+
+        let reason = match read_events(&stream, &updates, &stop, session) {
+            Ok(()) => "event stream closed".to_owned(),
+            Err(error) => format!("event stream: {error}"),
+        };
+
+        if !report_and_wait(&updates, &stop, session, reason, &mut attempt) {
+            return;
+        }
+    }
+}
+
+/// Read event lines until EOF, the stop flag, or an error.
+fn read_events(
+    stream: &UnixStream,
+    updates: &Sender<SessionUpdate>,
+    stop: &AtomicBool,
+    session: u64,
+) -> io::Result<()> {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        let poll_fd = PollFd::new(stream, PollFlags::IN);
+        match poll(
+            &mut [poll_fd],
+            Some(&Timespec {
+                tv_sec: POLL_TIMEOUT.as_secs() as i64,
+                tv_nsec: POLL_TIMEOUT.subsec_nanos() as i64,
+            }),
+        ) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(error) if error == rustix::io::Errno::INTR => continue,
+            Err(error) => return Err(io::Error::from(error)),
+        }
+
+        let mut read_stream = stream;
+        match read_stream.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(count) => {
+                buffer.extend_from_slice(&chunk[..count]);
+                if buffer.len() > MAX_EVENT_LINE && !buffer.contains(&b'\n') {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "event line exceeds the size limit",
+                    ));
+                }
+                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = buffer.drain(..=end).collect();
+                    let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+                    if let Some(event) = hyprland::parse_event(&text)
+                        && updates
+                            .send_blocking(SessionUpdate::Event { session, event })
+                            .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Report a lost connection and sleep before the next attempt.
+///
+/// The bar shows `reconnecting` while the retry budget lasts and `offline`
+/// after it. The worker keeps trying either way, because a compositor
+/// restart takes longer than any fixed budget.
+///
+/// Returns false when the worker must stop.
+fn report_and_wait(
+    updates: &Sender<SessionUpdate>,
+    stop: &AtomicBool,
+    session: u64,
+    reason: String,
+    attempt: &mut u32,
+) -> bool {
+    let retrying = *attempt < MAX_RETRIES;
+    let _ = updates.send_blocking(SessionUpdate::Disconnected {
+        session,
+        reason,
+        retrying,
+    });
+    *attempt = (*attempt).saturating_add(1);
+
+    // The backoff starts at 250 ms and doubles to a 4 second cap.
+    let backoff = Duration::from_millis(250u64 << (*attempt - 1).min(4));
+    let mut waited = Duration::ZERO;
+    while waited < backoff {
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+        waited += Duration::from_millis(50);
+    }
+    true
+}
+
+fn command_worker(
+    config: SessionConfig,
+    commands: Receiver<Command>,
+    updates: Sender<SessionUpdate>,
+    stop: Arc<AtomicBool>,
+    current_session: Arc<AtomicU64>,
+    dispatch_syntax: Arc<AtomicU8>,
+) {
+    loop {
+        let Ok(command) = commands.recv_blocking() else {
+            return;
+        };
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+
+        // A command from an obsolete session must never reach the compositor.
+        let live = current_session.load(Ordering::Acquire);
+        let result = if live != command.session {
+            Err(format!(
+                "the request belongs to session {} but session {live} is live",
+                command.session
+            ))
+        } else {
+            match config.paths.as_ref() {
+                Some(paths) => {
+                    let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
+                    hyprland::dispatch_workspace_compatible(
+                        paths,
+                        command.workspace.value(),
+                        syntax,
+                    )
+                    .map_err(|error| error.to_string())
+                }
+                None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+            }
+        };
+
+        if updates
+            .send_blocking(SessionUpdate::CommandFinished {
+                session: command.session,
+                action: command.action,
+                result,
+            })
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        path::PathBuf,
+        sync::mpsc,
+    };
+
+    const WORKSPACES: &str = r#"[{"id":1,"name":"1","monitor":"WAYLAND-1","windows":0}]"#;
+    const MONITORS: &str = r#"[{"id":0,"name":"WAYLAND-1","focused":true,"x":0,"y":0,"width":1280,"height":720,"scale":1,"activeWorkspace":{"id":1}}]"#;
+    const ACTIVE_WORKSPACE: &str = r#"{"id":1,"name":"1","monitor":"WAYLAND-1"}"#;
+    const CLIENTS: &str = r#"[]"#;
+    const ACTIVE_WINDOW: &str = r#"{}"#;
+
+    /// A minimal Hyprland fixture: a command socket that answers the five
+    /// snapshot queries and a live event stream that the test drives.
+    struct Fixture {
+        root: PathBuf,
+        requests: mpsc::Receiver<String>,
+        accepted: mpsc::Receiver<UnixStream>,
+        event_stream: Option<UnixStream>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Fixture {
+        fn start() -> Self {
+            Self::start_with_version("0.56.1")
+        }
+
+        fn start_with_version(version: &str) -> Self {
+            // Unix socket paths are short. Keep the fixture root short too.
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "rsfx{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let base = root.join("hypr").join("fixture");
+            std::fs::create_dir_all(&base).expect("create fixture directory");
+
+            let event_listener =
+                UnixListener::bind(base.join(".socket2.sock")).expect("bind event socket");
+            let command_listener =
+                UnixListener::bind(base.join(".socket.sock")).expect("bind command socket");
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let (accepted_tx, accepted_rx) = mpsc::channel();
+
+            {
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    if let Ok((stream, _)) = event_listener.accept() {
+                        let _ = accepted_tx.send(stream);
+                    }
+                    while !stop.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
+
+            let version = version.to_owned();
+            let (request_tx, request_rx) = mpsc::channel();
+            {
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    for connection in command_listener.incoming() {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let Ok(mut connection) = connection else {
+                            continue;
+                        };
+                        let mut request = String::new();
+                        let mut reader =
+                            BufReader::new(connection.try_clone().expect("clone connection"));
+                        let _ = reader.read_line(&mut request);
+                        let request = request.trim().to_owned();
+                        let _ = request_tx.send(request.clone());
+
+                        let reply: String = match request.as_str() {
+                            "j/workspaces" => WORKSPACES.to_owned(),
+                            "j/monitors" => MONITORS.to_owned(),
+                            "j/clients" => CLIENTS.to_owned(),
+                            "j/activeworkspace" => ACTIVE_WORKSPACE.to_owned(),
+                            "j/activewindow" => ACTIVE_WINDOW.to_owned(),
+                            "j/version" => format!("{{\"version\": \"{version}\"}}"),
+                            request if request.starts_with("dispatch workspace ") => {
+                                "ok".to_owned()
+                            }
+                            request if request.starts_with("dispatch hl.dsp.focus(") => {
+                                "ok".to_owned()
+                            }
+                            _ => String::new(),
+                        };
+                        let _ = connection.write_all(reply.as_bytes());
+                        let _ = connection.flush();
+                    }
+                });
+            }
+
+            Self {
+                root,
+                requests: request_rx,
+                accepted: accepted_rx,
+                event_stream: None,
+                stop,
+            }
+        }
+
+        fn paths(&self) -> SocketPaths {
+            SocketPaths::for_instance(&self.root, "fixture")
+        }
+
+        /// Wait until the runtime subscribed to the event stream.
+        fn subscription(&mut self) -> &mut UnixStream {
+            if self.event_stream.is_none() {
+                let stream = self
+                    .accepted
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("runtime subscribed to the event stream");
+                self.event_stream = Some(stream);
+            }
+            self.event_stream.as_mut().expect("event stream")
+        }
+
+        fn send_event(&mut self, line: &str) {
+            let stream = self.subscription();
+            stream
+                .write_all(format!("{line}\n").as_bytes())
+                .expect("write event");
+            stream.flush().expect("flush event");
+        }
+
+        fn next_request(&self) -> String {
+            self.requests
+                .recv_timeout(Duration::from_secs(5))
+                .expect("fixture received a request")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn recv(receiver: &Receiver<SessionUpdate>) -> SessionUpdate {
+        receiver.recv_blocking().expect("runtime update")
+    }
+
+    #[test]
+    fn runtime_subscribes_then_snapshots_then_streams_events() {
+        let mut fixture = Fixture::start();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        // The runtime subscribes before it takes the snapshot.
+        fixture.subscription();
+
+        let first = recv(&updates);
+        assert!(
+            matches!(first, SessionUpdate::Connected { .. }),
+            "{first:?}"
+        );
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            unreachable!()
+        };
+
+        match recv(&updates) {
+            SessionUpdate::Snapshot { session, snapshot } => {
+                assert_eq!(session, session_id);
+                assert_eq!(snapshot.workspaces.len(), 1);
+                assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
+        let requests: Vec<_> = (0..5).map(|_| fixture.next_request()).collect();
+        assert!(requests.contains(&"j/workspaces".to_owned()));
+        assert!(requests.contains(&"j/monitors".to_owned()));
+        assert!(requests.contains(&"j/activewindow".to_owned()));
+
+        fixture.send_event("workspacev2>>3,3");
+        match recv(&updates) {
+            SessionUpdate::Event {
+                session,
+                event: Event::WorkspaceActivated { id, name },
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(id, Some(3));
+                assert_eq!(name, "3");
+            }
+            other => panic!("expected a workspace event, got {other:?}"),
+        }
+
+        assert!(session.focus_workspace(session_id, ActionId::new(7), WorkspaceId::new(3)));
+        // The command worker reads the compositor version before it dispatches.
+        assert_eq!(fixture.next_request(), "j/version");
+        assert_eq!(fixture.next_request(), "dispatch workspace 3");
+        match recv(&updates) {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(7));
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_lua_compositor_receives_the_lua_dispatcher() {
+        let fixture = Fixture::start_with_version("0.57.2");
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        // The snapshot queries arrive before the version query.
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        assert!(session.focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5)));
+        assert_eq!(fixture.next_request(), "j/version");
+        assert_eq!(
+            fixture.next_request(),
+            "dispatch hl.dsp.focus({ workspace = 5 })"
+        );
+        match recv(&updates) {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn runtime_reports_unavailable_without_an_instance() {
+        let session = Session::start(SessionConfig { paths: None });
+        let updates = session.receiver();
+        match recv(&updates) {
+            SessionUpdate::Disconnected {
+                reason, retrying, ..
+            } => {
+                assert!(reason.contains("HYPRLAND_INSTANCE_SIGNATURE"));
+                assert!(!retrying);
+            }
+            other => panic!("expected an unavailable status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_failure_is_reported() {
+        let (command_tx, command_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current_session = Arc::new(AtomicU64::new(1));
+        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
+        thread::spawn(move || {
+            command_worker(
+                SessionConfig { paths: None },
+                command_rx,
+                update_tx,
+                stop,
+                current_session,
+                dispatch_syntax,
+            )
+        });
+
+        command_tx
+            .send_blocking(Command {
+                session: 1,
+                action: ActionId::new(2),
+                workspace: WorkspaceId::new(4),
+            })
+            .unwrap();
+
+        match update_rx.recv_blocking().unwrap() {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+}

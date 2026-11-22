@@ -54,7 +54,7 @@ Recorded on 2026-11-17:
 - `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` pass in the pinned development shell.
 - `nix flake check --no-build .` and `nix build .#default --no-link --print-out-paths` pass with Nixpkgs revision `1d060086d60cb76a40cf37109f979d88a5bd6396`.
 
-Live acceptance is still pending. It must verify real placement, namespace, exclusive zones, input regions, fractional scale, resize, click-through, controls, keyboard focus, focus return, output removal and re-add, teardown, and recreation. S01 is `IMPLEMENTED_OFFLINE`, not `ACCEPTED_LIVE`.
+Live acceptance on the target compositor is still pending. Nested Hyprland 0.57.2 checks on 2026-11-22 verified placement, namespace, exclusive zone 36, 4/3 and 5/3 scale, resize, and teardown. Input regions, click-through, keyboard focus, focus return, and output removal and re-add remain unverified. S01 is `IMPLEMENTED_OFFLINE`, not `ACCEPTED_LIVE`.
 
 ## S03 offline verification
 
@@ -121,6 +121,90 @@ Recorded on 2026-11-18:
 - `top_bar` is marked `allow(dead_code)` until wired into `app.rs` composition.
 
 S06 is `IMPLEMENTED_OFFLINE`. Its live acceptance (real bar placement, workspace click focus, title updates, clock, keyboard focus policy) happens with S01 layer-shell surfaces on a live Hyprland session.
+
+## S06 live verification on nested Hyprland
+
+Recorded on 2026-11-22 against Hyprland 0.57.2 on the nested `HEADLESS-1`
+output (1920x1080, scale 1.3333334, logical 1440x810).
+
+### Verified
+
+- Normal launch opened one layer-shell surface with namespace `rshell-bar` at
+  `0 0 1440 36`, exclusive zone 36, on `DisplayId(4)`. The log reported
+  `bar opened on display_id=DisplayId(4) namespace=rshell-bar exclusive_zone=36`.
+- Startup showed workspaces 1, 2, and 3 and the focused title. OCR of the bar
+  read `1 2 3 XTerm a very long window title that has to be cut off at sixty ch... 12:23`.
+- A compositor title change updated the bar to `live title update, with comma`
+  without a restart.
+- A click on workspace chip 3 moved the compositor from workspace 2 to
+  workspace 3. `hyprctl activeworkspace` confirmed the change, so the click
+  dispatches the real workspace and not a local highlight.
+- Creating workspace 4 added a fourth chip. Leaving workspace 4 removed it.
+- Renaming workspace 1 to `dev` changed the chip label. Renaming it back to
+  `1` restored the label.
+- The tiled xterm starts at y=45, below the 36-pixel bar, so the exclusive
+  zone is active.
+- The bar kept the workspace strip, bounded title, and clock at 4/3, 5/3, 2.0,
+  and 3.0 scale. The title truncates at 60 characters with an ellipsis.
+- Baseline, reduced-transparency, high-contrast, and power-saver captures were
+  taken over light and dark backgrounds at 4/3 and 5/3 scale. The fills and
+  edges changed; the layout and actions did not.
+- Ambient chrome uses `#FAFAF9` at 52%. Utility chips use `#ECEEF2` at 65%
+  over the ambient layer. The focused chip uses opaque `#FFFEFC` paper with
+  the `#2E3436` paper ink.
+
+### Known deviations
+
+- On the dark test wallpaper, the primary glass ink `#4B5052` measures about
+  2.9:1 against the composited chrome, and the secondary glass ink about
+  2.0:1. The paper chip text measures about 12.5:1. The solid
+  reduced-transparency and high-contrast fallbacks meet 4.5:1. The default
+  glass values follow the Meniscus extract. Use a fallback for strict
+  contrast on dark wallpaper.
+- The fallback surface opens at 960 logical pixels because GPUI reports
+  integer-scaled display bounds at fractional scale. The snapshot corrects
+  the width. This is a GPUI limitation, not a compositor state error.
+
+### Reconnect defect and repair
+
+The reconnect check found three defects. Each one is in the path that the
+normal launch uses when the compositor connection changes.
+
+- The shell closed its only window to reopen it at the corrected width, and
+  GPUI quit when the last window closed. The bar disappeared and the process
+  exited. The repair sets `QuitMode::Explicit` and resizes the existing
+  surface when only the width changes.
+- The runtime gave up after eight failed attempts, about 20 seconds. A
+  compositor restart takes longer than that. The repair keeps the backoff
+  bounded at 4 seconds and keeps trying for the life of the shell. The bar
+  shows `reconnecting` while the retry budget lasts and `offline` after it.
+- A failure before any session was live never reached the bar, because the
+  update was compared against a session that did not exist. The bar showed
+  `connecting` forever. The repair applies the unavailable status when no
+  live session exists.
+
+### Repair verified
+
+The reconnect check was repeated after the repair. The bar was started
+against an empty instance directory, the compositor was moved to workspace 3,
+and the real sockets were linked into that directory.
+
+- The bar stayed alive through the outage. The status showed `reconnecting`
+  at 3 and 6 seconds, then `offline` after the retry budget.
+- After the sockets appeared, the bar returned at `0 0 1440 36`. The resize
+  path corrected the fallback width without closing the surface.
+- The fresh snapshot landed. The third workspace chip was the focused paper
+  chip, matching the active workspace 3, and the status label was empty.
+- The final normal launch repeated the placement, startup title, and click
+  checks on the final tree. The layer was `0 0 1440 36`, the bar read
+  `1 2 3 XTerm live title update, with comma 18:50`, and a click on chip 3
+  moved the compositor from workspace 2 to workspace 3.
+
+Remaining checks:
+
+- Target host session acceptance. The host session is GNOME, so the bar has
+  not run on the target Hyprland compositor.
+- Output removal and re-add. The nested session has one output.
 
 ## S07 offline verification
 

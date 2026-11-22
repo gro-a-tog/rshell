@@ -1,428 +1,299 @@
-//! Top bar view.
+//! The Hyprland top bar.
 //!
-//! Renders the shell's top bar: workspace strip (left), bounded active-window
-//! title (center), clock and status cluster (right). Built on plain Rust state
-//! (S03 domain) and theme tokens (S05).
+//! The bar is one row: workspace chips, the focused window title, and the
+//! status cluster. Meniscus assigns the material by attention. The bar chrome
+//! is ambient glass because it only frames the work. The workspace chips are
+//! utility glass because they are scanned and clicked. The focused workspace
+//! is paper because it carries the selection.
+//!
+//! Every surface keeps its hierarchy in every fallback. Reduced transparency,
+//! high contrast, and power saving change the fill and the edge, never the
+//! layout or the actions.
 
-use gpui_kit::{
-	div, prelude::*, px, Div, Entity, IntoElement, Render,
-};
-
-use crate::application::Coordinator;
-use crate::domain::{SessionGeneration, WorkspaceId};
-use crate::services::hyprland::HyprlandAdapter;
-use crate::services::state_sync::HyprlandStateSync;
-use crate::services::overview_state::OverviewCoordinator;
-use crate::theme::{ControlState as UiState, MaterialType, Tokens, materials};
-use std::io::{self, BufRead};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use rustix::event::{poll, PollFd, PollFlags, Timespec};
 
-/// Maximum active-window title length before truncation.
-const MAX_TITLE_CHARS: usize = 60;
+use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px};
 
-/// The top bar surface.
-pub struct TopBarView {
-	tokens: Tokens,
-	sync: HyprlandStateSync<UnixStream>,
-	overview_coordinator: OverviewCoordinator,
-	overview_visible: bool,
-	time: String,
+use crate::app::ShellApp;
+use crate::domain::WorkspaceId;
+use crate::services::state_sync::ConnectionStatus;
+use crate::theme::{ControlState, MaterialType, Tokens, materials};
+
+/// Height of the bar in logical pixels.
+pub const BAR_HEIGHT: f32 = 36.0;
+
+/// Maximum number of characters shown for the focused window title.
+pub const MAX_TITLE_CHARS: usize = 60;
+
+/// Corner radius of a workspace chip.
+pub const CHIP_RADIUS: f32 = 8.0;
+
+/// Height of a workspace chip. This is also the pointer hit target.
+pub const CHIP_HEIGHT: f32 = 28.0;
+
+/// Body text size.
+pub const BODY_SIZE: f32 = 13.0;
+
+/// One workspace chip in the strip.
+struct Chip {
+    id: WorkspaceId,
+    label: String,
+    focused: bool,
+    windows: u32,
 }
 
-/// Connect to the Hyprland IPC socket and take an initial snapshot.
-fn hyprland_sync() -> HyprlandStateSync<UnixStream> {
-    let stream = match hyprland_socket_path().and_then(|path| UnixStream::connect(&path).ok()) {
-        Some(stream) => stream,
-        None => return empty_sync(),
-    };
+/// Render the bar.
+pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let tokens = shell.tokens().clone();
+    let chips = workspace_chips(shell);
+    let (title, app_id) = focused_window(shell);
+    let status = shell.status().clone();
+    let time = shell.time().to_owned();
 
-    let mut events = Vec::new();
+    div().size_full().child(
+        div()
+            .h(px(BAR_HEIGHT))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(materials::bar_background(&tokens))
+            .border_b_1()
+            .border_color(materials::bar_edge(&tokens))
+            .child(render_workspaces(&chips, &tokens, cx))
+            .child(render_title(title, app_id, &tokens))
+            .child(render_status(status, time, &tokens)),
+    )
+}
 
-    let mut poll_fd = PollFd::new(&stream, PollFlags::IN);
-    match poll(&mut [poll_fd], Some(&Timespec { tv_sec: 2, tv_nsec: 0 })) {
-        Ok(n) if n > 0 => {
-            let _ = stream.set_nonblocking(true);
-            let mut reader = io::BufReader::new(&stream);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-                        if let Some((name, payload)) = trimmed.split_once(">>") {
-                            events.push((name.to_owned(), payload.to_owned()));
-                        }
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(_) => break,
-                }
+/// Build the workspace chips from the confirmed state.
+fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
+    let state = shell.state();
+    let active = state.active_workspace();
+    state
+        .workspaces()
+        .map(|workspace| {
+            let id = workspace.id();
+            let windows = state
+                .windows()
+                .filter(|window| window.workspace() == Some(id))
+                .count() as u32;
+            Chip {
+                id,
+                label: workspace
+                    .name()
+                    .map(|name| name.to_owned())
+                    .unwrap_or_else(|| workspace.number().to_string()),
+                focused: active == Some(id),
+                windows,
             }
+        })
+        .collect()
+}
+
+/// The focused window title and its application id.
+fn focused_window(shell: &ShellApp) -> (Option<String>, Option<String>) {
+    let state = shell.state();
+    let Some(window) = state.focused_window().and_then(|id| state.window(id)) else {
+        return (None, None);
+    };
+    let title = truncate_title(window.title());
+    let app_id = window.app_id().map(|value| value.to_owned());
+    (Some(title), app_id)
+}
+
+/// Render the workspace strip.
+fn render_workspaces(
+    chips: &[Chip],
+    tokens: &Tokens,
+    cx: &mut Context<ShellApp>,
+) -> impl IntoElement {
+    let mut strip = div().flex().items_center().gap_1();
+    for chip in chips {
+        strip = strip.child(render_chip(chip, tokens, cx));
+    }
+    strip
+}
+
+/// Render one workspace chip.
+fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let kind = if chip.focused {
+        MaterialType::Paper
+    } else {
+        MaterialType::Utility
+    };
+    let (bg, border, text) = materials::resolve_style(ControlState::Resting, kind, tokens);
+    let (hover_bg, _, _) = materials::resolve_style(ControlState::Hovered, kind, tokens);
+    let accent = materials::focus_color(tokens);
+    let id = chip.id;
+
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.request_workspace(id);
+        cx.notify();
+    });
+    let on_key = cx.listener(move |shell, event: &gpui_kit::KeyDownEvent, _, cx| {
+        let key = event.keystroke.key.as_str();
+        if key == "enter" || key == " " || key == "space" {
+            shell.request_workspace(id);
+            cx.notify();
         }
-        _ => {}
+    });
+
+    let mut element = div()
+        .id(("workspace", id.value()))
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(bg)
+        .text_color(text)
+        .text_size(px(BODY_SIZE))
+        .font_weight(if chip.focused {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .focus_visible(move |style| style.border_2().border_color(accent))
+        .on_click(on_click)
+        .on_key_down(on_key)
+        .child(chip.label.clone());
+
+    if let Some(border) = border {
+        element = element.border_1().border_color(border);
     }
+    element
+}
 
-    eprintln!("[rshell] read {} initial Hyprland events", events.len());
+/// Render the focused window title.
+fn render_title(
+    title: Option<String>,
+    app_id: Option<String>,
+    tokens: &Tokens,
+) -> impl IntoElement {
+    let ink = materials::resolve_style(ControlState::Resting, MaterialType::Ambient, tokens).2;
+    let secondary = materials::secondary_ink(tokens);
 
-    let adapter = HyprlandAdapter::new(stream, SessionGeneration::INITIAL);
-    let mut sync = HyprlandStateSync::new(adapter);
-    for (name, payload) in events {
-        sync.apply_event_line(&name, &payload);
+    let mut cluster = div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .gap_2()
+        .overflow_hidden();
+    if let Some(app_id) = app_id {
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(app_id),
+        );
     }
-    sync
+    match title {
+        Some(title) => {
+            cluster = cluster.child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(BODY_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        }
+        None => {
+            cluster = cluster.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(BODY_SIZE))
+                    .child("No active window"),
+            );
+        }
+    }
+    cluster
 }
 
-/// Return an empty sync when there is no Hyprland instance to connect to.
-fn empty_sync() -> HyprlandStateSync<UnixStream> {
-    let (stream, _peer) = UnixStream::pair().expect("unix stream pair");
-    let adapter = HyprlandAdapter::new(stream, SessionGeneration::INITIAL);
-    HyprlandStateSync::new(adapter)
-}
+/// Render the status cluster.
+fn render_status(status: ConnectionStatus, time: String, tokens: &Tokens) -> impl IntoElement {
+    let ink = materials::resolve_style(ControlState::Resting, MaterialType::Ambient, tokens).2;
+    let secondary = materials::secondary_ink(tokens);
 
-/// Resolve the Hyprland IPC socket path from environment variables.
-fn hyprland_socket_path() -> Option<String> {
-    let xdg = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    Some(format!("{xdg}/hypr/{signature}/.socket2.sock"))
-}
-
-impl TopBarView {
-	pub fn new(tokens: Tokens) -> Self {
-		Self {
-			tokens,
-			sync: hyprland_sync(),
-			overview_coordinator: OverviewCoordinator::new(),
-			overview_visible: false,
-			time: current_time(),
-		}
-	}
-
-	pub fn tick(&mut self) {
-		self.time = current_time();
-	}
-
-	pub fn set_time(&mut self, time: impl Into<String>) {
-		self.time = time.into();
-	}
-
-	pub fn coordinator(&self) -> &Coordinator {
-		self.sync.coordinator()
-	}
-
-	pub fn coordinator_mut(&mut self) -> &mut Coordinator {
-		self.sync.coordinator_mut()
-	}
-}
-
-impl Render for TopBarView {
-	fn render(
-		&mut self,
-		_window: &mut gpui_kit::Window,
-		cx: &mut gpui_kit::Context<Self>,
-	) -> impl IntoElement {
-		let tokens = &self.tokens;
-		let (_bg, _border, text) = materials::resolve_style(
-			UiState::Resting,
-			MaterialType::Ambient,
-			tokens,
-		);
-
-		let state = self.sync.state();
-		let active_window = state
-			.focused_window()
-			.and_then(|id| state.window(id));
-		let title = active_window
-			.map(|w| truncate_title(w.title()))
-			.unwrap_or_else(|| "No active window".to_owned());
-
-		let focused_workspace = active_window
-			.and_then(|w| w.workspace())
-			.or_else(|| state.active_workspace());
-
-		let workspaces: Vec<crate::domain::Workspace> =
-			state.workspaces().cloned().collect();
-
-		let bar = div()
-			.h(px(36.0))
-			.text_color(text)
-			.flex()
-			.items_center()
-			.p_4()
-			.child(self.render_workspaces(cx, &workspaces, focused_workspace))
-			.child(
-				div()
-					.flex_1()
-					.flex()
-					.items_center()
-					.child(title),
-			)
-			.child(self.render_status(cx));
-
-		let overlay = self.render_overview(cx);
-
-		div()
-			.size_full()
-			.child(bar)
-			.child(overlay)
-	}
-}
-
-impl TopBarView {
-	fn render_workspaces(
-		&mut self,
-		cx: &mut gpui_kit::Context<Self>,
-		workspaces: &[crate::domain::Workspace],
-		focused: Option<WorkspaceId>,
-	) -> Div {
-		let mut container = div().flex().gap_2();
-		for ws in workspaces {
-			let id = ws.id();
-			let is_focused = focused == Some(id);
-
-			let label = ws
-				.name()
-				.map(|s| s.to_owned())
-				.unwrap_or_else(|| ws.number().to_string());
-			container = container.child(
-				self.render_workspace_button(cx, id, label, is_focused),
-			);
-		}
-		container
-	}
-
-	fn render_workspace_button(
-		&mut self,
-		cx: &mut gpui_kit::Context<Self>,
-		id: WorkspaceId,
-		label: String,
-		focused: bool,
-	) -> Div {
-		let kind = if focused {
-			MaterialType::Paper
-		} else {
-			MaterialType::Ambient
-		};
-		let state = if focused {
-			UiState::Focused
-		} else {
-			UiState::Resting
-		};
-		let (bg, _border, text) =
-			crate::theme::materials::resolve_style(state, kind, &self.tokens);
-
-		let id_clone = id.clone();
-		let on_click = cx.listener(move |view, _, _, cx| {
-			view.sync.coordinator_mut().focus_workspace(id_clone);
-			cx.notify();
-		});
-
-		let mut b = div()
-			.bg(bg)
-			.text_color(text)
-			.p_2()
-			.rounded(px(6.0))
-			.flex()
-			.items_center()
-			.child(label);
-		b.interactivity().on_click(on_click);
-		b
-	}
-
-	fn render_status(&mut self, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
-		let overview_label = if self.overview_visible {
-			"Overview ▾"
-		} else {
-			"Overview ▸"
-		};
-		let on_overview_toggle = cx.listener(|view, _, _, cx| {
-			view.overview_visible = !view.overview_visible;
-			cx.notify();
-		});
-		let mut overview_btn = div()
-			.bg(crate::theme::materials::resolve_style(
-				UiState::Resting,
-				MaterialType::Paper,
-				&self.tokens,
-			).0)
-			.text_color(
-				crate::theme::materials::resolve_style(
-					UiState::Resting,
-					MaterialType::Paper,
-					&self.tokens,
-				).2,
-			)
-			.p_1()
-			.rounded(px(4.0))
-			.flex()
-			.items_center()
-			.child(overview_label);
-		overview_btn.interactivity().on_click(on_overview_toggle);
-		div()
-			.flex()
-			.gap_4()
-			.items_center()
-			.child(self.time.clone())
-			.child(overview_btn)
-	}
-
-	fn render_overview(&mut self, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
-		if !self.overview_visible {
-			return div();
-		}
-
-		let state = self.overview_coordinator.state();
-		let textures: Vec<_> = state.textures().collect();
-		let selected = state.selected();
-
-		let bg = gpui_kit::Rgba {
-			r: 0.08, g: 0.08, b: 0.10, a: 0.95,
-		};
-		let text = gpui_kit::Rgba {
-			r: 0.95, g: 0.95, b: 1.0, a: 1.0,
-		};
-
-		div()
-			.absolute()
-			.inset_0()
-			.bg(bg)
-			.text_color(text)
-			.flex()
-			.flex_col()
-			.items_center()
-			.justify_center()
-			.child("Live Overview")
-			.child(
-				div()
-					.flex()
-					.flex_col()
-					.items_center()
-					.gap_4()
-					.child(format!("textures: {}", textures.len()))
-					.child(format!(
-						"selected: {}",
-						selected.map(|s| s.as_str()).unwrap_or("none")
-					))
-					.child(
-						div()
-							.flex()
-							.gap_2()
-							.child({
-								let mut b = div().child("Prev");
-								b.interactivity()
-									.on_click(
-										cx.listener(|view, _, _, _| {
-											view.overview_coordinator
-												.state_mut()
-												.select_next();
-										}),
-									);
-								b
-							})
-							.child({
-								let mut b = div().child("Next");
-								b.interactivity()
-									.on_click(
-										cx.listener(|view, _, _, _| {
-											view.overview_coordinator
-												.state_mut()
-												.select_previous();
-										}),
-									);
-								b
-							})
-							.child({
-								let mut b = div().child("Activate");
-								b.interactivity()
-									.on_click(
-										cx.listener(|view, _, _, _| {
-											view.overview_coordinator
-												.state_mut()
-												.activate_selected();
-										}),
-									);
-								b
-							}),
-					),
-			)
-			.child(
-				div()
-					.flex()
-					.gap_2()
-					.child({
-						let mut b = div().child("Close");
-						b.interactivity()
-							.on_click(cx.listener(|view, _, _, cx| {
-								view.overview_visible = false;
-								cx.notify();
-							}));
-						b
-					}),
-			)
-	}
+    let mut cluster = div().flex().items_center().gap_2();
+    if let Some(label) = status.label() {
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(label.to_owned()),
+        );
+    }
+    cluster = cluster.child(div().text_color(ink).text_size(px(BODY_SIZE)).child(time));
+    cluster
 }
 
 /// Truncate a title to the maximum length, appending an ellipsis.
-fn truncate_title(title: &str) -> String {
-	if title.chars().count() <= MAX_TITLE_CHARS {
-		title.to_owned()
-	} else {
-		title.chars().take(MAX_TITLE_CHARS - 1).collect::<String>() + "…"
-	}
+pub fn truncate_title(title: &str) -> String {
+    if title.chars().count() <= MAX_TITLE_CHARS {
+        title.to_owned()
+    } else {
+        title.chars().take(MAX_TITLE_CHARS - 1).collect::<String>() + "…"
+    }
 }
 
-/// The current wall-clock time as HH:MM.
-fn current_time() -> String {
-	let now = std::time::SystemTime::now();
-	let dur = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-	let secs = dur.as_secs();
-	let minutes = (secs / 60) % 60;
-	let hours = (secs / 3600) % 24;
-	format!("{hours:02}:{minutes:02}")
+/// The current local time as `HH:MM`.
+pub fn current_time() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+/// How long the clock waits before the next minute boundary.
+pub fn seconds_until_next_minute() -> Duration {
+    let now = chrono::Local::now();
+    let seconds = now
+        .format("%S")
+        .to_string()
+        .parse::<u64>()
+        .unwrap_or(0)
+        .min(59);
+    Duration::from_secs(60 - seconds)
 }
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+    use super::*;
 
-	#[test]
-	fn truncate_title_keeps_short_titles() {
-		assert_eq!(truncate_title("Hello"), "Hello");
-	}
+    #[test]
+    fn truncate_title_keeps_short_titles() {
+        assert_eq!(truncate_title("Hello"), "Hello");
+    }
 
-	#[test]
-	fn truncate_title_ellipsizes_long_titles() {
-		let long = "a".repeat(70);
-		let out = truncate_title(&long);
-		assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
-		assert!(out.ends_with('…'));
-	}
+    #[test]
+    fn truncate_title_ellipsizes_long_titles() {
+        let long = "a".repeat(70);
+        let out = truncate_title(&long);
+        assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
+        assert!(out.ends_with('…'));
+    }
 
-	#[test]
-	fn current_time_is_hh_mm() {
-		let time = current_time();
-		let parts: Vec<&str> = time.split(':').collect();
-		assert_eq!(parts.len(), 2);
-		assert_eq!(parts[0].len(), 2);
-		assert_eq!(parts[1].len(), 2);
-	}
+    #[test]
+    fn truncate_title_keeps_multibyte_text_intact() {
+        let long = "é".repeat(70);
+        let out = truncate_title(&long);
+        assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
+    }
 
-	#[test]
-	fn focus_workspace_sets_active() {
-		let tokens = Tokens::built_in();
-		let mut coordinator = Coordinator::new();
-		coordinator.state_mut().add_output(crate::domain::Output::new(
-			crate::domain::OutputIdentity::new("eDP-1"),
-		));
-		coordinator.state_mut().add_workspace(
-			crate::domain::Workspace::new(crate::domain::WorkspaceId::new(1), 1),
-		);
-		assert!(coordinator.focus_workspace(crate::domain::WorkspaceId::new(1)));
-		assert_eq!(
-			coordinator.state().active_workspace(),
-			Some(crate::domain::WorkspaceId::new(1))
-		);
-		assert!(!coordinator.focus_workspace(crate::domain::WorkspaceId::new(99)));
-	}
+    #[test]
+    fn clock_waits_at_most_one_minute() {
+        let delay = seconds_until_next_minute();
+        assert!(delay <= Duration::from_secs(60));
+        assert!(delay >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn clock_text_has_two_parts() {
+        let time = current_time();
+        let parts: Vec<&str> = time.split(':').collect();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 2);
+        assert_eq!(parts[1].len(), 2);
+    }
 }

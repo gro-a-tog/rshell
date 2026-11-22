@@ -24,7 +24,9 @@ use std::{
     time::Duration,
 };
 
-const SMOKE_TEST_DELAY: Duration = Duration::from_secs(3);
+use gpui_kit::QuitMode;
+
+const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
 const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
 
@@ -38,6 +40,7 @@ enum RunMode {
 
 fn main() {
     let mut mode = RunMode::Normal;
+    let mut smoke_test_seconds = SMOKE_TEST_DEFAULT_SECONDS;
     let mut layer_shell_test_seconds = LAYER_SHELL_TEST_DEFAULT_SECONDS;
     let mut capture_test_seconds = CAPTURE_TEST_DEFAULT_SECONDS;
     let mut capture_target_app_id = None;
@@ -48,6 +51,16 @@ fn main() {
             "--smoke-test" => mode = RunMode::SmokeTest,
             "--layer-shell-test" => mode = RunMode::LayerShellTest,
             "--capture-test" => mode = RunMode::CaptureTest,
+            "--smoke-test-seconds" => {
+                let value = args.next().unwrap_or_else(|| {
+                    eprintln!("--smoke-test-seconds requires a value");
+                    std::process::exit(2);
+                });
+                smoke_test_seconds = value.parse().unwrap_or_else(|_| {
+                    eprintln!("invalid --smoke-test-seconds value: {value}");
+                    std::process::exit(2);
+                });
+            }
             "--layer-shell-test-seconds" => {
                 let value = args.next().unwrap_or_else(|| {
                     eprintln!("--layer-shell-test-seconds requires a value");
@@ -83,6 +96,7 @@ fn main() {
     let capture_received_frame = Arc::new(AtomicBool::new(false));
 
     gpui_kit::application()
+        .with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit::assets::Assets)
         .run({
             let layer_shell_failed = layer_shell_failed.clone();
@@ -94,10 +108,12 @@ fn main() {
                 match mode {
                     RunMode::Normal => app::open_shell(cx),
                     RunMode::SmokeTest => {
-                        app::open_shell(cx);
+                        app::open_smoke_window(cx);
                         eprintln!("rshell smoke test: window opened");
                         cx.spawn(async move |cx| {
-                            cx.background_executor().timer(SMOKE_TEST_DELAY).await;
+                            cx.background_executor()
+                                .timer(Duration::from_secs(smoke_test_seconds))
+                                .await;
                             eprintln!("rshell smoke test: requesting shutdown");
                             cx.update(|cx| cx.quit());
                         })

@@ -187,12 +187,71 @@ pub enum ControlState {
     Disabled,
 }
 
+/// Runtime appearance preferences.
+///
+/// Transparency is decoration, never structure. Every preference keeps the
+/// same layout and actions; only material solidity and edges change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Preferences {
+    /// Replace translucent glass with solid tints.
+    pub reduced_transparency: bool,
+    /// Use solid surfaces with strong edges.
+    pub high_contrast: bool,
+    /// Keep the tint but ask the compositor for no blur.
+    pub power_saver: bool,
+    /// Suppress non-essential motion.
+    pub reduced_motion: bool,
+}
+
+impl Preferences {
+    /// Read preferences from the environment. Unknown values keep defaults.
+    pub fn from_environment() -> Self {
+        Self {
+            reduced_transparency: env_flag("RSHELL_REDUCED_TRANSPARENCY"),
+            high_contrast: env_flag("RSHELL_HIGH_CONTRAST"),
+            power_saver: env_flag("RSHELL_POWER_SAVER"),
+            reduced_motion: env_flag("RSHELL_REDUCED_MOTION"),
+        }
+    }
+}
+
+fn env_flag(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Solid colors used when transparency is unavailable or unwanted.
+#[derive(Clone, Copy, Debug)]
+pub struct Fallbacks {
+    pub glass: Color,
+    pub utility: Color,
+    pub frost: Color,
+    pub edge: Color,
+}
+
+impl Fallbacks {
+    pub fn meniscus() -> Self {
+        Self {
+            glass: Color::opaque(0xEC, 0xEE, 0xF2),
+            utility: Color::opaque(0xE6, 0xE9, 0xEE),
+            frost: Color::opaque(0xF6, 0xF8, 0xFB),
+            edge: Color::opaque(0x2E, 0x34, 0x36),
+        }
+    }
+}
+
 /// One resolved material token.
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialToken {
     pub kind: MaterialType,
     pub density: MaterialDensity,
     pub shape: Shape,
+    pub radius: f32,
     pub background: Color,
     pub border: Option<Color>,
     pub border_width: f32,
@@ -233,81 +292,123 @@ pub struct Tokens {
     pub focus: FocusToken,
     pub motion: MotionToken,
     pub scale: f32,
+    pub preferences: Preferences,
+    pub fallbacks: Fallbacks,
+    /// Primary ink for paper surfaces (`#2E3436`).
+    pub ink_primary: Color,
+    /// Secondary ink for paper surfaces (`#656769`).
+    pub ink_secondary: Color,
+    /// Primary ink for glass surfaces (`#4B5052`).
+    pub ink_glass: Color,
+    /// Secondary ink for glass surfaces (`#656769`).
+    ///
+    /// The Meniscus foundation names `#656769` as Ink 2. It carries the
+    /// secondary text on both paper and glass.
+    pub ink_glass_secondary: Color,
+    /// Accent (`#3584E4`).
+    pub accent: Color,
+    /// Accent ink (`#1A5FB4`).
+    pub accent_ink: Color,
 }
 
 impl Tokens {
-    /// Built-in light reference. Dark mode is intentionally not generated here;
-    /// the design leaves dark mode open and a generated palette is not a
-    /// designed dark theme.
+    /// Built-in Meniscus light reference.
+    ///
+    /// Values come from the Meniscus design extract: ambient glass tint, the
+    /// utility layer, paper, frost, droplet, and the inks used on each.
     pub fn built_in() -> Self {
-        let paper_bg = Color::opaque(255, 255, 255);
-        let paper_text = Color::opaque(20, 20, 20);
-        let ambient_bg = Color::new(240, 240, 240, 200);
-        let utility_bg = Color::new(220, 220, 220, 210);
-        let droplet_bg = Color::opaque(255, 255, 255);
-        let frost_bg = Color::new(255, 255, 255, 180);
+        let ink_primary = Color::opaque(0x2E, 0x34, 0x36);
+        let ink_secondary = Color::opaque(0x65, 0x67, 0x69);
+        let ink_glass = Color::opaque(0x4B, 0x50, 0x52);
+        let ink_glass_secondary = Color::opaque(0x65, 0x67, 0x69);
+        let accent = Color::opaque(0x35, 0x84, 0xE4);
+        let accent_ink = Color::opaque(0x1A, 0x5F, 0xB4);
+        let edge = Color::new(0, 0, 0, 20);
 
         Self {
             ambient: MaterialToken {
                 kind: MaterialType::Ambient,
                 density: MaterialDensity::AmbientGlass,
                 shape: Shape::Rounded,
-                background: ambient_bg,
-                border: Some(Color::opaque(180, 180, 180)),
+                radius: 12.0,
+                background: Color::new(0xFA, 0xFA, 0xF9, 133),
+                border: Some(Color::new(0, 0, 0, 31)),
                 border_width: 1.0,
-                text: Color::opaque(40, 40, 40),
+                text: ink_glass,
             },
             utility: MaterialToken {
                 kind: MaterialType::Utility,
                 density: MaterialDensity::UtilityGlass,
                 shape: Shape::Rounded,
-                background: utility_bg,
-                border: Some(Color::opaque(170, 170, 170)),
+                radius: 10.0,
+                background: Color::new(0xEC, 0xEE, 0xF2, 166),
+                border: Some(Color::new(0, 0, 0, 26)),
                 border_width: 1.0,
-                text: Color::opaque(30, 30, 30),
+                text: ink_glass,
             },
             paper: MaterialToken {
                 kind: MaterialType::Paper,
                 density: MaterialDensity::Opaque,
                 shape: Shape::Rounded,
-                background: paper_bg,
-                border: None,
-                border_width: 0.0,
-                text: paper_text,
+                radius: 14.0,
+                background: Color::opaque(0xFF, 0xFE, 0xFC),
+                border: Some(edge),
+                border_width: 1.0,
+                text: ink_primary,
             },
             droplet: MaterialToken {
                 kind: MaterialType::Droplet,
                 density: MaterialDensity::Opaque,
                 shape: Shape::Pill,
-                background: droplet_bg,
-                border: Some(Color::opaque(200, 200, 200)),
-                border_width: 1.5,
-                text: Color::opaque(20, 20, 20),
+                radius: 9999.0,
+                // The droplet body is a white underlay with the accent wash
+                // over it. It reads as tinted water, not as clear glass.
+                background: Color::opaque(0xCF, 0xE2, 0xF9),
+                // A one pixel refraction edge in the accent ink at 12%.
+                border: Some(Color::new(0x1A, 0x5F, 0xB4, 31)),
+                border_width: 1.0,
+                text: accent_ink,
             },
             frost: MaterialToken {
                 kind: MaterialType::Frost,
                 density: MaterialDensity::Frost,
                 shape: Shape::Rounded,
-                background: frost_bg,
-                border: Some(Color::opaque(210, 210, 210)),
+                radius: 14.0,
+                background: Color::new(0xF2, 0xF7, 0xFC, 128),
+                border: Some(Color::new(0, 0, 0, 31)),
                 border_width: 1.0,
-                text: Color::opaque(30, 30, 30),
+                text: ink_primary,
             },
             type_token: TypeToken {
-                size: 14.0,
+                size: 13.0,
                 weight: 400,
                 tracking: 0.0,
             },
             focus: FocusToken {
                 width: 2.0,
-                color: Color::opaque(70, 130, 255),
+                color: accent,
             },
             motion: MotionToken {
                 duration_ms: 200,
                 easing: "ease-out",
             },
             scale: 1.0,
+            preferences: Preferences::default(),
+            fallbacks: Fallbacks::meniscus(),
+            ink_primary,
+            ink_secondary,
+            ink_glass,
+            ink_glass_secondary,
+            accent,
+            accent_ink,
         }
+    }
+
+    /// Built-in tokens with preferences read from the environment.
+    pub fn from_environment() -> Self {
+        let mut tokens = Self::built_in();
+        tokens.preferences = Preferences::from_environment();
+        tokens
     }
 
     pub fn material(&self, kind: MaterialType) -> MaterialToken {
