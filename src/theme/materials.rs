@@ -234,17 +234,27 @@ pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
 
-/// The secondary ink for text on glass.
-///
-/// The solid fallbacks are slightly darker than the glass tint. The secondary
-/// ink keeps its contrast on the tint, so the fallback uses the primary glass
-/// ink instead.
-pub fn secondary_ink(tokens: &Tokens) -> Rgba {
-    if tokens.preferences.reduced_transparency || tokens.preferences.high_contrast {
-        to_rgba(tokens.ink_glass)
-    } else {
-        to_rgba(tokens.ink_glass_secondary)
-    }
+/// The bar uses darker inks when its glass tint can sit over dark wallpaper.
+pub fn bar_inks(tokens: &Tokens) -> (Rgba, Rgba) {
+    let tint = bar_background(tokens);
+    // Black wallpaper gives the light tint its darkest composited background.
+    let darkest_background = to_color(Rgba {
+        r: tint.r * tint.a,
+        g: tint.g * tint.a,
+        b: tint.b * tint.a,
+        a: 1.0,
+    });
+    let readable = |preferred: Color, fallback: Color| {
+        if preferred.contrast_ratio(darkest_background) >= crate::theme::MIN_TEXT_CONTRAST {
+            to_rgba(preferred)
+        } else {
+            to_rgba(fallback)
+        }
+    };
+    (
+        readable(tokens.ink_glass, Color::black()),
+        readable(tokens.ink_glass_secondary, Color::opaque(20, 22, 23)),
+    )
 }
 
 /// The compositor background treatment for a glass surface.
@@ -427,13 +437,26 @@ mod tests {
     }
 
     #[test]
+    fn bar_inks_are_readable_with_glass_over_black_wallpaper() {
+        let tokens = Tokens::built_in();
+        let tint = bar_background(&tokens);
+        assert!(tint.a < 1.0);
+        let background = Color::opaque(130, 130, 129);
+        let (primary, secondary) = bar_inks(&tokens);
+        assert_ne!(primary, secondary);
+        for ink in [primary, secondary] {
+            assert!(to_color(ink).contrast_ratio(background) >= MIN_TEXT_CONTRAST);
+        }
+    }
+
+    #[test]
     fn the_fallback_secondary_ink_stays_readable() {
         let mut tokens = Tokens::built_in();
         tokens.preferences = Preferences {
             reduced_transparency: true,
             ..Preferences::default()
         };
-        let ink = to_color(secondary_ink(&tokens));
+        let ink = to_color(bar_inks(&tokens).1);
         assert!(ink.contrast_ratio(tokens.fallbacks.glass) >= MIN_TEXT_CONTRAST);
         assert!(ink.contrast_ratio(tokens.fallbacks.utility) >= MIN_TEXT_CONTRAST);
     }

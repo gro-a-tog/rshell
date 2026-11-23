@@ -174,8 +174,7 @@ fn render_title(
     app_id: Option<String>,
     tokens: &Tokens,
 ) -> impl IntoElement {
-    let ink = materials::resolve_style(ControlState::Resting, MaterialType::Ambient, tokens).2;
-    let secondary = materials::secondary_ink(tokens);
+    let (ink, secondary) = materials::bar_inks(tokens);
 
     let mut cluster = div()
         .flex_1()
@@ -215,8 +214,7 @@ fn render_title(
 
 /// Render the status cluster.
 fn render_status(status: ConnectionStatus, time: String, tokens: &Tokens) -> impl IntoElement {
-    let ink = materials::resolve_style(ControlState::Resting, MaterialType::Ambient, tokens).2;
-    let secondary = materials::secondary_ink(tokens);
+    let (ink, secondary) = materials::bar_inks(tokens);
 
     let mut cluster = div().flex().items_center().gap_2();
     if let Some(label) = status.label() {

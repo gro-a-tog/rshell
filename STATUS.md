@@ -155,12 +155,11 @@ output (1920x1080, scale 1.3333334, logical 1440x810).
 
 ### Known deviations
 
-- On the dark test wallpaper, the primary glass ink `#4B5052` measures about
-  2.9:1 against the composited chrome, and the secondary glass ink about
-  2.0:1. The paper chip text measures about 12.5:1. The solid
-  reduced-transparency and high-contrast fallbacks meet 4.5:1. The default
-  glass values follow the Meniscus extract. Use a fallback for strict
-  contrast on dark wallpaper.
+- The original nested run measured about 2.9:1 and 2.0:1 for the primary
+  and secondary glass inks on dark wallpaper. The bar now resolves darker
+  inks when the specimen inks fail the 4.5:1 threshold over black wallpaper.
+  A regression test covers both inks with the original translucent tint.
+  The actual appearance still needs a fresh visual check.
 - The fallback surface opens at 960 logical pixels because GPUI reports
   integer-scaled display bounds at fractional scale. The snapshot corrects
   the width. This is a GPUI limitation, not a compositor state error.
