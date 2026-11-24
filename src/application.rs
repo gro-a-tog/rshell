@@ -56,6 +56,10 @@ impl PendingActions {
     fn clear(&mut self) {
         self.entries.clear();
     }
+
+    fn take_all(&mut self) -> Vec<ActionRequest> {
+        std::mem::take(&mut self.entries).into_values().collect()
+    }
 }
 
 /// Coordinates user actions, confirmed state, and panel selection.
@@ -66,6 +70,7 @@ pub struct Coordinator {
     pending: PendingActions,
     next_action_id: u64,
     last_error: Option<String>,
+    last_failed_action: Option<Action>,
 }
 
 impl Coordinator {
@@ -76,6 +81,7 @@ impl Coordinator {
             pending: PendingActions::default(),
             next_action_id: 1,
             last_error: None,
+            last_failed_action: None,
         }
     }
 
@@ -100,6 +106,17 @@ impl Coordinator {
         self.last_error.as_deref()
     }
 
+    /// The action associated with the last visible command failure.
+    pub fn last_failed_action(&self) -> Option<&Action> {
+        self.last_failed_action.as_ref()
+    }
+
+    /// Record a command failure that happened before a request was pending.
+    pub fn record_failure(&mut self, action: Action, message: impl Into<String>) {
+        self.last_error = Some(message.into());
+        self.last_failed_action = Some(action);
+    }
+
     /// Toggle a panel. Panels are mutually exclusive, so this also closes any
     /// other open panel.
     pub fn toggle_panel(&mut self, kind: PanelKind) -> PanelState {
@@ -114,7 +131,11 @@ impl Coordinator {
 
     /// Validate an action against confirmed state and register it as pending.
     pub fn begin_action(&mut self, action: Action) -> Result<ActionRequest, CommandError> {
-        self.validate(&action)?;
+        if let Err(error) = self.validate(&action) {
+            let message = error.to_string();
+            self.record_failure(action, message);
+            return Err(error);
+        }
 
         let id = ActionId::new(self.next_action_id);
         self.next_action_id = self.next_action_id.saturating_add(1);
@@ -136,13 +157,19 @@ impl Coordinator {
         if result.generation() != self.state.session() {
             return false;
         }
-        if self.pending.remove(result.action()).is_none() {
+        let Some(request) = self.pending.remove(result.action()) else {
             return false;
-        }
+        };
 
         match result {
-            ActionResult::Completed { .. } => self.last_error = None,
-            ActionResult::Failed { message, .. } => self.last_error = Some(message),
+            ActionResult::Completed { .. } => {
+                self.last_error = None;
+                self.last_failed_action = None;
+            }
+            ActionResult::Failed { message, .. } => {
+                self.last_error = Some(message);
+                self.last_failed_action = Some(request.action);
+            }
         }
         true
     }
@@ -163,6 +190,19 @@ impl Coordinator {
         ok
     }
 
+    /// Resolve every pending action as failed.
+    ///
+    /// A lost compositor session cannot confirm an older command. Confirmed
+    /// state remains unchanged so the bar can keep showing the last snapshot.
+    pub fn fail_pending(&mut self, message: impl Into<String>) -> Vec<ActionRequest> {
+        let requests = self.pending.take_all();
+        if let Some(request) = requests.last() {
+            let message = message.into();
+            self.record_failure(request.action.clone(), message);
+        }
+        requests
+    }
+
     /// Replace the compositor session.
     ///
     /// Obsolete references, pending actions, panel selection, and errors are
@@ -172,6 +212,7 @@ impl Coordinator {
         self.pending.clear();
         self.panel = PanelState::Closed;
         self.last_error = None;
+        self.last_failed_action = None;
         generation
     }
 
@@ -292,6 +333,10 @@ mod tests {
         assert!(applied);
         assert_eq!(coordinator.pending_len(), 0);
         assert_eq!(coordinator.last_error(), Some("socket closed"));
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::FocusWorkspace(workspace))
+        );
         assert_eq!(coordinator.state().workspace_count(), before);
     }
 
@@ -328,8 +373,47 @@ mod tests {
         let error = coordinator
             .begin_action(Action::ActivateWindow(window.clone()))
             .expect_err("removed window must not be actioned");
-        assert_eq!(error, CommandError::Window(window));
+        assert_eq!(error, CommandError::Window(window.clone()));
         assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(coordinator.last_error(), Some("unknown window window-a"));
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::ActivateWindow(window.clone()))
+        );
+    }
+
+    #[test]
+    fn a_failed_request_does_not_move_the_confirmed_workspace() {
+        let mut coordinator = Coordinator::new();
+        let (workspace, _) = seed(&mut coordinator);
+        coordinator.state_mut().set_active_workspace(workspace);
+
+        let request = coordinator
+            .begin_action(Action::FocusWorkspace(WorkspaceId::new(9)))
+            .expect_err("an unknown workspace must be rejected");
+        assert_eq!(request, CommandError::Workspace(WorkspaceId::new(9)));
+        assert_eq!(coordinator.state().active_workspace(), Some(workspace));
+    }
+
+    #[test]
+    fn a_disconnect_resolves_pending_actions_as_failed() {
+        let mut coordinator = Coordinator::new();
+        let (workspace, _) = seed(&mut coordinator);
+        coordinator
+            .begin_action(Action::FocusWorkspace(workspace))
+            .expect("action should be accepted");
+
+        let failed = coordinator.fail_pending("the compositor connection ended");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(
+            coordinator.last_error(),
+            Some("the compositor connection ended")
+        );
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::FocusWorkspace(workspace))
+        );
     }
 
     #[test]

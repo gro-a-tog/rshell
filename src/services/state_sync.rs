@@ -5,10 +5,10 @@
 //! touching sockets or GPUI. Selection and titles always come from compositor
 //! evidence, never from the click that requested the change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::{Output, OutputIdentity, ShellState, Window, WindowId, Workspace, WorkspaceId};
-use crate::services::hyprland::{Event, Snapshot};
+use crate::services::hyprland::{Event, Monitor, Snapshot};
 
 /// What the bar tells the user about the compositor connection.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -36,17 +36,99 @@ impl ConnectionStatus {
     }
 }
 
+/// Tracks whether a runtime session has a usable compositor snapshot.
+///
+/// The runtime session starts when the event socket connects. Commands become
+/// valid only after the matching snapshot arrives. A disconnect keeps the last
+/// visible picture but removes the command session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SessionAvailability {
+    runtime_session: Option<u64>,
+    snapshot_session: Option<u64>,
+}
+
+impl SessionAvailability {
+    /// Record a newly connected runtime session. Returns false for a repeat.
+    pub fn connected(&mut self, session: u64) -> bool {
+        if self.runtime_session == Some(session) {
+            return false;
+        }
+        self.runtime_session = Some(session);
+        self.snapshot_session = None;
+        true
+    }
+
+    /// Accept a snapshot only for the current runtime session.
+    pub fn snapshot_received(&mut self, session: u64) -> bool {
+        if self.runtime_session != Some(session) {
+            return false;
+        }
+        self.snapshot_session = Some(session);
+        true
+    }
+
+    /// Record a disconnect. Session zero is the initial failed connection.
+    pub fn disconnected(&mut self, session: u64) -> bool {
+        match self.runtime_session {
+            Some(current) if current != session => false,
+            Some(_) => {
+                self.snapshot_session = None;
+                true
+            }
+            None if session == 0 => {
+                self.snapshot_session = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn is_runtime_session(&self, session: u64) -> bool {
+        self.runtime_session == Some(session)
+    }
+
+    pub fn is_live(&self, session: u64) -> bool {
+        self.runtime_session == Some(session) && self.snapshot_session == Some(session)
+    }
+
+    /// The session that may accept commands right now.
+    pub fn command_session(&self) -> Option<u64> {
+        self.snapshot_session
+            .filter(|session| self.runtime_session == Some(*session))
+    }
+}
+
+/// Replace the known outputs with a compositor monitor snapshot.
+///
+/// Removed outputs also lose their windows. This is hotplug behavior and does
+/// not change the compositor session generation.
+pub fn apply_monitors(state: &mut ShellState, monitors: &[Monitor]) {
+    let surviving: BTreeSet<_> = monitors
+        .iter()
+        .map(|monitor| monitor.name.clone())
+        .collect();
+    let removed: Vec<_> = state
+        .outputs()
+        .map(|output| output.id().clone())
+        .filter(|id| !surviving.contains(id.as_str()))
+        .collect();
+    for id in removed {
+        state.remove_output(&id);
+    }
+
+    for monitor in monitors {
+        let mut output = Output::new(OutputIdentity::new(monitor.name.clone()));
+        output.set_focused(monitor.focused);
+        state.add_output(output);
+    }
+}
+
 /// Replace the compositor-scoped picture with a fresh snapshot.
 ///
 /// Notifications survive because they belong to the notification server.
 pub fn apply_snapshot(state: &mut ShellState, snapshot: &Snapshot) {
     state.clear_compositor_state();
-
-    for monitor in &snapshot.monitors {
-        let mut output = Output::new(OutputIdentity::new(monitor.name.clone()));
-        output.set_focused(monitor.focused);
-        state.add_output(output);
-    }
+    apply_monitors(state, &snapshot.monitors);
 
     for workspace in &snapshot.workspaces {
         let Some(id) = workspace_id(workspace.id) else {
@@ -195,6 +277,9 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
         Event::MonitorRemoved { name } => {
             state.remove_output(&OutputIdentity::new(name.clone()));
         }
+        Event::ConfigReloaded => {
+            // Monitor geometry is reconciled from a fresh compositor snapshot.
+        }
         Event::FloatChanged { .. } => {
             // Float mode is per-workspace in the shell model. The bar does not
             // own it yet, so the event is acknowledged and not applied.
@@ -242,7 +327,7 @@ fn workspace_number(id: WorkspaceId) -> u32 {
 mod tests {
     use super::*;
     use crate::domain::{Notification, NotificationId, Urgency};
-    use crate::services::hyprland::{Client, Monitor, Workspace as SnapshotWorkspace};
+    use crate::services::hyprland::{Client, Workspace as SnapshotWorkspace};
 
     fn snapshot() -> Snapshot {
         Snapshot {
@@ -282,6 +367,73 @@ mod tests {
             active_workspace: Some(2),
             focused_window: Some("0xabc123".to_owned()),
         }
+    }
+
+    #[test]
+    fn commands_are_disabled_until_a_snapshot_arrives() {
+        let mut availability = SessionAvailability::default();
+        assert!(availability.connected(4));
+        assert_eq!(availability.command_session(), None);
+
+        assert!(availability.snapshot_received(4));
+        assert_eq!(availability.command_session(), Some(4));
+        assert!(availability.is_live(4));
+    }
+
+    #[test]
+    fn a_disconnect_disables_commands_without_advancing_the_session() {
+        let mut availability = SessionAvailability::default();
+        assert!(availability.connected(4));
+        assert!(availability.snapshot_received(4));
+
+        assert!(availability.disconnected(4));
+        assert_eq!(availability.command_session(), None);
+        assert!(!availability.is_live(4));
+        assert!(availability.is_runtime_session(4));
+    }
+
+    #[test]
+    fn a_new_session_rejects_the_previous_snapshot() {
+        let mut availability = SessionAvailability::default();
+        assert!(availability.connected(4));
+        assert!(availability.snapshot_received(4));
+        assert!(availability.connected(5));
+
+        assert!(!availability.snapshot_received(4));
+        assert_eq!(availability.command_session(), None);
+        assert!(availability.snapshot_received(5));
+        assert_eq!(availability.command_session(), Some(5));
+    }
+
+    #[test]
+    fn an_initial_failed_connection_is_reported() {
+        let mut availability = SessionAvailability::default();
+        assert!(availability.disconnected(0));
+        assert_eq!(availability.command_session(), None);
+    }
+
+    #[test]
+    fn a_monitor_snapshot_removes_outputs_and_updates_focus() {
+        let mut state = ShellState::new();
+        apply_snapshot(&mut state, &snapshot());
+        state.add_output(Output::new(OutputIdentity::new("DP-2")));
+
+        let monitors = vec![Monitor {
+            id: 1,
+            name: "DP-2".to_owned(),
+            focused: true,
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            scale: 2.0,
+            active_workspace: Some(2),
+        }];
+        apply_monitors(&mut state, &monitors);
+
+        assert_eq!(state.output_count(), 1);
+        assert_eq!(state.outputs().next().unwrap().id().as_str(), "DP-2");
+        assert!(state.outputs().next().unwrap().is_focused());
     }
 
     #[test]

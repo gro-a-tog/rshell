@@ -21,15 +21,19 @@ use std::{
     time::Duration,
 };
 
-use async_channel::{Receiver, Sender, unbounded};
+use async_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::domain::{ActionId, WorkspaceId};
-use crate::services::hyprland::{self, DispatchSyntax, Event, Snapshot, SocketPaths};
+use crate::services::hyprland::{self, DispatchSyntax, Event, Monitor, Snapshot, SocketPaths};
 
 /// Connection attempts after a loss before the bar reports `offline` instead
 /// of `reconnecting`. The runtime keeps trying after that.
 pub const MAX_RETRIES: u32 = 8;
+
+/// Maximum number of queued compositor commands. A full queue fails fast and
+/// never blocks the GPUI thread.
+pub const COMMAND_QUEUE_CAPACITY: usize = 16;
 
 /// How long one poll waits before the worker checks its stop flag.
 const POLL_TIMEOUT: Duration = Duration::from_millis(500);
@@ -104,6 +108,11 @@ pub enum SessionUpdate {
         action: ActionId,
         result: Result<(), String>,
     },
+    /// A refreshed monitor snapshot, or the reason the refresh failed.
+    MonitorSnapshot {
+        session: u64,
+        monitors: Result<Vec<Monitor>, String>,
+    },
 }
 
 /// How the runtime finds the compositor.
@@ -122,10 +131,31 @@ impl SessionConfig {
 
 /// A typed request from the view to the command worker.
 #[derive(Clone, Debug)]
-struct Command {
-    session: u64,
-    action: ActionId,
-    workspace: WorkspaceId,
+enum Command {
+    FocusWorkspace {
+        session: u64,
+        action: ActionId,
+        workspace: WorkspaceId,
+    },
+    RefreshMonitors {
+        session: u64,
+    },
+}
+
+/// Why a command could not enter the runtime queue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandQueueError {
+    Full,
+    Closed,
+}
+
+impl std::fmt::Display for CommandQueueError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full => write!(formatter, "the compositor command queue is full"),
+            Self::Closed => write!(formatter, "the compositor command worker is closed"),
+        }
+    }
 }
 
 /// Owns the worker threads and the channels that connect them to the view.
@@ -138,7 +168,7 @@ pub struct Session {
 impl Session {
     pub fn start(config: SessionConfig) -> Self {
         let (update_tx, update_rx) = unbounded();
-        let (command_tx, command_rx) = unbounded();
+        let (command_tx, command_rx) = bounded(COMMAND_QUEUE_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
         let current_session = Arc::new(AtomicU64::new(0));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
@@ -186,15 +216,32 @@ impl Session {
         self.updates.clone()
     }
 
-    /// Queue a workspace focus request. Returns false when the worker is gone.
-    pub fn focus_workspace(&self, session: u64, action: ActionId, workspace: WorkspaceId) -> bool {
+    /// Queue a workspace focus request without blocking the GPUI thread.
+    pub fn focus_workspace(
+        &self,
+        session: u64,
+        action: ActionId,
+        workspace: WorkspaceId,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::FocusWorkspace {
+            session,
+            action,
+            workspace,
+        })
+    }
+
+    /// Queue a monitor geometry refresh.
+    pub fn refresh_monitors(&self, session: u64) -> Result<(), CommandQueueError> {
+        self.try_send(Command::RefreshMonitors { session })
+    }
+
+    fn try_send(&self, command: Command) -> Result<(), CommandQueueError> {
         self.commands
-            .send_blocking(Command {
-                session,
-                action,
-                workspace,
+            .try_send(command)
+            .map_err(|error| match error {
+                TrySendError::Full(_) => CommandQueueError::Full,
+                TrySendError::Closed(_) => CommandQueueError::Closed,
             })
-            .is_ok()
     }
 }
 
@@ -233,6 +280,7 @@ fn event_worker(
                 if !report_and_wait(
                     &updates,
                     &stop,
+                    &current_session,
                     session,
                     format!("event socket: {error}"),
                     &mut attempt,
@@ -268,6 +316,7 @@ fn event_worker(
                 if !report_and_wait(
                     &updates,
                     &stop,
+                    &current_session,
                     session,
                     format!("snapshot: {error}"),
                     &mut attempt,
@@ -283,7 +332,14 @@ fn event_worker(
             Err(error) => format!("event stream: {error}"),
         };
 
-        if !report_and_wait(&updates, &stop, session, reason, &mut attempt) {
+        if !report_and_wait(
+            &updates,
+            &stop,
+            &current_session,
+            session,
+            reason,
+            &mut attempt,
+        ) {
             return;
         }
     }
@@ -364,10 +420,14 @@ fn read_events(
 fn report_and_wait(
     updates: &Sender<SessionUpdate>,
     stop: &AtomicBool,
+    current_session: &AtomicU64,
     session: u64,
     reason: String,
     attempt: &mut u32,
 ) -> bool {
+    // Invalidate the session before the view learns about the disconnect. Any
+    // command that was already queued must not reach the compositor.
+    current_session.store(0, Ordering::Release);
     let retrying = *attempt < MAX_RETRIES;
     let _ = updates.send_blocking(SessionUpdate::Disconnected {
         session,
@@ -407,35 +467,63 @@ fn command_worker(
 
         // A command from an obsolete session must never reach the compositor.
         let live = current_session.load(Ordering::Acquire);
-        let result = if live != command.session {
-            Err(format!(
-                "the request belongs to session {} but session {live} is live",
-                command.session
-            ))
-        } else {
-            match config.paths.as_ref() {
-                Some(paths) => {
-                    let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
-                    hyprland::dispatch_workspace_compatible(
-                        paths,
-                        command.workspace.value(),
-                        syntax,
-                    )
-                    .map_err(|error| error.to_string())
-                }
-                None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
-            }
-        };
+        match command {
+            Command::FocusWorkspace {
+                session,
+                action,
+                workspace,
+            } => {
+                let result = if live != session {
+                    Err(format!(
+                        "the request belongs to session {session} but session {live} is live"
+                    ))
+                } else {
+                    match config.paths.as_ref() {
+                        Some(paths) => {
+                            let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
+                            hyprland::dispatch_workspace_compatible(
+                                paths,
+                                workspace.value(),
+                                syntax,
+                            )
+                            .map_err(|error| error.to_string())
+                        }
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                    }
+                };
 
-        if updates
-            .send_blocking(SessionUpdate::CommandFinished {
-                session: command.session,
-                action: command.action,
-                result,
-            })
-            .is_err()
-        {
-            return;
+                if updates
+                    .send_blocking(SessionUpdate::CommandFinished {
+                        session,
+                        action,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Command::RefreshMonitors { session } => {
+                let monitors = if live != session {
+                    Err(format!(
+                        "the monitor refresh belongs to session {session} but session {live} is live"
+                    ))
+                } else {
+                    match config.paths.as_ref() {
+                        Some(paths) => {
+                            hyprland::fetch_monitors(paths).map_err(|error| error.to_string())
+                        }
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                    }
+                };
+
+                if updates
+                    .send_blocking(SessionUpdate::MonitorSnapshot { session, monitors })
+                    .is_err()
+                {
+                    return;
+                }
+            }
         }
     }
 }
@@ -468,10 +556,18 @@ mod tests {
 
     impl Fixture {
         fn start() -> Self {
-            Self::start_with_version("0.56.1")
+            Self::start_with_options("0.56.1", false)
         }
 
         fn start_with_version(version: &str) -> Self {
+            Self::start_with_options(version, false)
+        }
+
+        fn start_rejecting_commands() -> Self {
+            Self::start_with_options("0.56.1", true)
+        }
+
+        fn start_with_options(version: &str, reject_commands: bool) -> Self {
             // Unix socket paths are short. Keep the fixture root short too.
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
@@ -529,10 +625,18 @@ mod tests {
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
                             "j/version" => format!("{{\"version\": \"{version}\"}}"),
                             request if request.starts_with("dispatch workspace ") => {
-                                "ok".to_owned()
+                                if reject_commands {
+                                    "invalid workspace".to_owned()
+                                } else {
+                                    "ok".to_owned()
+                                }
                             }
                             request if request.starts_with("dispatch hl.dsp.focus(") => {
-                                "ok".to_owned()
+                                if reject_commands {
+                                    "invalid workspace".to_owned()
+                                } else {
+                                    "ok".to_owned()
+                                }
                             }
                             _ => String::new(),
                         };
@@ -579,6 +683,13 @@ mod tests {
             self.requests
                 .recv_timeout(Duration::from_secs(5))
                 .expect("fixture received a request")
+        }
+
+        /// Close the live event stream and remove its path so the runtime
+        /// cannot reconnect during the stale-command check.
+        fn disconnect_event_stream(&mut self) {
+            let _ = std::fs::remove_file(self.root.join("hypr/fixture/.socket2.sock"));
+            self.event_stream.take();
         }
     }
 
@@ -643,7 +754,11 @@ mod tests {
             other => panic!("expected a workspace event, got {other:?}"),
         }
 
-        assert!(session.focus_workspace(session_id, ActionId::new(7), WorkspaceId::new(3)));
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(7), WorkspaceId::new(3))
+                .is_ok()
+        );
         // The command worker reads the compositor version before it dispatches.
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(fixture.next_request(), "dispatch workspace 3");
@@ -663,12 +778,13 @@ mod tests {
 
     #[test]
     fn a_lua_compositor_receives_the_lua_dispatcher() {
-        let fixture = Fixture::start_with_version("0.57.2");
+        let mut fixture = Fixture::start_with_version("0.57.2");
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
         });
         let updates = session.receiver();
 
+        fixture.subscription();
         let first = recv(&updates);
         let SessionUpdate::Connected {
             session: session_id,
@@ -685,7 +801,11 @@ mod tests {
             fixture.next_request();
         }
 
-        assert!(session.focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5)));
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5))
+                .is_ok()
+        );
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
@@ -697,6 +817,103 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_rejected_compositor_command_is_reported() {
+        let mut fixture = Fixture::start_rejecting_commands();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        fixture.subscription();
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(3), WorkspaceId::new(7))
+                .is_ok()
+        );
+        assert_eq!(fixture.next_request(), "j/version");
+        assert_eq!(fixture.next_request(), "dispatch workspace 7");
+        match recv(&updates) {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(
+                    result,
+                    Err("hyprland ipc protocol error: invalid workspace".to_owned())
+                );
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_command_queued_after_a_disconnect_is_rejected() {
+        let mut fixture = Fixture::start();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        fixture.subscription();
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        fixture.disconnect_event_stream();
+        match recv(&updates) {
+            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(4), WorkspaceId::new(8))
+                .is_ok()
+        );
+        match recv(&updates) {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(4));
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+        assert!(
+            fixture
+                .requests
+                .try_recv()
+                .is_err_and(|error| matches!(error, mpsc::TryRecvError::Empty))
+        );
     }
 
     #[test]
@@ -733,7 +950,7 @@ mod tests {
         });
 
         command_tx
-            .send_blocking(Command {
+            .send_blocking(Command::FocusWorkspace {
                 session: 1,
                 action: ActionId::new(2),
                 workspace: WorkspaceId::new(4),

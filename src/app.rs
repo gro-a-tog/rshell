@@ -13,21 +13,24 @@
 //! - A click sends a typed intent. The selection moves when the compositor
 //!   confirms it.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, DisplayEvent, DisplayId, Entity, PlatformDisplay,
-    Render, Subscription, Window, WindowBounds, WindowOptions, layer_shell, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
+    PlatformDisplay, Render, Subscription, Window, WindowBounds, WindowOptions, layer_shell,
+    prelude::*, px, size,
 };
 use uuid::Uuid;
 
 use crate::application::Coordinator;
 use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WorkspaceId};
-use crate::services::hyprland::Snapshot;
+use crate::services::output_router::OutputRouter;
 use crate::services::session::{Session, SessionConfig, SessionUpdate};
-use crate::services::state_sync::{ConnectionStatus, apply_event, apply_snapshot};
+use crate::services::state_sync::{
+    ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
+};
 use crate::theme::{Tokens, materials};
 use crate::top_bar;
 
@@ -41,21 +44,29 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
 
+/// The output, display, and logical width that identify one bar surface.
+#[derive(Clone, Debug, PartialEq)]
+struct BarTarget {
+    monitor_name: Option<String>,
+    display_id: DisplayId,
+    logical_width: f32,
+}
+
 /// The rshell application root.
 pub struct ShellApp {
     tokens: Tokens,
     coordinator: Coordinator,
     session: Session,
     status: ConnectionStatus,
-    runtime_session: Option<u64>,
+    availability: SessionAvailability,
     generation: SessionGeneration,
     time: String,
     bar_window: Option<AnyWindowHandle>,
-    bar_display: Option<DisplayId>,
-    /// The logical width of the bar surface, in logical pixels.
-    bar_width: Option<f32>,
-    /// The logical width of every known output, from the compositor snapshot.
-    output_widths: BTreeMap<String, f32>,
+    bar_target: Option<BarTarget>,
+    bar_open_pending: bool,
+    output_router: OutputRouter,
+    monitor_refresh_in_flight: bool,
+    monitor_refresh_needed: bool,
     preferred_output: Option<String>,
     _display_subscription: Subscription,
 }
@@ -132,13 +143,15 @@ impl ShellApp {
             coordinator: Coordinator::new(),
             session,
             status: ConnectionStatus::Connecting,
-            runtime_session: None,
+            availability: SessionAvailability::default(),
             generation: SessionGeneration::INITIAL,
             time,
             bar_window: None,
-            bar_display: None,
-            bar_width: None,
-            output_widths: BTreeMap::new(),
+            bar_target: None,
+            bar_open_pending: false,
+            output_router: OutputRouter::default(),
+            monitor_refresh_in_flight: false,
+            monitor_refresh_needed: false,
             preferred_output,
             _display_subscription: subscription,
         }
@@ -158,6 +171,19 @@ impl ShellApp {
         &self.status
     }
 
+    /// The most recent command failure shown in the status cluster.
+    pub fn command_error(&self) -> Option<&str> {
+        self.coordinator.last_error()
+    }
+
+    /// The workspace whose last request failed.
+    pub fn failed_workspace(&self) -> Option<WorkspaceId> {
+        match self.coordinator.last_failed_action() {
+            Some(Action::FocusWorkspace(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
     /// The local wall-clock time as `HH:MM`.
     pub fn time(&self) -> &str {
         &self.time
@@ -168,53 +194,89 @@ impl ShellApp {
     /// The confirmed selection does not move here. It moves when the
     /// compositor reports the new active workspace.
     pub fn request_workspace(&mut self, id: WorkspaceId) -> bool {
-        let Some(session) = self.runtime_session else {
+        let Some(runtime_session) = self.availability.command_session() else {
+            self.coordinator.record_failure(
+                Action::FocusWorkspace(id),
+                "the compositor snapshot is not live",
+            );
             return false;
         };
+
         let request = match self.coordinator.begin_action(Action::FocusWorkspace(id)) {
             Ok(request) => request,
             Err(_) => return false,
         };
-        if self.session.focus_workspace(session, request.id, id) {
-            return true;
+
+        match self
+            .session
+            .focus_workspace(runtime_session, request.id, id)
+        {
+            Ok(()) => true,
+            Err(error) => {
+                self.coordinator.apply_result(ActionResult::Failed {
+                    action: request.id,
+                    generation: request.generation,
+                    message: error.to_string(),
+                });
+                false
+            }
         }
-        self.coordinator.apply_result(ActionResult::Failed {
-            action: request.id,
-            generation: request.generation,
-            message: "the compositor command queue closed".to_owned(),
-        });
-        false
     }
 
     /// Apply one update from the session runtime.
     fn handle_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::Connected { session } => {
-                if self.runtime_session == Some(session) {
+                if !self.availability.connected(session) {
                     return;
                 }
                 // A new connection means a new session. Every reference from
                 // the old session is dropped before the fresh snapshot lands.
-                self.runtime_session = Some(session);
                 self.generation = self.coordinator.reconnect();
                 self.status = ConnectionStatus::Connecting;
+                self.monitor_refresh_in_flight = false;
+                self.monitor_refresh_needed = false;
                 cx.notify();
             }
             SessionUpdate::Snapshot { session, snapshot } => {
-                if self.runtime_session != Some(session) {
+                if !self.availability.snapshot_received(session) {
                     return;
                 }
                 apply_snapshot(self.coordinator.state_mut(), &snapshot);
+                self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
-                self.remember_output_widths(&snapshot);
                 self.sync_bar_output(cx);
                 cx.notify();
             }
             SessionUpdate::Event { session, event } => {
-                if self.runtime_session != Some(session) {
+                if !self.availability.is_runtime_session(session) {
                     return;
                 }
+
+                let monitor_change = match &event {
+                    crate::services::hyprland::Event::FocusedMonitor { monitor, .. } => {
+                        self.output_router.set_focused(monitor);
+                        Some(false)
+                    }
+                    crate::services::hyprland::Event::MonitorAdded { name } => {
+                        self.output_router.add_monitor(name);
+                        Some(true)
+                    }
+                    crate::services::hyprland::Event::MonitorRemoved { name } => {
+                        self.output_router.remove_monitor(name);
+                        Some(true)
+                    }
+                    crate::services::hyprland::Event::ConfigReloaded => Some(true),
+                    _ => None,
+                };
+
                 apply_event(self.coordinator.state_mut(), &event);
+                if let Some(needs_refresh) = monitor_change {
+                    if needs_refresh {
+                        self.request_monitor_refresh();
+                    }
+                    self.sync_bar_output(cx);
+                }
                 cx.notify();
             }
             SessionUpdate::Disconnected {
@@ -222,12 +284,16 @@ impl ShellApp {
                 reason,
                 retrying,
             } => {
-                // The first attempt fails before any session is live. The bar
-                // still has to show that the compositor is unavailable.
-                if self.runtime_session.is_some_and(|live| live != session) {
+                if !self.availability.disconnected(session) {
                     return;
                 }
+                // Keep the last visible snapshot, but mark it stale and stop
+                // accepting commands until a new snapshot arrives.
                 self.status = ConnectionStatus::Unavailable { reason, retrying };
+                self.coordinator
+                    .fail_pending("the compositor connection ended");
+                self.monitor_refresh_in_flight = false;
+                self.monitor_refresh_needed = false;
                 cx.notify();
             }
             SessionUpdate::CommandFinished {
@@ -235,7 +301,7 @@ impl ShellApp {
                 action,
                 result,
             } => {
-                if self.runtime_session != Some(session) {
+                if self.availability.command_session() != Some(session) {
                     return;
                 }
                 let generation = self.generation;
@@ -250,28 +316,68 @@ impl ShellApp {
                 self.coordinator.apply_result(outcome);
                 cx.notify();
             }
+            SessionUpdate::MonitorSnapshot { session, monitors } => {
+                if !self.availability.is_runtime_session(session) {
+                    return;
+                }
+                self.monitor_refresh_in_flight = false;
+                if self.availability.is_live(session) {
+                    match monitors {
+                        Ok(monitors) => {
+                            apply_monitors(self.coordinator.state_mut(), &monitors);
+                            self.output_router.replace_monitors(&monitors);
+                            self.sync_bar_output(cx);
+                        }
+                        Err(error) => {
+                            eprintln!("rshell: failed to refresh compositor monitors: {error}");
+                        }
+                    }
+                }
+                if self.monitor_refresh_needed {
+                    self.request_monitor_refresh();
+                }
+                cx.notify();
+            }
         }
     }
 
-    /// The window options for the bar surface on the preferred output.
-    fn bar_window_options(&self, cx: &App) -> Option<(WindowOptions, DisplayId)> {
-        let displays = cx.displays();
-        if displays.is_empty() {
-            return None;
+    /// Ask the runtime for current compositor monitor geometry.
+    ///
+    /// One refresh runs at a time. A later event marks another refresh as
+    /// needed, so neither event order loses the newest geometry.
+    fn request_monitor_refresh(&mut self) {
+        self.monitor_refresh_needed = true;
+        if self.monitor_refresh_in_flight {
+            return;
         }
-        let display = self
-            .bar_display
-            .and_then(|id| displays.iter().find(|display| display.id() == id).cloned())
-            .or_else(|| displays.first().cloned())?;
-        let display_id = display.id();
+        let Some(runtime_session) = self.availability.command_session() else {
+            self.monitor_refresh_needed = false;
+            return;
+        };
+
+        self.monitor_refresh_needed = false;
+        self.monitor_refresh_in_flight = true;
+        if let Err(error) = self.session.refresh_monitors(runtime_session) {
+            self.monitor_refresh_in_flight = false;
+            eprintln!("rshell: failed to queue a compositor monitor refresh: {error}");
+        }
+    }
+
+    /// The window options for the current bar target.
+    fn bar_window_options(&self, cx: &App) -> Option<(WindowOptions, DisplayId)> {
+        let target = self.bar_target.as_ref()?;
+        let displays = cx.displays();
+        let display = displays
+            .iter()
+            .find(|display| display.id() == target.display_id)?
+            .clone();
         let bounds = display.bounds();
         // A layer surface is measured in logical pixels. The compositor scales
         // it to the output, so the surface must ask for the logical width.
-        let width = self.bar_width.unwrap_or(f32::from(bounds.size.width));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 bounds.origin,
-                size(px(width), px(top_bar::BAR_HEIGHT)),
+                size(px(target.logical_width), px(top_bar::BAR_HEIGHT)),
             ))),
             focus: false,
             show: true,
@@ -286,7 +392,7 @@ impl ShellApp {
                 margin: Some((px(0.), px(0.), px(0.), px(0.))),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
             }),
-            display_id: Some(display_id),
+            display_id: Some(target.display_id),
             // The compositor blurs what is behind the surface. The bar draws
             // its Meniscus tint on top of that blur. Power saving and the
             // solid fallbacks ask for no blur.
@@ -294,7 +400,7 @@ impl ShellApp {
             app_id: Some("rshell".to_owned()),
             ..Default::default()
         };
-        Some((options, display_id))
+        Some((options, target.display_id))
     }
 
     /// Close the bar surface.
@@ -304,98 +410,108 @@ impl ShellApp {
         {
             eprintln!("rshell: failed to close the bar surface: {error:#}");
         }
-        self.bar_display = None;
-        self.bar_width = None;
     }
 
-    /// Remember the logical width of every output in the snapshot.
-    ///
-    /// The compositor reports the pixel size and the scale of each output.
-    /// The layer surface needs the logical size, or it overflows a scaled
-    /// output.
-    fn remember_output_widths(&mut self, snapshot: &Snapshot) {
-        self.output_widths.clear();
-        for monitor in &snapshot.monitors {
-            let scale = if monitor.scale > 0.0 {
-                monitor.scale
-            } else {
-                1.0
-            };
-            let width = monitor.width as f32 / scale as f32;
-            self.output_widths.insert(monitor.name.clone(), width);
-        }
-    }
-
-    /// The output that should carry the bar.
-    ///
-    /// `RSHELL_OUTPUT` wins. Without it the focused monitor wins, and the
-    /// first monitor is the last fallback.
-    fn preferred_monitor(&self) -> Option<String> {
-        if let Some(name) = &self.preferred_output {
-            return Some(name.clone());
-        }
-        let state = self.coordinator.state();
-        let focused = state
+    /// Select the output that should carry the bar.
+    fn select_bar_target(&self, displays: &[Rc<dyn PlatformDisplay>]) -> Option<BarTarget> {
+        let available: BTreeSet<_> = self
+            .output_router
             .outputs()
-            .find(|output| output.is_focused())
-            .map(|output| output.id().as_str().to_owned());
-        focused.or_else(|| {
-            state
-                .outputs()
-                .next()
-                .map(|output| output.id().as_str().to_owned())
+            .filter(|route| display_for_output(displays, route.name()).is_some())
+            .map(|route| route.name().to_owned())
+            .collect();
+
+        if let Some(route) = self
+            .output_router
+            .select(self.preferred_output.as_deref(), &available)
+            && let Some(display) = display_for_output(displays, route.name())
+        {
+            let width = route
+                .logical_width()
+                .unwrap_or_else(|| f32::from(display.bounds().size.width));
+            return Some(BarTarget {
+                monitor_name: Some(route.name().to_owned()),
+                display_id: display.id(),
+                logical_width: width,
+            });
+        }
+
+        // Before the first compositor snapshot, use a deterministic display.
+        // A later snapshot replaces this fallback with a named output.
+        let display = displays
+            .iter()
+            .min_by_key(|display| u64::from(display.id()))?
+            .clone();
+        Some(BarTarget {
+            monitor_name: None,
+            display_id: display.id(),
+            logical_width: f32::from(display.bounds().size.width),
         })
     }
 
-    /// Move the bar to the preferred output when that output changes.
+    /// Move the bar to the selected output when that output changes.
     fn sync_bar_output(&mut self, cx: &mut Context<Self>) {
         let displays = cx.displays();
         if displays.is_empty() {
+            self.close_bar_surface(cx);
+            self.bar_target = None;
             return;
         }
 
-        // The configured output wins, then the focused output, then the first
-        // output the compositor reports.
-        let (display, name) = self
-            .preferred_monitor()
-            .and_then(|name| {
-                display_for_output(&displays, &name).map(|display| (display, Some(name)))
-            })
-            .unwrap_or_else(|| (displays.first().cloned().expect("a display"), None));
-
-        let width = name
-            .and_then(|name| self.output_widths.get(&name).copied())
-            .unwrap_or_else(|| f32::from(display.bounds().size.width));
-
-        if self.bar_display == Some(display.id()) && self.bar_width == Some(width) {
+        let Some(target) = self.select_bar_target(&displays) else {
+            self.close_bar_surface(cx);
+            self.bar_target = None;
             return;
-        }
+        };
 
-        // The fallback surface opens before the first snapshot, so its width
-        // can differ from the compositor's logical width at fractional scale.
-        // Resize the existing surface instead of closing it. Closing the last
-        // window would end the application before the deferred reopen.
-        if self.bar_display == Some(display.id())
-            && let Some(window) = self.bar_window.as_ref()
-        {
-            let resized = window
-                .update(cx, |_, window, _| {
-                    window.resize(size(px(width), px(top_bar::BAR_HEIGHT)));
-                })
-                .is_ok();
-            if resized {
-                self.bar_width = Some(width);
+        let same_display = self
+            .bar_target
+            .as_ref()
+            .is_some_and(|current| current.display_id == target.display_id);
+        if same_display {
+            let old_width = self
+                .bar_target
+                .as_ref()
+                .map(|current| current.logical_width);
+            self.bar_target = Some(target.clone());
+
+            if old_width != Some(target.logical_width)
+                && let Some(window) = self.bar_window.as_ref()
+            {
+                // The fallback surface opens before the first snapshot, so its
+                // width can differ from the compositor's logical width at
+                // fractional scale. Resize the existing surface in place.
+                let resized = window
+                    .update(cx, |_, window, _| {
+                        window.resize(size(px(target.logical_width), px(top_bar::BAR_HEIGHT)));
+                    })
+                    .is_ok();
+                if resized {
+                    return;
+                }
+                self.close_bar_surface(cx);
+            }
+
+            if self.bar_window.is_some() || self.bar_open_pending {
                 return;
             }
+            self.schedule_bar_open(cx);
+            return;
         }
 
+        // A different display needs a new layer surface. Close the old one
+        // first so two bars can never reserve space on two outputs.
         self.close_bar_surface(cx);
-        self.bar_display = Some(display.id());
-        self.bar_width = Some(width);
+        self.bar_target = Some(target);
+        self.schedule_bar_open(cx);
+    }
 
-        // The window renders this entity as its root. Opening it now would
-        // render the entity while the entity is being updated. The open runs
-        // after the current update ends.
+    /// Schedule one deferred bar open.
+    fn schedule_bar_open(&mut self, cx: &mut Context<Self>) {
+        if self.bar_open_pending {
+            return;
+        }
+        self.bar_open_pending = true;
         let entity = cx.entity();
         cx.defer(move |cx| open_bar_surface(&entity, cx));
     }
@@ -404,12 +520,23 @@ impl ShellApp {
     fn handle_display_event(&mut self, event: DisplayEvent, cx: &mut Context<Self>) {
         match event {
             DisplayEvent::Removed(display_id) => {
-                if self.bar_display == Some(display_id) {
+                if self
+                    .bar_target
+                    .as_ref()
+                    .is_some_and(|target| target.display_id == display_id)
+                {
                     self.close_bar_surface(cx);
-                    self.sync_bar_output(cx);
+                    self.bar_target = None;
                 }
+                self.request_monitor_refresh();
+                self.sync_bar_output(cx);
             }
-            DisplayEvent::Added(_) | DisplayEvent::Changed { .. } => {
+            DisplayEvent::Added(_) => {
+                self.request_monitor_refresh();
+                self.sync_bar_output(cx);
+            }
+            DisplayEvent::Changed { changes, .. } if changes.contains(DisplayChanges::BOUNDS) => {
+                self.request_monitor_refresh();
                 self.sync_bar_output(cx);
             }
             _ => {}
@@ -443,20 +570,32 @@ fn display_for_output(
 /// The window renders the application entity as its root. The open therefore
 /// runs at the app level, outside an update of that entity.
 fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
+    let should_open = entity.update(cx, |shell, _| {
+        shell.bar_open_pending = false;
+        shell.bar_window.is_none() && shell.bar_target.is_some()
+    });
+    if !should_open {
+        return;
+    }
+
     let Some((options, display_id)) = entity.read(cx).bar_window_options(cx) else {
         eprintln!("rshell: the compositor reported no outputs; the bar stays closed");
         return;
     };
+    let monitor_name = entity
+        .read(cx)
+        .bar_target
+        .as_ref()
+        .and_then(|target| target.monitor_name.clone());
 
     match cx.open_window(options, move |_window, _cx| entity.clone()) {
         Ok(handle) => {
             let handle = AnyWindowHandle::from(handle);
             entity.update(cx, |shell, _cx| {
                 shell.bar_window = Some(handle);
-                shell.bar_display = Some(display_id);
             });
             eprintln!(
-                "rshell: bar opened on display_id={display_id:?} namespace={BAR_NAMESPACE} exclusive_zone={}",
+                "rshell: bar opened on display_id={display_id:?} monitor={monitor_name:?} namespace={BAR_NAMESPACE} exclusive_zone={}",
                 top_bar::BAR_HEIGHT
             );
         }

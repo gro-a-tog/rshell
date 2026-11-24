@@ -157,6 +157,15 @@ pub struct Snapshot {
     pub focused_window: Option<String>,
 }
 
+/// Query the current monitor geometry and focus state.
+pub fn fetch_monitors(paths: &SocketPaths) -> Result<Vec<Monitor>, IpcError> {
+    let raw_monitors: Vec<RawMonitor> = query_json(paths, "monitors")?;
+    Ok(raw_monitors
+        .into_iter()
+        .filter_map(Monitor::from_raw)
+        .collect())
+}
+
 impl Snapshot {
     /// Query every part of the snapshot. Order matters only for readability;
     /// each query is independent.
@@ -313,6 +322,8 @@ pub enum Event {
     MonitorRemoved {
         name: String,
     },
+    /// The compositor configuration changed. Monitor geometry may have changed.
+    ConfigReloaded,
     FloatChanged {
         address: String,
         floating: bool,
@@ -464,6 +475,7 @@ pub fn parse_event(line: &str) -> Option<Event> {
         "monitorremoved" => Some(Event::MonitorRemoved {
             name: payload.to_owned(),
         }),
+        "configreloaded" => Some(Event::ConfigReloaded),
         "changefloatingmode" => {
             let (address, floating) = payload.split_once(',')?;
             Some(Event::FloatChanged {

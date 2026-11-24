@@ -203,7 +203,59 @@ Remaining checks:
 
 - Target host session acceptance. The host session is GNOME, so the bar has
   not run on the target Hyprland compositor.
-- Output removal and re-add. The nested session has one output.
+- Disconnect and reconnect against a real compositor restart. This session
+  could not restart nested Hyprland (headless backend creation requires
+  seatd/logind, which is unavailable here), so the live disconnect/reconnect
+  path remains unverified on the current tree. Fixture tests cover stale
+  commands after disconnect and a rejected command.
+
+## S06 Batch 1 verification (2026-11-24)
+
+Recorded against Hyprland 0.57.2 on the nested `HEADLESS-1` output
+(1920x1080, scale 1.3333334, logical 1440x810) plus a second headless output
+created with `hyprctl output create headless` (`HEADLESS-4`, 1920x1080,
+scale 2, logical 960x540).
+
+Launch command:
+
+    nix develop -c env \
+      WAYLAND_DISPLAY=wayland-1 \
+      HYPRLAND_INSTANCE_SIGNATURE=11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1795325849_2140476328 \
+      XDG_RUNTIME_DIR=/run/user/1000 \
+      RSHELL_OUTPUT=HEADLESS-1 \
+      ./target/debug/rshell
+
+### Verified
+
+- Normal launch opened one layer-shell surface with namespace `rshell-bar` at
+  `0 0 1440 36`, exclusive zone 36, on `DisplayId(4)`. The log reported
+  `bar opened on display_id=DisplayId(4) monitor=Some("HEADLESS-1") namespace=rshell-bar exclusive_zone=36`.
+- Startup showed workspaces 1, 2, and 3 and the focused title.
+- A click on workspace chip 3 moved the compositor from workspace 2 to
+  workspace 3. `hyprctl activeworkspace` confirmed the change.
+- Configured preferred output wins when available: launching with
+  `RSHELL_OUTPUT=HEADLESS-4` opened the bar at `1440 0 960 36` on
+  `HEADLESS-4` (logical width 960 from scale 2).
+- Configured but absent output falls back to the focused surviving output, not
+  the first GPUI display. With `RSHELL_OUTPUT=HEADLESS-4` before HEADLESS-4
+  existed, the bar opened on focused `HEADLESS-1`.
+- Output removal and re-add: removing `HEADLESS-4` moved the bar back to
+  `0 0 1440 36` on `HEADLESS-1`. Exactly one `rshell-bar` layer existed at
+  all times and the surface PID stayed the same (resize in place, no ghost or
+  duplicate surface).
+- `focus: false` and `KeyboardInteractivity::None` kept the bar out of
+  keyboard focus; the click path reached the compositor through GPUI's normal
+  hit testing.
+- `cargo fmt --all -- --check`, `cargo check --locked --offline`,
+  `cargo clippy --locked --offline --all-targets -- -D warnings`,
+  `cargo test --locked --offline` (154 passed), and
+  `cargo build --locked --offline` all pass.
+
+### Known deviations
+
+- GPUI reports integer-scaled display bounds at fractional scale, so the
+  fallback surface opens at 960 logical pixels; the snapshot corrects it to
+  1440. This is a GPUI limitation, not a compositor state error.
 
 ## S07 offline verification
 

@@ -39,6 +39,7 @@ struct Chip {
     id: WorkspaceId,
     label: String,
     focused: bool,
+    failed: bool,
     windows: u32,
 }
 
@@ -48,6 +49,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
     let chips = workspace_chips(shell);
     let (title, app_id) = focused_window(shell);
     let status = shell.status().clone();
+    let command_error = shell.command_error().map(str::to_owned);
     let time = shell.time().to_owned();
 
     div().size_full().child(
@@ -63,7 +65,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .border_color(materials::bar_edge(&tokens))
             .child(render_workspaces(&chips, &tokens, cx))
             .child(render_title(title, app_id, &tokens))
-            .child(render_status(status, time, &tokens)),
+            .child(render_status(status, command_error, time, &tokens)),
     )
 }
 
@@ -71,6 +73,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
 fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
     let state = shell.state();
     let active = state.active_workspace();
+    let failed = shell.failed_workspace();
     state
         .workspaces()
         .map(|workspace| {
@@ -86,6 +89,7 @@ fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
                     .map(|name| name.to_owned())
                     .unwrap_or_else(|| workspace.number().to_string()),
                 focused: active == Some(id),
+                failed: failed == Some(id),
                 windows,
             }
         })
@@ -126,6 +130,7 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
     let (bg, border, text) = materials::resolve_style(ControlState::Resting, kind, tokens);
     let (hover_bg, _, _) = materials::resolve_style(ControlState::Hovered, kind, tokens);
     let accent = materials::focus_color(tokens);
+    let border = if chip.failed { Some(accent) } else { border };
     let id = chip.id;
 
     let on_click = cx.listener(move |shell, _, _, cx| {
@@ -164,6 +169,14 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
 
     if let Some(border) = border {
         element = element.border_1().border_color(border);
+    }
+    if chip.failed {
+        element = element.child(
+            div()
+                .text_color(materials::to_rgba(tokens.accent_ink))
+                .text_size(px(BODY_SIZE))
+                .child(" failed"),
+        );
     }
     element
 }
@@ -213,7 +226,12 @@ fn render_title(
 }
 
 /// Render the status cluster.
-fn render_status(status: ConnectionStatus, time: String, tokens: &Tokens) -> impl IntoElement {
+fn render_status(
+    status: ConnectionStatus,
+    command_error: Option<String>,
+    time: String,
+    tokens: &Tokens,
+) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
 
     let mut cluster = div().flex().items_center().gap_2();
@@ -225,8 +243,25 @@ fn render_status(status: ConnectionStatus, time: String, tokens: &Tokens) -> imp
                 .child(label.to_owned()),
         );
     }
+    if let Some(error) = command_error {
+        cluster = cluster.child(
+            div()
+                .text_color(materials::to_rgba(tokens.accent_ink))
+                .text_size(px(BODY_SIZE))
+                .child(short_error(&error)),
+        );
+    }
     cluster = cluster.child(div().text_color(ink).text_size(px(BODY_SIZE)).child(time));
     cluster
+}
+
+/// Keep a command error compact enough for a narrow output.
+fn short_error(error: &str) -> String {
+    const MAX_ERROR_CHARS: usize = 32;
+    if error.chars().count() <= MAX_ERROR_CHARS {
+        return error.to_owned();
+    }
+    error.chars().take(MAX_ERROR_CHARS - 1).collect::<String>() + "…"
 }
 
 /// Truncate a title to the maximum length, appending an ellipsis.
@@ -252,7 +287,12 @@ pub fn seconds_until_next_minute() -> Duration {
         .parse::<u64>()
         .unwrap_or(0)
         .min(59);
-    Duration::from_secs(60 - seconds)
+    seconds_until_next_minute_from_second(seconds)
+}
+
+/// Compute the delay from one second inside a minute to the next minute.
+fn seconds_until_next_minute_from_second(second: u64) -> Duration {
+    Duration::from_secs(60 - second.min(59))
 }
 
 #[cfg(test)]
@@ -284,6 +324,25 @@ mod tests {
         let delay = seconds_until_next_minute();
         assert!(delay <= Duration::from_secs(60));
         assert!(delay >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_clock_waits_across_a_minute_boundary() {
+        assert_eq!(
+            seconds_until_next_minute_from_second(0),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            seconds_until_next_minute_from_second(59),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn a_command_error_is_bounded() {
+        let error = short_error(&"error ".repeat(10));
+        assert_eq!(error.chars().count(), 32);
+        assert!(error.ends_with('…'));
     }
 
     #[test]
