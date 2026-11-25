@@ -75,12 +75,13 @@ impl NotificationServer {
 }
 
 impl NotificationServer {
-    /// Create a new notification server on the session bus.
-    pub fn new() -> zbus::Result<Self> {
+    /// Create a new notification server sharing an existing coordinator.
+    pub fn with_coordinator(
+        coordinator: std::sync::Arc<
+            std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
+        >,
+    ) -> zbus::Result<Self> {
         let conn = Connection::session()?;
-        let coordinator = std::sync::Arc::new(std::sync::Mutex::new(
-            crate::services::notification_state::NotificationCoordinator::new(),
-        ));
         let server = NotificationServer {
             conn: conn.clone(),
             coordinator: coordinator.clone(),
@@ -89,6 +90,13 @@ impl NotificationServer {
             .at("/org/freedesktop/Notifications", server)?;
         conn.request_name("org.freedesktop.Notifications")?;
         Ok(NotificationServer { conn, coordinator })
+    }
+
+    /// Create a new notification server on the session bus.
+    pub fn new() -> zbus::Result<Self> {
+        Self::with_coordinator(std::sync::Arc::new(std::sync::Mutex::new(
+            crate::services::notification_state::NotificationCoordinator::new(),
+        )))
     }
 
     /// Access the coordinator (for testing).

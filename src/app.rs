@@ -1924,12 +1924,73 @@ impl gpui_kit::Render for NotificationsView {
     ) -> impl gpui_kit::IntoElement {
         let shell = self.shell.read(cx);
         let count = shell.notification_unread_count();
+        let coord = shell.notification_coordinator.lock().unwrap();
+        let entries: Vec<(String, String, String, u32)> = coord
+            .state()
+            .tracked_notifications()
+            .map(|t| {
+                (
+                    t.notification.app_name().to_owned(),
+                    t.notification.summary().to_owned(),
+                    t.notification.body().to_owned(),
+                    t.notification.id().serial(),
+                )
+            })
+            .collect();
+        drop(coord);
         let mut list = gpui_kit::div().flex().flex_col().gap_2();
-        // Show count
         list = list.child(gpui_kit::div().child(format!("Unread: {}", count)));
-        // Dismiss all button
+        for (app, summary, body, serial) in &entries {
+            list = list.child(
+                gpui_kit::div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p(gpui_kit::px(4.0))
+                    .bg(gpui_kit::rgba(0x22222222))
+                    .rounded(gpui_kit::px(4.0))
+                    .child(gpui_kit::div().child(format!("[{}] {}", app, summary)))
+                    .child(
+                        gpui_kit::div()
+                            .text_size(gpui_kit::px(11.0))
+                            .child(body.clone()),
+                    ),
+            );
+            let shell_entity = self.shell.clone();
+            let sid = *serial;
+            let on_dismiss = cx.listener(move |_view, _, _, cx| {
+                shell_entity.update(cx, |shell, _cx| {
+                    let mut coord = shell.notification_coordinator.lock().unwrap();
+                    let ids: Vec<_> = coord
+                        .state()
+                        .tracked_notifications()
+                        .map(|t| t.notification.id().clone())
+                        .collect();
+                    for nid in ids {
+                        if nid.serial() == sid {
+                            coord.state_mut().close(
+                                &nid,
+                                crate::services::notification_state::CloseReason::DismissedByUser,
+                            );
+                        }
+                    }
+                });
+                cx.notify();
+            });
+            list = list.child(
+                gpui_kit::div()
+                    .id(("dismiss", *serial))
+                    .px_2()
+                    .py_1()
+                    .rounded(gpui_kit::px(4.0))
+                    .bg(gpui_kit::rgba(0x33333333))
+                    .cursor_pointer()
+                    .on_click(on_dismiss)
+                    .child("Dismiss"),
+            );
+        }
         let shell_entity = self.shell.clone();
-        let on_dismiss_all = cx.listener(move |_view, _, _, cx| {
+        let on_mark_all = cx.listener(move |_view, _, _, cx| {
             shell_entity.update(cx, |shell, _cx| {
                 shell
                     .notification_coordinator
@@ -1942,14 +2003,14 @@ impl gpui_kit::Render for NotificationsView {
         });
         list = list.child(
             gpui_kit::div()
-                .id("dismiss-all")
+                .id("mark-all-read")
                 .px_2()
                 .py_1()
                 .rounded(gpui_kit::px(4.0))
                 .bg(gpui_kit::rgba(0x33333333))
                 .cursor_pointer()
-                .on_click(on_dismiss_all)
-                .child("Dismiss all"),
+                .on_click(on_mark_all)
+                .child("Mark all read"),
         );
         gpui_kit::div().size_full().p(gpui_kit::px(8.0)).child(list)
     }
