@@ -29,8 +29,11 @@ use gpui_kit::QuitMode;
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
-pub static COMMAND_RX: Mutex<Option<std::sync::mpsc::Receiver<String>>> = Mutex::new(None);
-pub static COMMAND_REPLY_TX: Mutex<Option<std::sync::mpsc::Sender<String>>> = Mutex::new(None);
+#[allow(clippy::type_complexity)]
+pub static COMMAND_RX: Mutex<
+    Option<std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<String>)>>,
+> = Mutex::new(None);
+
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
 const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
 
@@ -116,7 +119,7 @@ fn main() {
     }
 
     // Command server channel for dispatching to ShellApp.
-    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<String>();
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
     // Store receiver in a global for ShellApp to poll.
     COMMAND_RX.lock().unwrap().replace(cmd_rx);
 
@@ -136,13 +139,11 @@ fn main() {
 
                 match mode {
                     RunMode::Normal => {
-                        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
-                        COMMAND_REPLY_TX.lock().unwrap().replace(reply_tx);
                         // Bind command server off GPUI thread.
                         let cmd_tx2 = cmd_tx.clone();
                         std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
-                                while server.accept_one_with_dispatch(&cmd_tx2, &reply_rx).is_ok() {}
+                                while server.accept_one_with_dispatch(&cmd_tx2).is_ok() {}
                             }
                         });
                         app::open_shell(cx);

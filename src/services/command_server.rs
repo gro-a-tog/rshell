@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+
 //! Local command server.
 //!
 //! Exposes a small versioned Unix socket for in-process actions. The socket
@@ -9,6 +10,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
 
 /// Maximum message size (64 KiB).
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
@@ -129,13 +135,28 @@ impl CommandServer {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                // Verify ownership and permissions of runtime dir
+                // Create with 0700 if newly created
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                // Verify ownership
                 let meta = std::fs::metadata(parent)?;
+                let uid = unsafe { geteuid() };
+                // Check mode bits
                 if meta.permissions().mode() & 0o077 != 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "runtime directory has overly permissive permissions",
                     ));
+                }
+                // Verify ownership (effective UID)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.uid() != uid {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "runtime directory not owned by current user",
+                        ));
+                    }
                 }
             }
         }
@@ -165,10 +186,10 @@ impl CommandServer {
 
     /// Accept one connection, handle it with dispatch, and return.
     /// Returns Ok even on per-client errors (listener stays alive).
+    /// Each request gets a dedicated reply channel to avoid late-reply races.
     pub fn accept_one_with_dispatch(
         &self,
-        tx: &std::sync::mpsc::Sender<String>,
-        reply_rx: &std::sync::mpsc::Receiver<String>,
+        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
     ) -> io::Result<()> {
         let (mut stream, _) = self.listener.accept()?;
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
@@ -187,12 +208,12 @@ impl CommandServer {
         let response = match cmd.as_str() {
             "ping" => CommandMessage::new(1, b"pong"),
             "settings" => {
-                if tx.send("settings".to_owned()).is_err() {
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
+                if tx.send(("settings".to_owned(), reply_tx)).is_err() {
                     CommandMessage::new(1, b"error: dispatch failed")
                 } else {
                     // Wait for bounded reply from shell
                     match reply_rx.recv_timeout(Duration::from_secs(2)) {
-                        Ok(reply) if reply == "ok" => CommandMessage::new(1, b"ok"),
                         Ok(reply) => CommandMessage::new(1, reply.as_bytes()),
                         Err(_) => CommandMessage::new(1, b"error: dispatch timeout"),
                     }

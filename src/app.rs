@@ -382,11 +382,13 @@ impl ShellApp {
     }
 
     /// Toggle the settings window.
-    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
         if self.settings_window.is_some() {
             self.hide_settings(cx);
+            "closed".to_owned()
         } else {
             self.show_settings(cx);
+            "opened".to_owned()
         }
     }
 
@@ -498,14 +500,10 @@ impl ShellApp {
         if let Ok(rx_guard) = crate::COMMAND_RX.lock()
             && let Some(rx) = rx_guard.as_ref()
         {
-            while let Ok(cmd) = rx.try_recv() {
+            while let Ok((cmd, reply_tx)) = rx.try_recv() {
                 if cmd == "settings" {
-                    self.toggle_settings(cx);
-                    if let Ok(reply_guard) = crate::COMMAND_REPLY_TX.lock()
-                        && let Some(tx) = reply_guard.as_ref()
-                    {
-                        let _ = tx.send("ok".to_owned());
-                    }
+                    let result = self.toggle_settings(cx);
+                    let _ = reply_tx.send(result);
                 }
             }
         }
