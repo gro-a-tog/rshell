@@ -1345,6 +1345,7 @@ pub struct SettingsPanel {
     interval_state: Entity<gpui_kit::component::input::InputState>,
     status: Option<String>,
     pending: bool,
+    pending_browse_path: Option<String>,
 }
 
 impl SettingsPanel {
@@ -1373,14 +1374,42 @@ impl SettingsPanel {
             interval_state,
             status: None,
             pending: false,
+            pending_browse_path: None,
         }
     }
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.pending_browse_path.take() {
+            self.slideshow_folder_state.update(cx, |state, cx| {
+                state.set_value(path, window, cx);
+            });
+        }
         let tokens = self.shell.read(cx).tokens().clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
+
+        let on_browse = {
+            cx.listener(move |_, _, _, cx| {
+                let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Select slideshow folder".into()),
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await
+                        && let Some(path) = paths.first()
+                    {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.pending_browse_path = Some(path.to_string_lossy().to_string());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            })
+        };
 
         let on_apply_static = {
             let shell = self.shell.clone();
@@ -1479,6 +1508,19 @@ impl Render for SettingsPanel {
                     .child(
                         gpui_kit::component::input::Input::new(&self.slideshow_folder_state)
                             .w_full(),
+                    )
+                    .child(
+                        div()
+                            .id("browse-slideshow")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(materials::focus_color(&tokens))
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_browse)
+                            .child("Browse"),
                     )
                     .child(
                         div()
