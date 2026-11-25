@@ -108,10 +108,21 @@ pub fn ensure_runtime_dir() -> io::Result<PathBuf> {
     Ok(base)
 }
 
-/// Remove a stale socket file if present.
+/// Remove a stale socket file if present, only if it is a socket.
 pub fn cleanup_socket(path: &Path) -> io::Result<()> {
     if path.exists() {
-        std::fs::remove_file(path)?;
+        let meta = std::fs::symlink_metadata(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if meta.file_type().is_socket() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -131,32 +142,31 @@ impl CommandServer {
     /// Bind a server at a specific path (for testing).
     pub fn bind_at(path: PathBuf) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+                }
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                // Create with 0700 if newly created
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                // Verify ownership
                 let meta = std::fs::metadata(parent)?;
                 let uid = unsafe { geteuid() };
-                // Check mode bits
                 if meta.permissions().mode() & 0o077 != 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "runtime directory has overly permissive permissions",
                     ));
                 }
-                // Verify ownership (effective UID)
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if meta.uid() != uid {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "runtime directory not owned by current user",
-                        ));
-                    }
+                use std::os::unix::fs::MetadataExt;
+                if meta.uid() != uid {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "runtime directory not owned by current user",
+                    ));
                 }
             }
         }
@@ -388,5 +398,46 @@ mod tests {
         assert!(!sock.exists());
 
         let _ = std::fs::remove_dir(&tmp_dir);
+    }
+    #[test]
+    fn cleanup_preserves_regular_file() {
+        let tmp = std::env::temp_dir().join(format!("rshell-cleanup-reg-{}", line!()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let file_path = tmp.join("not_a_socket.txt");
+        std::fs::write(&file_path, b"preserve me").unwrap();
+        cleanup_socket(&file_path).unwrap();
+        assert!(file_path.exists(), "regular file should be preserved");
+        let _ = std::fs::remove_file(&file_path);
+        let _ = std::fs::remove_dir(&tmp);
+    }
+
+    #[test]
+    fn cleanup_preserves_replacement_at_shutdown() {
+        let tmp = std::env::temp_dir().join(format!("rshell-cleanup-repl-{}", line!()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let sock_path = tmp.join("test.sock");
+        std::fs::write(&sock_path, b"not a socket").unwrap();
+        cleanup_socket(&sock_path).unwrap();
+        assert!(sock_path.exists(), "replacement file should be preserved");
+        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_dir(&tmp);
+    }
+
+    #[test]
+    fn bind_creates_private_dir() {
+        let tmp = std::env::temp_dir().join(format!("rshell-bind-dir-{}", line!()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sock = tmp.join("test.sock");
+        let server = CommandServer::bind_at(sock.clone()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(&tmp).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+        assert!(sock.exists());
+        drop(server);
+        assert!(!sock.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -381,14 +381,22 @@ impl ShellApp {
         }
     }
 
-    /// Toggle the settings window.
+    /// Toggle the settings window. Returns the result.
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
         if self.settings_window.is_some() {
-            self.hide_settings(cx);
-            "closed".to_owned()
+            self.close_settings(cx);
+            if self.settings_window.is_none() {
+                "closed".to_owned()
+            } else {
+                "error: failed to close".to_owned()
+            }
         } else {
             self.show_settings(cx);
-            "opened".to_owned()
+            if self.settings_window.is_some() {
+                "opened".to_owned()
+            } else {
+                "error: failed to open".to_owned()
+            }
         }
     }
 
@@ -440,6 +448,7 @@ impl ShellApp {
     }
 
     /// Hide the settings window.
+    #[allow(dead_code)]
     fn hide_settings(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
         cx.notify();
