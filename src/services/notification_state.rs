@@ -49,6 +49,7 @@ pub struct NotificationServerState {
     owner: Option<String>,
     replacement_map: HashMap<NotificationId, NotificationId>,
     next_id: u32,
+    revision: u64,
 }
 
 impl NotificationServerState {
@@ -73,6 +74,10 @@ impl NotificationServerState {
         self.unread_count
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn tracked(&self, id: &NotificationId) -> Option<&TrackedNotification> {
         self.tracked.get(id)
     }
@@ -93,6 +98,7 @@ impl NotificationServerState {
                 if !was_unread {
                     self.unread_count = self.unread_count.saturating_add(1);
                 }
+                self.revision = self.revision.saturating_add(1);
             }
             return ReplacementResult::Inserted { id };
         }
@@ -105,6 +111,7 @@ impl NotificationServerState {
         };
         self.tracked.insert(id.clone(), tracked);
         self.unread_count = self.unread_count.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
         ReplacementResult::Inserted { id }
     }
 
@@ -124,6 +131,7 @@ impl NotificationServerState {
         {
             tracked.unread = false;
             self.unread_count = self.unread_count.saturating_sub(1);
+            self.revision = self.revision.saturating_add(1);
             true
         } else {
             false
@@ -148,6 +156,7 @@ impl NotificationServerState {
                 tracked.unread = false;
                 self.unread_count = self.unread_count.saturating_sub(1);
             }
+            self.revision = self.revision.saturating_add(1);
             true
         } else {
             false

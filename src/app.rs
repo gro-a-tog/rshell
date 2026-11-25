@@ -78,7 +78,7 @@ pub struct ShellApp {
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
-    last_notification_count: u32,
+    last_notification_revision: u64,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
@@ -215,14 +215,14 @@ impl ShellApp {
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
                     // Detect notification changes.
-                    let current_count = shell
+                    let current_rev = shell
                         .notification_coordinator
                         .lock()
                         .unwrap()
                         .state()
-                        .unread_count();
-                    if current_count != shell.last_notification_count {
-                        shell.last_notification_count = current_count;
+                        .revision();
+                    if current_rev != shell.last_notification_revision {
+                        shell.last_notification_revision = current_rev;
                         cx.notify();
                     }
                     let polled = shell.poll_wallpaper_results();
@@ -322,7 +322,7 @@ impl ShellApp {
             wallpaper_user_apply_pending: false,
             brightness_level: None,
             brightness_error: None,
-            last_notification_count: 0,
+            last_notification_revision: 0,
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
