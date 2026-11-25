@@ -81,7 +81,7 @@ pub struct ShellApp {
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, one per routed output.
-    background_surfaces: Vec<AnyWindowHandle>,
+    background_surfaces: Vec<(AnyWindowHandle, Entity<BackgroundSurface>)>,
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     bar_open_pending: bool,
@@ -867,8 +867,20 @@ impl ShellApp {
 
         // Close surfaces for outputs no longer present.
         // (Simplified: close all and reopen for current outputs.)
-        for window in self.background_surfaces.drain(..) {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+        for (handle, _) in self.background_surfaces.drain(..) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+
+        // Share one converted image across all outputs.
+        let shared_image = self.background_image.clone();
+
+        // Update existing surfaces with the new image.
+        for (_handle, entity) in &self.background_surfaces {
+            let img = shared_image.clone();
+            entity.update(cx, |surface, cx| {
+                surface.set_image(img);
+                cx.notify();
+            });
         }
 
         // Open a background surface for each routed output.
@@ -886,7 +898,6 @@ impl ShellApp {
                 continue;
             };
 
-            let image = self.background_image.clone();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     display.bounds().origin,
@@ -912,10 +923,10 @@ impl ShellApp {
                 ..Default::default()
             };
 
-            let entity = cx.new(|_| BackgroundSurface::new(image.clone()));
+            let entity = cx.new(|_| BackgroundSurface::new(shared_image.clone()));
             match cx.open_window(options, |_, _cx| entity.clone()) {
                 Ok(handle) => {
-                    self.background_surfaces.push(handle.into());
+                    self.background_surfaces.push((handle.into(), entity));
                 }
                 Err(error) => {
                     eprintln!("rshell: failed to open background surface: {error:#}");
@@ -926,8 +937,8 @@ impl ShellApp {
 
     /// Close all background surfaces.
     fn close_background_surfaces(&mut self, cx: &mut Context<Self>) {
-        for window in self.background_surfaces.drain(..) {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+        for (handle, _) in self.background_surfaces.drain(..) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
@@ -1428,15 +1439,7 @@ pub struct BackgroundSurface {
 impl BackgroundSurface {
     pub fn new(image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>) -> Self {
         let render_image = image.as_ref().and_then(|img| {
-            let frame = crate::capture::CapturedFrame {
-                bytes: img.bytes.clone(),
-                width: img.width,
-                height: img.height,
-                stride: 0,
-                format: crate::capture::CapturePixelFormat::Xrgb8888,
-                dropped_frames: 0,
-            };
-            crate::capture::frame_to_render_image(&frame).ok()
+            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
         Self {
             image,
@@ -1451,15 +1454,7 @@ impl BackgroundSurface {
     ) {
         self.image = image.clone();
         self.render_image = image.as_ref().and_then(|img| {
-            let frame = crate::capture::CapturedFrame {
-                bytes: img.bytes.clone(),
-                width: img.width,
-                height: img.height,
-                stride: 0,
-                format: crate::capture::CapturePixelFormat::Xrgb8888,
-                dropped_frames: 0,
-            };
-            crate::capture::frame_to_render_image(&frame).ok()
+            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
     }
 }

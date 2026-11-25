@@ -305,6 +305,31 @@ impl WallpaperRuntime {
     }
 }
 
+/// Convert a decoded wallpaper (RGBA bytes) to a GPUI RenderImage.
+/// The decoder emits standard RGBA (R, G, B, A in memory).
+pub fn wallpaper_to_render_image(
+    wallpaper: &DecodedWallpaper,
+) -> Result<std::sync::Arc<gpui_kit::RenderImage>, String> {
+    use image::RgbaImage;
+    let row_bytes = (wallpaper.width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "row size overflow".to_owned())?;
+    let expected = row_bytes
+        .checked_mul(wallpaper.height as usize)
+        .ok_or_else(|| "image size overflow".to_owned())?;
+    if wallpaper.bytes.len() < expected {
+        return Err(format!(
+            "wallpaper contains {} bytes, but {expected} bytes are required",
+            wallpaper.bytes.len()
+        ));
+    }
+    let image = RgbaImage::from_raw(wallpaper.width, wallpaper.height, wallpaper.bytes.clone())
+        .ok_or_else(|| "failed to construct render image".to_owned())?;
+    Ok(std::sync::Arc::new(gpui_kit::RenderImage::new(vec![
+        image::Frame::new(image),
+    ])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +402,38 @@ mod tests {
         let mut runtime = WallpaperRuntime::new(settings);
         let result = runtime.apply_slideshow("/nonexistent/folder".to_owned(), 30);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn wallpaper_to_render_image_converts_non_gray_pixel() {
+        // Create a 2x2 image with a non-gray pixel (red).
+        let mut bytes = vec![0u8; 2 * 2 * 4];
+        // Pixel (0,0) = red (255, 0, 0, 255)
+        bytes[0] = 255;
+        bytes[3] = 255;
+        let wallpaper = DecodedWallpaper {
+            path: "/tmp/test.png".to_owned(),
+            bytes,
+            width: 2,
+            height: 2,
+        };
+        let result = wallpaper_to_render_image(&wallpaper);
+        assert!(
+            result.is_ok(),
+            "conversion should succeed for valid RGBA data"
+        );
+    }
+
+    #[test]
+    fn wallpaper_to_render_image_rejects_short_data() {
+        let wallpaper = DecodedWallpaper {
+            path: "/tmp/test.png".to_owned(),
+            bytes: vec![0u8; 4], // too short for 2x2
+            width: 2,
+            height: 2,
+        };
+        let result = wallpaper_to_render_image(&wallpaper);
+        assert!(result.is_err(), "conversion should fail for short data");
     }
 
     #[test]
