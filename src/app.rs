@@ -68,6 +68,10 @@ pub struct ShellApp {
     capture_target_address: Option<String>,
     overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
+    settings_window: Option<AnyWindowHandle>,
+    settings_entity: Option<Entity<SettingsPanel>>,
+    #[allow(dead_code)]
+    wallpaper_settings: crate::services::wallpaper::WallpaperSettings,
     overview_window: Option<WindowId>,
     overview_identifier: Option<String>,
     /// Capture instance counter, incremented on every capture start or
@@ -164,6 +168,9 @@ impl ShellApp {
             capture_target_address: None,
             overview_panel: None,
             overview_panel_entity: None,
+            settings_window: None,
+            settings_entity: None,
+            wallpaper_settings: crate::services::wallpaper::load_settings(),
             overview_window: None,
             overview_identifier: None,
             capture_instance: 0,
@@ -261,6 +268,60 @@ impl ShellApp {
         } else {
             self.show_overview(cx);
         }
+    }
+
+    /// Toggle the settings window.
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_window.is_some() {
+            self.hide_settings(cx);
+        } else {
+            self.show_settings(cx);
+        }
+    }
+
+    /// Show the settings window.
+    fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        let shell_entity = cx.entity();
+        let panel_entity = cx.new(|cx| SettingsPanel::new(shell_entity.clone(), cx));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(200.), px(200.)),
+                size(px(480.), px(360.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some("rshell Settings".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+        match cx.open_window(options, |_, _cx| panel_entity.clone()) {
+            Ok(handle) => {
+                self.settings_window = Some(handle.into());
+                self.settings_entity = Some(panel_entity);
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open settings window: {error:#}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hide the settings window.
+    fn hide_settings(&mut self, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        cx.notify();
+    }
+
+    /// Close the settings window.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.settings_window.take()
+            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
+        {
+            eprintln!("rshell: failed to close settings window: {error:#}");
+        }
+        self.settings_entity = None;
     }
 
     /// Show the overview panel for the focused compositor window.
@@ -983,6 +1044,54 @@ impl Render for OverviewPanel {
                     .text_color(secondary)
                     .text_size(px(14.0))
                     .child("Waiting for capture frame…"),
+            )
+    }
+}
+
+/// Settings panel surface.
+///
+/// Renders a Meniscus-styled settings window with a Wallpaper page.
+pub struct SettingsPanel {
+    shell: Entity<ShellApp>,
+}
+
+impl SettingsPanel {
+    pub fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
+        let _ = cx;
+        Self { shell }
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.shell.read(cx).tokens().clone();
+        let (ink, secondary) = materials::bar_inks(&tokens);
+
+        div()
+            .size_full()
+            .bg(materials::bar_background(&tokens))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(18.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Settings"),
+            )
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(13.0))
+                    .child("Wallpaper"),
+            )
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(12.0))
+                    .child("Static image path and slideshow settings are managed via the wallpaper service."),
             )
     }
 }
