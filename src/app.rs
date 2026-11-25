@@ -449,8 +449,13 @@ impl ShellApp {
         folder: String,
         interval: u64,
     ) -> Result<u64, String> {
-        self.wallpaper_user_apply_pending = true;
-        self.wallpaper_runtime.apply_slideshow(folder, interval)
+        match self.wallpaper_runtime.apply_slideshow(folder, interval) {
+            Ok(g) => {
+                self.wallpaper_user_apply_pending = true;
+                Ok(g)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Poll wallpaper worker results and persist on success.
@@ -1375,10 +1380,17 @@ impl Render for SettingsPanel {
                 // No cursor tracking; delete last char.
                 target.pop();
             } else if let Some(ch) = &keystroke.key_char {
-                if ch.len() == 1 && !keystroke.modifiers.control && !keystroke.modifiers.platform {
+                if ch.chars().count() == 1
+                    && !keystroke.modifiers.control
+                    && !keystroke.modifiers.platform
+                {
                     target.push_str(ch);
                 }
-            } else if key.len() == 1 && !is_ctrl {
+            } else if key.chars().count() == 1
+                && !is_ctrl
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.platform
+            {
                 target.push_str(key);
             }
             cx.notify();
