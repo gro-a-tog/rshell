@@ -190,6 +190,18 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
+            // Startup: read default volume.
+            let _ = weak.update(cx, |shell, _cx| {
+                if let Ok(reading) = crate::services::volume::read_default() {
+                    shell
+                        .device_state
+                        .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), reading.percentage());
+                    if reading.muted {
+                        shell.device_state.set_muted("@DEFAULT_AUDIO_SINK@", true);
+                    }
+                }
+            });
+
             // Startup: apply saved static wallpaper if configured.
             let _ = weak.update(cx, |shell, cx| {
                 let settings = shell.wallpaper_runtime.settings().clone();
@@ -220,6 +232,15 @@ impl ShellApp {
                     }
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
+                    // Refresh volume periodically.
+                    if let Ok(reading) = crate::services::volume::read_default() {
+                        shell
+                            .device_state
+                            .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), reading.percentage());
+                        shell
+                            .device_state
+                            .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
+                    }
                     // Detect notification changes.
                     let current_rev = shell
                         .notification_coordinator
