@@ -199,7 +199,9 @@ impl ShellApp {
                 std::thread::spawn(move || {
                     loop {
                         let result = crate::services::volume::read_default();
-                        let _ = tx.send(result);
+                        if tx.send(result).is_err() {
+                            break;
+                        }
                         std::thread::sleep(std::time::Duration::from_secs(1));
                     }
                 });
@@ -248,7 +250,12 @@ impl ShellApp {
                                     shell
                                         .device_state
                                         .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
-                                    if shell.last_volume != Some(pct) {
+                                    let mute_changed = shell
+                                        .device_state
+                                        .volume("@DEFAULT_AUDIO_SINK@")
+                                        .map(|v| v.is_muted())
+                                        != Some(reading.muted);
+                                    if shell.last_volume != Some(pct) || mute_changed {
                                         shell.last_volume = Some(pct);
                                         cx.notify();
                                     }
@@ -569,6 +576,20 @@ impl ShellApp {
 
     pub fn brightness_error(&self) -> Option<&str> {
         self.brightness_error.as_deref()
+    }
+
+    #[allow(dead_code)]
+    pub fn adjust_volume(&mut self, delta: i8) {
+        if let Some(vol) = self.device_state.volume("@DEFAULT_AUDIO_SINK@") {
+            let new_pct = (vol.effective_volume() as i16 + delta as i16).clamp(0, 100) as u8;
+            let _ = std::process::Command::new("wpctl")
+                .args([
+                    "set-volume",
+                    "@DEFAULT_AUDIO_SINK@",
+                    &format!("{}%", new_pct),
+                ])
+                .status();
+        }
     }
 
     pub fn keyboard_layout(&self) -> Option<&str> {
