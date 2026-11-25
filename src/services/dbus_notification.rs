@@ -7,6 +7,9 @@ use zbus::blocking::Connection;
 /// Notification server implementing org.freedesktop.Notifications.
 pub struct NotificationServer {
     conn: Connection,
+    coordinator: std::sync::Arc<
+        std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
+    >,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -15,23 +18,51 @@ impl NotificationServer {
         vec!["body".to_string(), "actions".to_string()]
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[zbus(out_args("id"))]
+    #[allow(clippy::too_many_arguments)]
     fn notify(
         &self,
-        _app_name: &str,
+        app_name: &str,
         replaces_id: u32,
         _app_icon: &str,
-        _summary: &str,
-        _body: &str,
-        _actions: Vec<&str>,
+        summary: &str,
+        body: &str,
+        actions: Vec<&str>,
         _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
         _expire_timeout: i32,
     ) -> u32 {
-        if replaces_id != 0 { replaces_id } else { 1 }
+        use crate::domain::{Notification, NotificationId, Urgency};
+        let mut coord = self.coordinator.lock().unwrap();
+        let id = if replaces_id != 0 {
+            NotificationId::new(app_name, replaces_id)
+        } else {
+            let next = (coord.state().tracked_count() as u32) + 1;
+            NotificationId::new(app_name, next)
+        };
+        let notif = Notification::new(id.clone(), app_name, summary, body, Urgency::Normal);
+        coord.state_mut().upsert(id.clone(), notif);
+        let _ = coord
+            .state_mut()
+            .set_actions(&id, actions.iter().map(|s| s.to_string()).collect());
+        id.serial()
     }
 
-    fn close_notification(&self, _id: u32) {}
+    fn close_notification(&self, id: u32) {
+        let mut coord = self.coordinator.lock().unwrap();
+        let ids: Vec<_> = coord
+            .state()
+            .tracked_notifications()
+            .map(|t| t.notification.id().clone())
+            .collect();
+        for nid in ids {
+            if nid.serial() == id {
+                coord.state_mut().close(
+                    &nid,
+                    crate::services::notification_state::CloseReason::DismissedByUser,
+                );
+            }
+        }
+    }
 
     fn get_server_information(&self) -> (String, String, String, String) {
         (
@@ -46,14 +77,90 @@ impl NotificationServer {
 impl NotificationServer {
     /// Create a new notification server on the session bus.
     pub fn new() -> zbus::Result<Self> {
-        // Create connection first
         let conn = Connection::session()?;
-        // Register interface on the connection's object server
-        conn.object_server().at(
-            "/org/freedesktop/Notifications",
-            NotificationServer { conn: conn.clone() },
-        )?;
+        let coordinator = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::services::notification_state::NotificationCoordinator::new(),
+        ));
+        let server = NotificationServer {
+            conn: conn.clone(),
+            coordinator: coordinator.clone(),
+        };
+        conn.object_server()
+            .at("/org/freedesktop/Notifications", server)?;
         conn.request_name("org.freedesktop.Notifications")?;
-        Ok(Self { conn })
+        Ok(NotificationServer { conn, coordinator })
+    }
+
+    /// Access the coordinator (for testing).
+    pub fn coordinator(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::services::notification_state::NotificationCoordinator>
+    {
+        self.coordinator.lock().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn notify_round_trip_private_bus() {
+        let server = NotificationServer::new().expect("server");
+        let conn = Connection::session().expect("client conn");
+        // Call Notify via proxy
+        let proxy = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )
+        .expect("proxy");
+        let id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "app",
+                    0u32,
+                    "",
+                    "Summary",
+                    "Body",
+                    Vec::<&str>::new(),
+                    std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                    -1i32,
+                ),
+            )
+            .expect("notify");
+        assert!(id > 0, "id should be > 0");
+        // Known-ID replacement
+        let id2: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "app",
+                    id,
+                    "",
+                    "Summary2",
+                    "Body2",
+                    Vec::<&str>::new(),
+                    std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                    -1i32,
+                ),
+            )
+            .expect("notify replace");
+        assert_eq!(id2, id, "replacement should return same id");
+        // Close
+        let _: () = proxy.call("CloseNotification", &(id,)).expect("close");
+        // Verify coordinator state
+        let coord = server.coordinator();
+        let tracked = coord
+            .state()
+            .tracked(&crate::domain::NotificationId::new("app", id));
+        assert!(tracked.is_some());
+        assert_eq!(
+            tracked.unwrap().close_reason,
+            Some(crate::services::notification_state::CloseReason::DismissedByUser)
+        );
     }
 }
