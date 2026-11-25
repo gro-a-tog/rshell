@@ -3,6 +3,7 @@
 pub mod command_server;
 pub mod control_state;
 pub mod dbus_adapter;
+pub mod dbus_notification;
 pub mod device_state;
 pub mod hyprland;
 pub mod notification_state;
