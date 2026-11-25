@@ -72,6 +72,9 @@ pub struct ShellApp {
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
+    /// Whether the current wallpaper apply was initiated by the user (via
+    /// Settings). Only user applies persist and update Settings status.
+    wallpaper_user_apply_pending: bool,
     overview_window: Option<WindowId>,
     overview_identifier: Option<String>,
     /// Capture instance counter, incremented on every capture start or
@@ -197,24 +200,34 @@ impl ShellApp {
                             shell.background_image = Some(wallpaper.clone());
                             shell.reconcile_background_surfaces(cx);
                         });
-                        // Persist accepted settings.
-                        let save_result = weak
-                            .update(cx, |shell, _| shell.wallpaper_runtime.save())
-                            .unwrap_or(Err("entity gone".to_owned()));
-                        // Update settings panel if open.
-                        let _ = weak.update(cx, |shell, cx| {
-                            if let Some(entity) = &shell.settings_entity {
-                                let msg = match save_result {
-                                    Ok(()) => "Applied wallpaper".to_owned(),
-                                    Err(e) => format!("Applied but persist failed: {e}"),
-                                };
-                                entity.update(cx, |panel, cx| {
-                                    panel.pending = false;
-                                    panel.status = Some(msg);
-                                    cx.notify();
-                                });
-                            }
-                        });
+                        // Only persist and report for user-initiated applies.
+                        let is_user_apply = weak
+                            .update(cx, |shell, _| {
+                                let pending = shell.wallpaper_user_apply_pending;
+                                shell.wallpaper_user_apply_pending = false;
+                                pending
+                            })
+                            .unwrap_or(false);
+                        if is_user_apply {
+                            // Persist accepted settings.
+                            let save_result = weak
+                                .update(cx, |shell, _| shell.wallpaper_runtime.save())
+                                .unwrap_or(Err("entity gone".to_owned()));
+                            // Update settings panel if open.
+                            let _ = weak.update(cx, |shell, cx| {
+                                if let Some(entity) = &shell.settings_entity {
+                                    let msg = match save_result {
+                                        Ok(()) => "Applied wallpaper".to_owned(),
+                                        Err(e) => format!("Applied but persist failed: {e}"),
+                                    };
+                                    entity.update(cx, |panel, cx| {
+                                        panel.pending = false;
+                                        panel.status = Some(msg);
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        }
                     }
                     Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
                         eprintln!("rshell: wallpaper apply failed: {msg}");
@@ -264,6 +277,7 @@ impl ShellApp {
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
                 crate::services::wallpaper::load_settings(),
             ),
+            wallpaper_user_apply_pending: false,
             overview_window: None,
             overview_identifier: None,
             capture_instance: 0,
@@ -409,17 +423,33 @@ impl ShellApp {
         cx.notify();
     }
 
-    /// Apply a static wallpaper image path. Returns the generation number.
+    /// Apply a static wallpaper image path (internal, no user flag).
     pub fn apply_wallpaper_static(&mut self, path: String) -> u64 {
         self.wallpaper_runtime.apply_static(path)
     }
 
-    /// Apply slideshow settings. Returns Ok(generation) on validation success.
+    /// Apply a static wallpaper image path initiated by the user.
+    pub fn apply_wallpaper_static_user(&mut self, path: String) -> u64 {
+        self.wallpaper_user_apply_pending = true;
+        self.wallpaper_runtime.apply_static(path)
+    }
+
+    /// Apply slideshow settings (internal, no user flag).
     pub fn apply_wallpaper_slideshow(
         &mut self,
         folder: String,
         interval: u64,
     ) -> Result<u64, String> {
+        self.wallpaper_runtime.apply_slideshow(folder, interval)
+    }
+
+    /// Apply slideshow settings initiated by the user.
+    pub fn apply_wallpaper_slideshow_user(
+        &mut self,
+        folder: String,
+        interval: u64,
+    ) -> Result<u64, String> {
+        self.wallpaper_user_apply_pending = true;
         self.wallpaper_runtime.apply_slideshow(folder, interval)
     }
 
@@ -429,16 +459,8 @@ impl ShellApp {
         &mut self,
     ) -> Option<crate::services::wallpaper_runtime::ApplyResult> {
         if let Some(result) = self.wallpaper_runtime.poll_results() {
-            match &result {
-                crate::services::wallpaper_runtime::ApplyResult::Success { .. } => {
-                    // Persist accepted settings
-                    if let Err(e) = self.wallpaper_runtime.save() {
-                        eprintln!("rshell: wallpaper persist failed: {e}");
-                    }
-                }
-                crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
-                    eprintln!("rshell: wallpaper apply failed: {msg}");
-                }
+            if let crate::services::wallpaper_runtime::ApplyResult::Failure(msg) = &result {
+                eprintln!("rshell: wallpaper apply failed: {msg}");
             }
             Some(result)
         } else {
@@ -1327,7 +1349,7 @@ impl Render for SettingsPanel {
             let shell = self.shell.clone();
             let path = self.static_path.clone();
             cx.listener(move |panel, _, _, cx| {
-                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static(path.clone()));
+                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path.clone()));
                 panel.pending = true;
                 panel.status = Some("Applying...".to_owned());
                 cx.notify();
@@ -1341,7 +1363,7 @@ impl Render for SettingsPanel {
             cx.listener(move |panel, _, _, cx| {
                 let interval: u64 = interval_str.parse().unwrap_or(0);
                 match shell.update(cx, |app, _| {
-                    app.apply_wallpaper_slideshow(folder.clone(), interval)
+                    app.apply_wallpaper_slideshow_user(folder.clone(), interval)
                 }) {
                     Ok(_) => {
                         panel.pending = true;
