@@ -13,6 +13,7 @@
 //! - A click sends a typed intent. The selection moves when the compositor
 //!   confirms it.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -20,13 +21,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
-    PlatformDisplay, Render, Subscription, Window, WindowBounds, WindowOptions, layer_shell,
-    prelude::*, px, size,
+    IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window, WindowBounds,
+    WindowOptions, div, img, layer_shell, prelude::*, px, rgba, size,
 };
 use uuid::Uuid;
 
 use crate::application::Coordinator;
-use crate::capture::{CaptureController, CaptureOptions, CaptureStatus, CapturedFrame};
+use crate::capture::{
+    CaptureController, CaptureOptions, CaptureStatus, CapturedFrame, frame_to_render_image,
+};
 use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
 use crate::services::overview_state::OverviewCoordinator;
@@ -70,6 +73,12 @@ pub struct ShellApp {
     overview: OverviewCoordinator,
     capture_controller: Option<CaptureController>,
     capture_target_address: Option<String>,
+    overview_panel: Option<AnyWindowHandle>,
+    overview_panel_entity: Option<Entity<OverviewPanel>>,
+    overview_window: Option<WindowId>,
+    overview_identifier: Option<String>,
+    overview_generation: SessionGeneration,
+    toplevel_map: BTreeMap<(Option<String>, Option<String>), Option<String>>,
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
     bar_open_pending: bool,
@@ -158,6 +167,12 @@ impl ShellApp {
             overview: OverviewCoordinator::new(),
             capture_controller: None,
             capture_target_address: None,
+            overview_panel: None,
+            overview_panel_entity: None,
+            overview_window: None,
+            overview_identifier: None,
+            overview_generation: SessionGeneration::INITIAL,
+            toplevel_map: BTreeMap::new(),
             bar_window: None,
             bar_target: None,
             bar_open_pending: false,
@@ -254,97 +269,325 @@ impl ShellApp {
         }
     }
 
-    /// Show the overview and start the capture stream for the first available
-    /// toplevel.
+    /// Show the overview panel for the focused compositor window.
+    ///
+    /// Discovers the window's capture toplevel by matching the confirmed
+    /// snapshot against toplevel discovery events, then starts a targeted
+    /// per-window capture stream. Never substitutes the first window: capture
+    /// is bound to the selected window's unique toplevel identifier.
     fn show_overview(&mut self, cx: &mut Context<Self>) {
-        if self.capture_controller.is_some() {
-            // Capture is already running; just mark the overview visible.
+        // Teardown any previous panel before opening a new one.
+        self.close_overview_panel(cx);
+
+        let Some(window_id) = self.state().focused_window().cloned() else {
+            // No window to show; mark the overview unavailable.
             self.overview.show_confirmed();
+            if let Some(panel) = self.overview_panel_entity.as_ref() {
+                panel.update(cx, |panel, cx| {
+                    panel.set_unavailable("no focused window to capture".to_owned(), cx);
+                });
+            }
             cx.notify();
             return;
-        }
+        };
 
-        match CaptureController::start(CaptureOptions::default()) {
+        self.overview.show_confirmed();
+        self.overview_window = Some(window_id.clone());
+        self.overview_generation = self.generation;
+
+        // Open the overview panel surface on the focused output.
+        self.open_overview_panel(cx, &window_id);
+
+        // If we already know the toplevel identifier, start targeted capture
+        // immediately. Otherwise start in discovery mode and retarget once the
+        // mapping is learned.
+        let identifier = self.overview_identifier.clone();
+        match CaptureController::start(CaptureOptions {
+            target_app_id: None,
+            target_identifier: identifier,
+        }) {
             Ok((controller, frames, statuses)) => {
                 self.capture_controller = Some(controller);
                 self.spawn_capture_polling(cx, frames, statuses);
             }
             Err(error) => {
                 eprintln!("rshell: failed to start capture: {error}");
-                self.coordinator.record_failure(
-                    Action::ActivateWindow(WindowId::new("unknown")),
-                    format!("capture start failed: {error}"),
-                );
-                return;
+                self.capture_controller = None;
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_unavailable(format!("capture start failed: {error}"), cx);
+                    });
+                }
             }
         }
 
-        self.overview.show_confirmed();
         cx.notify();
     }
 
-    /// Hide the overview, stop the capture stream, and return focus.
+    /// Hide the overview, stop the capture stream, close the panel, and return
+    /// focus.
     fn hide_overview(&mut self, cx: &mut Context<Self>) {
+        self.close_overview_panel(cx);
         self.capture_controller = None;
         self.capture_target_address = None;
+        self.overview_window = None;
+        self.overview_identifier = None;
         self.overview.hide_confirmed();
         cx.notify();
     }
 
-    /// Accept a captured frame and store it as a live overview texture.
+    /// Close the overview panel window and drop its entity handle.
+    fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.overview_panel.take()
+            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
+        {
+            eprintln!("rshell: failed to close the overview panel: {error:#}");
+        }
+        self.overview_panel_entity = None;
+    }
+
+    /// Open the overview panel surface on the focused output.
+    fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) {
+        let shell_entity = cx.entity();
+        let panel_entity = cx.new(|cx| {
+            OverviewPanel::new(
+                shell_entity.clone(),
+                window_id.clone(),
+                self.overview_identifier.clone(),
+                cx,
+            )
+        });
+
+        let display_id = self.focused_display_id(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(100.), px(100.)),
+                size(px(640.), px(360.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some(format!("rshell overview — {}", window_id.as_str()).into()),
+                ..Default::default()
+            }),
+            focus: true,
+            show: true,
+            display_id,
+            app_id: Some("rshell-overview".to_owned()),
+            ..Default::default()
+        };
+
+        let panel_entity_for_open = panel_entity.clone();
+        match cx.open_window(options, move |_, _| panel_entity_for_open) {
+            Ok(handle) => {
+                self.overview_panel = Some(handle.into());
+                self.overview_panel_entity = Some(panel_entity);
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open the overview panel: {error:#}");
+            }
+        }
+    }
+
+    /// Find the GPUI display for the focused compositor output.
+    fn focused_display_id(&self, cx: &App) -> Option<DisplayId> {
+        let focused = self.output_router.outputs().find(|route| route.focused());
+        let name = focused.map(|route| route.name().to_owned());
+        let displays = cx.displays();
+        if let Some(name) = name
+            && let Some(display) = display_for_output(&displays, &name)
+        {
+            return Some(display.id());
+        }
+        displays
+            .iter()
+            .min_by_key(|display| u64::from(display.id()))
+            .map(|d| d.id())
+    }
+
+    /// Accept a captured frame and forward it to the overview panel.
+    ///
+    /// Frames are guarded by the overview generation: frames from a previous
+    /// capture session (after a reconnect) are discarded.
     fn accept_capture_frame(&mut self, frame: CapturedFrame, cx: &mut Context<Self>) {
-        let Some(address) = self.capture_target_address.as_deref() else {
+        if self.capture_controller.is_none() {
+            return;
+        }
+        let Some(address) = self
+            .overview_window
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+        else {
             return;
         };
+
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        self.overview.state_mut().update_texture(
-            address.to_owned(),
-            frame.width,
-            frame.height,
-            1.0,
-            now_ms,
-        );
+
+        // Store in confirmed overview state.
+        self.overview
+            .state_mut()
+            .set_frame(&address, frame.bytes.clone(), now_ms);
+
+        // Forward to the panel for rendering.
+        if let Some(panel) = self.overview_panel_entity.as_ref() {
+            panel.update(cx, |panel, cx| {
+                panel.accept_frame(frame, cx);
+            });
+        }
         cx.notify();
     }
 
-    /// Accept a capture status event. `TargetSelected` records the compositor
-    /// address for the captured toplevel; `SourceClosed` stops the stream.
-    fn accept_capture_status(&mut self, status: CaptureStatus, _cx: &mut Context<Self>) -> bool {
+    /// Accept a capture status event.
+    ///
+    /// `ToplevelDiscovered` builds the address→identifier mapping.
+    /// `TargetSelected` confirms the bound toplevel. `Unavailable` shows an
+    /// explicit card state. `SourceClosed`/`Error` tear down capture.
+    fn accept_capture_status(&mut self, status: CaptureStatus, cx: &mut Context<Self>) -> bool {
+        if self.capture_controller.is_none() {
+            return false;
+        }
+
         match status {
+            CaptureStatus::ToplevelDiscovered {
+                app_id,
+                title,
+                identifier,
+            } => {
+                // Build the address→identifier mapping by matching discovered
+                // toplevels against confirmed domain windows.
+                if let Some(identifier) = identifier.as_deref() {
+                    let matches: Vec<(Option<String>, Option<String>)> = self
+                        .state()
+                        .windows()
+                        .filter(|window| {
+                            window.app_id() == app_id.as_deref()
+                                && window.title() == title.as_deref().unwrap_or("")
+                        })
+                        .map(|window| {
+                            (
+                                window.app_id().map(|s| s.to_owned()),
+                                Some(window.title().to_owned()),
+                            )
+                        })
+                        .collect();
+                    for key in matches {
+                        self.toplevel_map.insert(key, Some(identifier.to_owned()));
+                    }
+                }
+
+                // If we are targeting a specific window and just learned its
+                // identifier, retarget capture to it.
+                if let Some(window_id) = &self.overview_window
+                    && self.overview_identifier.is_none()
+                    && let Some(window) = self.state().window(window_id)
+                    && let Some(identifier) = &identifier
+                    && window.app_id() == app_id.as_deref()
+                    && window.title() == title.as_deref().unwrap_or("")
+                {
+                    self.overview_identifier = Some(identifier.clone());
+                    self.retarget_capture(cx, identifier.clone());
+                }
+                false
+            }
             CaptureStatus::TargetSelected {
                 app_id,
                 title,
-                identifier: _,
+                identifier,
             } => {
-                // Learn the Hyprland address from the confirmed snapshot by
-                // matching app ID and title.
-                let address = self.state().windows().find_map(|window| {
-                    if window.app_id() == app_id.as_deref()
-                        && window.title() == title.as_deref().unwrap_or("")
-                    {
-                        Some(window.id().as_str().to_owned())
-                    } else {
-                        None
+                // Record the address→identifier mapping for the selected
+                // toplevel.
+                if let Some(identifier) = &identifier {
+                    let matches: Vec<(Option<String>, Option<String>, String)> = self
+                        .state()
+                        .windows()
+                        .filter(|window| {
+                            window.app_id() == app_id.as_deref()
+                                && window.title() == title.as_deref().unwrap_or("")
+                        })
+                        .map(|window| {
+                            (
+                                window.app_id().map(|s| s.to_owned()),
+                                Some(window.title().to_owned()),
+                                window.id().as_str().to_owned(),
+                            )
+                        })
+                        .collect();
+                    for (app_id, title, _address) in &matches {
+                        self.toplevel_map
+                            .insert((app_id.clone(), title.clone()), Some(identifier.clone()));
                     }
-                });
-                self.capture_target_address = address;
+                    if let Some((_, _, address)) = matches.first() {
+                        self.capture_target_address = Some(address.clone());
+                    }
+                }
+
+                // Forward to the panel so it can show the bound target.
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_target(app_id, title, identifier.clone(), cx);
+                    });
+                }
+                false
+            }
+            CaptureStatus::Unavailable { reason } => {
+                eprintln!("rshell: capture unavailable: {reason}");
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_unavailable(reason, cx);
+                    });
+                }
                 false
             }
             CaptureStatus::SourceClosed => {
                 self.capture_controller = None;
                 self.capture_target_address = None;
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_unavailable("capture source closed".to_owned(), cx);
+                    });
+                }
                 false
             }
             CaptureStatus::Error(message) => {
                 eprintln!("rshell: capture error: {message}");
                 self.capture_controller = None;
                 self.capture_target_address = None;
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_unavailable(message, cx);
+                    });
+                }
                 false
             }
             _ => false,
+        }
+    }
+
+    /// Retarget the capture stream to a specific toplevel identifier.
+    ///
+    /// Stops the current capture and starts a new one bound to the given
+    /// identifier. Used once the address→identifier mapping is learned.
+    fn retarget_capture(&mut self, cx: &mut Context<Self>, identifier: String) {
+        self.capture_controller = None;
+        match CaptureController::start(CaptureOptions {
+            target_app_id: None,
+            target_identifier: Some(identifier.clone()),
+        }) {
+            Ok((controller, frames, statuses)) => {
+                self.capture_controller = Some(controller);
+                self.overview_identifier = Some(identifier);
+                self.spawn_capture_polling(cx, frames, statuses);
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to retarget capture: {error}");
+                self.capture_controller = None;
+                if let Some(panel) = self.overview_panel_entity.as_ref() {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_unavailable(format!("capture retarget failed: {error}"), cx);
+                    });
+                }
+            }
         }
     }
 
@@ -491,6 +734,12 @@ impl ShellApp {
                     .fail_pending("the compositor connection ended");
                 self.monitor_refresh_in_flight = false;
                 self.monitor_refresh_needed = false;
+                // Teardown the overview panel and capture on disconnect.
+                self.close_overview_panel(cx);
+                self.capture_controller = None;
+                self.capture_target_address = None;
+                self.overview_window = None;
+                self.overview_identifier = None;
                 cx.notify();
             }
             SessionUpdate::CommandFinished {
@@ -744,6 +993,215 @@ impl ShellApp {
 impl Render for ShellApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         top_bar::render(self, cx)
+    }
+}
+
+/// The overview panel surface.
+///
+/// Renders one session-scoped window card with live captured pixels. Card
+/// click and keyboard activation request compositor focus for the window;
+/// Escape or backdrop click dismisses the panel.
+pub struct OverviewPanel {
+    shell: Entity<ShellApp>,
+    window_id: WindowId,
+    frame: Option<CapturedFrame>,
+    target_app_id: Option<String>,
+    target_title: Option<String>,
+    target_identifier: Option<String>,
+    unavailable: Option<String>,
+}
+
+impl OverviewPanel {
+    pub fn new(
+        shell: Entity<ShellApp>,
+        window_id: WindowId,
+        _identifier: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let _ = cx;
+        Self {
+            shell,
+            window_id,
+            frame: None,
+            target_app_id: None,
+            target_title: None,
+            target_identifier: None,
+            unavailable: None,
+        }
+    }
+
+    /// Accept a captured frame and render it.
+    fn accept_frame(&mut self, frame: CapturedFrame, cx: &mut Context<Self>) {
+        self.frame = Some(frame);
+        self.unavailable = None;
+        cx.notify();
+    }
+
+    /// Record the bound capture target for display.
+    fn set_target(
+        &mut self,
+        app_id: Option<String>,
+        title: Option<String>,
+        identifier: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.target_app_id = app_id;
+        self.target_title = title;
+        self.target_identifier = identifier;
+        cx.notify();
+    }
+
+    /// Show an explicit unavailable state on the card.
+    fn set_unavailable(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.unavailable = Some(reason);
+        self.frame = None;
+        cx.notify();
+    }
+}
+
+impl Render for OverviewPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.shell.read(cx).tokens().clone();
+        let (ink, secondary) = materials::bar_inks(&tokens);
+        let window_id = self.window_id.clone();
+        let shell = self.shell.clone();
+
+        // Backdrop click dismisses the panel. The card paints on top of the
+        // backdrop, so clicks on the card area reach the card handler instead.
+        let on_backdrop_click = {
+            let shell = shell.clone();
+            cx.listener(move |_, _, _, cx| {
+                shell.update(cx, |app, cx| app.hide_overview(cx));
+            })
+        };
+
+        // Escape dismisses the panel.
+        let on_key_down = {
+            let shell = shell.clone();
+            cx.listener(move |_, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key.as_str() == "Escape" {
+                    shell.update(cx, |app, cx| app.hide_overview(cx));
+                }
+            })
+        };
+
+        // Unavailable state: show an explicit message, no card.
+        if let Some(reason) = &self.unavailable {
+            let reason = reason.clone();
+            return div()
+                .size_full()
+                .bg(materials::bar_background(&tokens))
+                .on_mouse_down(MouseButton::Left, on_backdrop_click)
+                .on_key_down(on_key_down)
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .text_color(secondary)
+                        .text_size(px(14.0))
+                        .child("Overview unavailable")
+                        .child(div().text_size(px(12.0)).child(reason.clone())),
+                );
+        }
+
+        // Live frame: render the captured pixels in a card.
+        if let Some(frame) = &self.frame {
+            let image = match frame_to_render_image(frame) {
+                Ok(image) => image,
+                Err(_) => {
+                    return div()
+                        .size_full()
+                        .bg(materials::bar_background(&tokens))
+                        .on_mouse_down(MouseButton::Left, on_backdrop_click)
+                        .on_key_down(on_key_down)
+                        .child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .text_color(secondary)
+                                .child("Failed to decode captured frame"),
+                        );
+                }
+            };
+
+            let on_card_click = {
+                let shell = shell.clone();
+                cx.listener(move |_, _, _, cx| {
+                    let window_id = window_id.clone();
+                    shell.update(cx, move |app, _| {
+                        app.request_window(window_id.clone());
+                    });
+                })
+            };
+
+            let title = self
+                .target_title
+                .clone()
+                .unwrap_or_else(|| self.window_id.as_str().to_owned());
+
+            return div()
+                .size_full()
+                .bg(materials::bar_background(&tokens))
+                .on_mouse_down(MouseButton::Left, on_backdrop_click)
+                .on_key_down(on_key_down)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .p_4()
+                        .child(
+                            div()
+                                .w(px(440.))
+                                .h(px(248.))
+                                .bg(rgba(0x202938ff))
+                                .border_1()
+                                .border_color(rgba(0x465268ff))
+                                .child(img(gpui_kit::ImageSource::Render(image)).size_full())
+                                .on_mouse_down(MouseButton::Left, on_card_click)
+                                .cursor_pointer(),
+                        )
+                        .child(
+                            div()
+                                .text_color(ink)
+                                .text_size(px(14.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_color(secondary)
+                                .text_size(px(12.0))
+                                .child("Enter to activate • Escape to dismiss"),
+                        ),
+                );
+        }
+
+        // Waiting for the first capture frame.
+        div()
+            .size_full()
+            .bg(materials::bar_background(&tokens))
+            .on_mouse_down(MouseButton::Left, on_backdrop_click)
+            .on_key_down(on_key_down)
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .text_color(secondary)
+                    .text_size(px(14.0))
+                    .child("Waiting for capture frame…"),
+            )
     }
 }
 

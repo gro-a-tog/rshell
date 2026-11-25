@@ -17,6 +17,9 @@ pub struct LiveTexture {
     pub scale: f32,
     pub last_update_ms: u64,
     pub dropped_frames: u64,
+    /// Captured pixel bytes. Empty when no frame has arrived yet or the
+    /// capture source is unavailable.
+    pub bytes: Vec<u8>,
 }
 
 /// State of the overview surface.
@@ -103,6 +106,7 @@ impl OverviewConfirmedState {
             scale,
             last_update_ms: now_ms,
             dropped_frames: 0,
+            bytes: Vec::new(),
         };
         let existed = self.textures.contains_key(&window);
         if !existed {
@@ -117,6 +121,18 @@ impl OverviewConfirmedState {
             } else {
                 break;
             }
+        }
+    }
+
+    /// Replace the captured bytes for an existing texture.
+    pub fn set_frame(&mut self, window: &str, bytes: Vec<u8>, now_ms: u64) -> bool {
+        match self.textures.get_mut(window) {
+            Some(texture) => {
+                texture.bytes = bytes;
+                texture.last_update_ms = now_ms;
+                true
+            }
+            None => false,
         }
     }
 

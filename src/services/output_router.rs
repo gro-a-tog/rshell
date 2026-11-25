@@ -21,6 +21,11 @@ impl OutputRoute {
         &self.name
     }
 
+    /// Whether this output is the focused one.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
     /// The compositor's logical width, when a snapshot has supplied it.
     pub fn logical_width(&self) -> Option<f32> {
         self.logical_width

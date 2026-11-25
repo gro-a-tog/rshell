@@ -591,7 +591,7 @@ pub(crate) fn run(
     let queue_handle = queue.handle();
     let mut state = CaptureState::new(
         BoundedFrameSender::new(frames),
-        statuses,
+        statuses.clone(),
         visible,
         stop,
         options.target_app_id,
@@ -599,8 +599,14 @@ pub(crate) fn run(
     );
 
     bind_globals(&globals, &queue_handle, &mut state)?;
-    state.route = Some(state.capabilities.select_route()?);
-    let route = state.route.expect("the capture route was just selected");
+    let route = match state.capabilities.select_route() {
+        Ok(route) => route,
+        Err(reason) => {
+            let _ = statuses.send(CaptureStatus::Unavailable { reason });
+            return Ok(());
+        }
+    };
+    state.route = Some(route);
     let label = match route {
         CaptureRoute::ImageCopy => "per-window toplevel".to_owned(),
         CaptureRoute::ScreencopyOutput => self_output_label(&state),
@@ -703,7 +709,9 @@ fn event_loop_inner(
         state.try_select_target(&queue.handle())?;
         state.manage_capture(&queue.handle())?;
         if state.startup_timed_out() {
-            return Err(state.startup_timeout_error());
+            let reason = state.startup_timeout_error();
+            let _ = state.statuses.send(CaptureStatus::Unavailable { reason });
+            return Ok(());
         }
 
         let Some(read_guard) = queue.prepare_read() else {
@@ -933,7 +941,13 @@ impl Dispatch<ExtToplevelHandle, ()> for CaptureState {
             ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
                 toplevel.identifier = Some(identifier.to_owned());
             }
-            ext_foreign_toplevel_handle_v1::Event::Done => {}
+            ext_foreign_toplevel_handle_v1::Event::Done => {
+                let _ = state.statuses.send(CaptureStatus::ToplevelDiscovered {
+                    app_id: toplevel.app_id.clone(),
+                    title: toplevel.title.clone(),
+                    identifier: toplevel.identifier.clone(),
+                });
+            }
             ext_foreign_toplevel_handle_v1::Event::Closed => {
                 toplevel.closed = true;
                 if state.target == Some(handle.id()) {

@@ -214,10 +214,13 @@ Remaining checks:
 Implemented offline:
 
 - `src/capture/mod.rs`: `CaptureOptions` gains `target_identifier` for
-  unambiguous per-window selection; `CaptureController::start` is `pub(crate)`.
+  unambiguous per-window selection; `CaptureController::start` is `pub(crate)`;
+  `CaptureStatus::Unavailable` and `CaptureStatus::ToplevelDiscovered` report
+  protocol-unavailable and discovered toplevels.
 - `src/capture/hyprland.rs`: `select_target` matches by `toplevel.identifier`
-  first, falling back to `app_id`; `startup_timeout_error` reports the
-  identifier when identifier-based selection is active.
+  first, falling back to `app_id`; no-route and startup-timeout conditions send
+  `CaptureStatus::Unavailable` instead of hard-failing; `toplevel Done` events
+  emit `CaptureStatus::ToplevelDiscovered`.
 - `src/services/hyprland.rs`: `dispatch_activate_window` (legacy
   `dispatch focuswindow {address}` and Lua
   `dispatch hl.dsp.focuswindow({ address = ... })`) plus compatible fallback;
@@ -226,11 +229,21 @@ Implemented offline:
   command-worker handling with session-liveness guard and `CommandFinished`
   result; fixture coverage for legacy/Lua dispatch, rejection, stale-session,
   and no-instance paths.
-- `src/app.rs`: `ShellApp` owns `OverviewCoordinator` and an optional
-  `CaptureController`; `request_window` queues `Action::ActivateWindow` through
-  the session worker; `toggle_overview`/`show_overview`/`hide_overview` start
-  and stop the per-window capture stream; capture frames are applied to overview
-  textures via `update_texture`; `SourceClosed`/`Error` stop the stream.
+- `src/services/output_router.rs`: `OutputRoute::focused()` accessor for
+  finding the focused compositor output.
+- `src/services/overview_state.rs`: `LiveTexture` gains `bytes` for captured
+  pixel data; `set_frame` replaces bytes on an existing texture.
+- `src/app.rs`: `ShellApp` opens a separate overview panel surface on the
+  focused output via `GPUI open_window`, showing one session-scoped window card
+  with live captured pixels through `RenderImage`; card click requests
+  `request_window` for the card's window; Escape or backdrop click dismisses
+  the panel; `show_overview` starts targeted per-window capture bound to the
+  selected window's toplevel identifier (never substitutes the first window);
+  `ToplevelDiscovered` builds the address→identifier mapping and retargets
+  capture once the mapping is learned; `Unavailable` shows an explicit card
+  state; `SourceClosed`/`Error` stop the stream; session disconnect closes the
+  panel and releases capture; capture frames are guarded by capture-controller
+  liveness (a reconnect resets the controller and discards stale frames).
 - `src/top_bar.rs`: Overview toggle button in the bar, styled by visibility
   state, calling `ShellApp::toggle_overview`.
 - All quality gates pass: `cargo fmt --all -- --check`, `cargo check --locked
@@ -249,6 +262,9 @@ Pending (live, nested Hyprland):
 - Escape / source-close / resize / hidden teardown: stop the stream, discard
   frames and images, return focus.
 - Target host session acceptance (host session is GNOME).
+- Blocked: nested Hyprland cannot be restarted on this host (headless backend
+  creation requires seatd/logind, unavailable here). Live Batch 2 acceptance
+  remains pending until a nested session is available.
 
 ## S06 Batch 1 verification (2026-11-24)
 

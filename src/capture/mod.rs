@@ -73,9 +73,21 @@ pub enum CaptureStatus {
         title: Option<String>,
         identifier: Option<String>,
     },
+    /// One toplevel has been discovered with its unique identifier. Used to
+    /// map a compositor window address to a capture toplevel.
+    ToplevelDiscovered {
+        app_id: Option<String>,
+        title: Option<String>,
+        identifier: Option<String>,
+    },
     Warning(String),
     SourceClosed,
     Error(String),
+    /// Capture cannot proceed because the compositor does not expose a usable
+    /// per-window capture route or the selected toplevel is not available.
+    Unavailable {
+        reason: String,
+    },
 }
 
 /// Options for the isolated capture test.
@@ -281,6 +293,15 @@ impl CaptureTestApp {
                 self.failed.store(true, Ordering::Release);
                 return true;
             }
+            CaptureStatus::ToplevelDiscovered { .. } => {
+                // The test app does not use discovery events directly.
+            }
+            CaptureStatus::Unavailable { reason } => {
+                self.status = format!("Capture unavailable: {reason}");
+                eprintln!("rshell capture test: {}", self.status);
+                self.failed.store(true, Ordering::Release);
+                return true;
+            }
         }
         false
     }
@@ -417,7 +438,9 @@ pub fn open(
     Ok(handle.into())
 }
 
-fn frame_to_render_image(frame: &CapturedFrame) -> Result<Arc<gpui_kit::RenderImage>, String> {
+pub(crate) fn frame_to_render_image(
+    frame: &CapturedFrame,
+) -> Result<Arc<gpui_kit::RenderImage>, String> {
     let width = usize::try_from(frame.width).map_err(|_| "frame width does not fit usize")?;
     let height = usize::try_from(frame.height).map_err(|_| "frame height does not fit usize")?;
     let stride = usize::try_from(frame.stride).map_err(|_| "frame stride does not fit usize")?;
