@@ -385,6 +385,9 @@ impl ShellApp {
         }
     }
 
+    /// Toggle the notifications panel (no-op for now; history window pending).
+    pub fn toggle_notifications_panel(&mut self, _cx: &mut Context<Self>) {}
+
     /// Toggle the settings window. Returns the result.
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
         if self.settings_window.is_some() {

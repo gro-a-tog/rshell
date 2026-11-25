@@ -66,6 +66,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_workspaces(&chips, &tokens, cx))
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
+            .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
             .child(render_status(status, command_error, time, &tokens)),
     )
@@ -253,6 +254,37 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         .items_center()
         .bg(bg)
         .text_color(text)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label)
+}
+
+/// Render the notification badge button.
+fn render_notification_badge(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let count = shell.notification_unread_count();
+
+    let label = if count > 0 {
+        format!("{} unread", count)
+    } else {
+        "Notifications".to_owned()
+    };
+
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.toggle_notifications_panel(cx);
+        cx.notify();
+    });
+
+    div()
+        .id("notification-badge")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
         .text_size(px(BODY_SIZE))
         .cursor_pointer()
         .on_click(on_click)
