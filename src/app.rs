@@ -1372,9 +1372,17 @@ impl Render for OverviewPanel {
 /// Settings panel surface.
 ///
 /// Renders a Meniscus-styled settings window with a Wallpaper page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    Wallpaper,
+    Appearance,
+    Shell,
+}
+
 pub struct SettingsPanel {
     shell: Entity<ShellApp>,
     tokens: crate::theme::Tokens,
+    page: SettingsPage,
     static_path_state: Entity<gpui_kit::component::input::InputState>,
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
     interval_state: Entity<gpui_kit::component::input::InputState>,
@@ -1412,6 +1420,7 @@ impl SettingsPanel {
             status: None,
             pending: false,
             pending_browse_path: None,
+            page: SettingsPage::Wallpaper,
         }
     }
 }
@@ -1447,6 +1456,19 @@ impl Render for SettingsPanel {
                 .detach();
             })
         };
+
+        let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
+            panel.page = SettingsPage::Wallpaper;
+            cx.notify();
+        });
+        let on_page_appearance = cx.listener(|panel, _, _, cx| {
+            panel.page = SettingsPage::Appearance;
+            cx.notify();
+        });
+        let on_page_shell = cx.listener(|panel, _, _, cx| {
+            panel.page = SettingsPage::Shell;
+            cx.notify();
+        });
 
         let on_apply_static = {
             let shell = self.shell.clone();
@@ -1497,6 +1519,62 @@ impl Render for SettingsPanel {
                     .text_size(px(18.0))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Settings"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("page-wallpaper")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(if self.page == SettingsPage::Wallpaper {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_page_wallpaper)
+                            .child("Wallpaper"),
+                    )
+                    .child(
+                        div()
+                            .id("page-appearance")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(if self.page == SettingsPage::Appearance {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_page_appearance)
+                            .child("Appearance"),
+                    )
+                    .child(
+                        div()
+                            .id("page-shell")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(if self.page == SettingsPage::Shell {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_page_shell)
+                            .child("Shell"),
+                    ),
             )
             .child(
                 div()
