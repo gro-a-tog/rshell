@@ -73,6 +73,7 @@ pub struct WallpaperRuntime {
     pub slideshow_interval: Option<u64>,
     /// Whether a slideshow is active.
     pub slideshow_active: bool,
+    pub pending_slideshow_advance: bool,
 }
 
 impl WallpaperRuntime {
@@ -105,6 +106,7 @@ impl WallpaperRuntime {
             work_tx,
             slideshow_interval: None,
             slideshow_active: false,
+            pending_slideshow_advance: false,
         }
     }
 
@@ -241,16 +243,21 @@ impl WallpaperRuntime {
                     if let ApplyResult::Success { wallpaper, .. } = &result {
                         self.accepted.image = Some(wallpaper.clone());
                     }
-                    self.accepted.settings = settings.clone();
-                    self.accepted.slideshow_images = images.clone();
-                    self.accepted.slideshow_index = 0;
-                    // Switch schedule
-                    if settings.mode == WallpaperMode::Slideshow {
-                        self.slideshow_active = true;
-                        self.slideshow_interval = Some(settings.interval_seconds);
+                    if self.pending_slideshow_advance {
+                        // Slideshow tick: only update image, preserve settings/schedule
+                        self.pending_slideshow_advance = false;
                     } else {
-                        self.slideshow_active = false;
-                        self.slideshow_interval = None;
+                        self.accepted.settings = settings.clone();
+                        self.accepted.slideshow_images = images.clone();
+                        self.accepted.slideshow_index = 0;
+                        // Switch schedule
+                        if settings.mode == WallpaperMode::Slideshow {
+                            self.slideshow_active = true;
+                            self.slideshow_interval = Some(settings.interval_seconds);
+                        } else {
+                            self.slideshow_active = false;
+                            self.slideshow_interval = None;
+                        }
                     }
                 }
                 ApplyResult::Failure(_) => {
@@ -283,6 +290,7 @@ impl WallpaperRuntime {
         self.generation += 1;
         let generation = self.generation;
         self.pending_generation = Some(generation);
+        self.pending_slideshow_advance = true;
         let _ = self
             .work_tx
             .send((generation, WorkItem::DecodeImage(path.clone())));
@@ -504,5 +512,95 @@ mod tests {
         // Slideshow should still be active
         assert!(runtime.slideshow_active);
         assert_eq!(runtime.settings().mode, WallpaperMode::Slideshow);
+    }
+    #[test]
+    fn slideshow_advance_publishes_next_image() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-adv-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let p1 = dir.join("a.png");
+        let p2 = dir.join("b.png");
+        let img1 = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0]));
+        let img2 = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 0, 255]));
+        img1.save(&p1).unwrap();
+        img2.save(&p2).unwrap();
+
+        let settings = WallpaperSettings::new();
+        let mut runtime = WallpaperRuntime::new(settings);
+
+        let _g = runtime
+            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let r = runtime.poll_results();
+        assert!(matches!(r, Some(ApplyResult::Success { .. })));
+        assert!(runtime.slideshow_active);
+
+        let path = runtime.advance_slideshow();
+        assert!(path.is_some());
+        thread::sleep(Duration::from_millis(200));
+        let r2 = runtime.poll_results();
+        assert!(matches!(r2, Some(ApplyResult::Success { .. })));
+        assert!(runtime.slideshow_active);
+    }
+
+    #[test]
+    fn switch_to_static_stops_slideshow() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-stop-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let p1 = dir.join("a.png");
+        let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
+        img.save(&p1).unwrap();
+
+        let static_dir = std::env::temp_dir().join(format!("rshell-rt-static-{}", line!()));
+        let _ = fs::create_dir_all(&static_dir);
+        let static_img = static_dir.join("static.png");
+        let img2 = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 255, 0]));
+        img2.save(&static_img).unwrap();
+
+        let settings = WallpaperSettings::new();
+        let mut runtime = WallpaperRuntime::new(settings);
+
+        let _g = runtime
+            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let r = runtime.poll_results();
+        assert!(matches!(r, Some(ApplyResult::Success { .. })));
+        assert!(runtime.slideshow_active);
+
+        let _g2 = runtime.apply_static(static_img.to_string_lossy().to_string());
+        thread::sleep(Duration::from_millis(200));
+        let r2 = runtime.poll_results();
+        assert!(matches!(r2, Some(ApplyResult::Success { .. })));
+        assert!(!runtime.slideshow_active);
+        assert_eq!(runtime.settings().mode, WallpaperMode::Static);
+    }
+
+    #[test]
+    fn failed_apply_preserves_previous_state() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-fail-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let p1 = dir.join("a.png");
+        let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
+        img.save(&p1).unwrap();
+
+        let settings = WallpaperSettings::new();
+        let mut runtime = WallpaperRuntime::new(settings);
+
+        let _g = runtime
+            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let r = runtime.poll_results();
+        assert!(matches!(r, Some(ApplyResult::Success { .. })));
+        let prev_mode = runtime.settings().mode.clone();
+
+        let _g2 = runtime.apply_static("/nonexistent/bad.png".to_owned());
+        thread::sleep(Duration::from_millis(200));
+        let r2 = runtime.poll_results();
+        assert!(matches!(r2, Some(ApplyResult::Failure(_))));
+
+        assert_eq!(runtime.settings().mode, prev_mode);
+        assert!(runtime.slideshow_active);
     }
 }
