@@ -384,12 +384,7 @@ impl ShellApp {
     /// Toggle the settings window. Returns the result.
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
         if self.settings_window.is_some() {
-            self.close_settings(cx);
-            if self.settings_window.is_none() {
-                "closed".to_owned()
-            } else {
-                "error: failed to close".to_owned()
-            }
+            self.close_settings(cx)
         } else {
             self.show_settings(cx);
             if self.settings_window.is_some() {
@@ -525,13 +520,23 @@ impl ShellApp {
     }
 
     /// Close the settings window.
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(window) = self.settings_window.take()
-            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
-        {
-            eprintln!("rshell: failed to close settings window: {error:#}");
+    fn close_settings(&mut self, cx: &mut Context<Self>) -> String {
+        if let Some(window) = self.settings_window.take() {
+            match window.update(cx, |_, window, _| window.remove_window()) {
+                Ok(()) => {
+                    self.settings_entity = None;
+                    "closed".to_owned()
+                }
+                Err(error) => {
+                    eprintln!("rshell: failed to close settings window: {error:#}");
+                    self.settings_window = Some(window);
+                    "error: failed to close".to_owned()
+                }
+            }
+        } else {
+            self.settings_entity = None;
+            "closed".to_owned()
         }
-        self.settings_entity = None;
     }
 
     /// Show the overview panel for the focused compositor window.

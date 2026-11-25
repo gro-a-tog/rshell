@@ -131,6 +131,10 @@ pub fn cleanup_socket(path: &Path) -> io::Result<()> {
 pub struct CommandServer {
     listener: UnixListener,
     socket_path: PathBuf,
+    #[cfg(unix)]
+    socket_dev: u64,
+    #[cfg(unix)]
+    socket_ino: u64,
 }
 
 impl CommandServer {
@@ -188,9 +192,19 @@ impl CommandServer {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         listener.set_nonblocking(false)?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(&path)?;
+            (meta.dev(), meta.ino())
+        };
         Ok(Self {
             listener,
             socket_path: path,
+            #[cfg(unix)]
+            socket_dev: dev,
+            #[cfg(unix)]
+            socket_ino: ino,
         })
     }
 
@@ -243,7 +257,21 @@ impl CommandServer {
 
 impl Drop for CommandServer {
     fn drop(&mut self) {
-        let _ = cleanup_socket(&self.socket_path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::symlink_metadata(&self.socket_path)
+                && meta.dev() == self.socket_dev
+                && meta.ino() == self.socket_ino
+            {
+                let _ = std::fs::remove_file(&self.socket_path);
+            }
+            // Otherwise, a different file replaced it; leave it alone.
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = cleanup_socket(&self.socket_path);
+        }
     }
 }
 
@@ -438,6 +466,33 @@ mod tests {
         assert!(sock.exists());
         drop(server);
         assert!(!sock.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    #[test]
+    fn drop_preserves_replacement_socket() {
+        let tmp = std::env::temp_dir().join(format!("rshell-drop-repl-{}", line!()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sock = tmp.join("test.sock");
+        // Bind server
+        let server = CommandServer::bind_at(sock.clone()).unwrap();
+        assert!(sock.exists());
+        // Replace the pathname with a different socket
+        let replacement = tmp.join("replacement.sock");
+        let _ = std::fs::remove_file(&replacement);
+        let _listener = std::os::unix::net::UnixListener::bind(&replacement).unwrap();
+        // Remove original and rename replacement to original path
+        std::fs::remove_file(&sock).unwrap();
+        std::fs::rename(&replacement, &sock).unwrap();
+        // Drop original server - should NOT remove the replacement
+        drop(server);
+        assert!(sock.exists(), "replacement socket should be preserved");
+        let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
