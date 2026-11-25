@@ -501,6 +501,11 @@ impl ShellApp {
             while let Ok(cmd) = rx.try_recv() {
                 if cmd == "settings" {
                     self.toggle_settings(cx);
+                    if let Ok(reply_guard) = crate::COMMAND_REPLY_TX.lock()
+                        && let Some(tx) = reply_guard.as_ref()
+                    {
+                        let _ = tx.send("ok".to_owned());
+                    }
                 }
             }
         }

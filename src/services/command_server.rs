@@ -125,7 +125,19 @@ impl CommandServer {
     /// Bind a server at a specific path (for testing).
     pub fn bind_at(path: PathBuf) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Verify ownership and permissions of runtime dir
+                let meta = std::fs::metadata(parent)?;
+                if meta.permissions().mode() & 0o077 != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "runtime directory has overly permissive permissions",
+                    ));
+                }
+            }
         }
         if path.exists() {
             // Check if it's a live socket
@@ -135,7 +147,7 @@ impl CommandServer {
                     "command server already running",
                 ));
             }
-            // Stale socket, remove it
+            // Stale socket owned by this instance, remove it
             cleanup_socket(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
@@ -152,31 +164,44 @@ impl CommandServer {
     }
 
     /// Accept one connection, handle it with dispatch, and return.
-    pub fn accept_one_with_dispatch(&self, tx: &std::sync::mpsc::Sender<String>) -> io::Result<()> {
+    /// Returns Ok even on per-client errors (listener stays alive).
+    pub fn accept_one_with_dispatch(
+        &self,
+        tx: &std::sync::mpsc::Sender<String>,
+        reply_rx: &std::sync::mpsc::Receiver<String>,
+    ) -> io::Result<()> {
         let (mut stream, _) = self.listener.accept()?;
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
+
         let msg = match read_message(&mut stream) {
             Ok(Some(m)) => m,
             Ok(None) => return Ok(()),
-            Err(e) => {
+            Err(_) => {
                 let resp = CommandMessage::new(1, b"error: malformed request");
                 let _ = write_message(&mut stream, &resp);
-                return Err(e);
+                return Ok(()); // Don't kill listener
             }
         };
         let cmd = String::from_utf8_lossy(&msg.payload).to_string();
         let response = match cmd.as_str() {
             "ping" => CommandMessage::new(1, b"pong"),
             "settings" => {
-                let _ = tx.send("settings".to_owned());
-                // Acknowledge after dispatch (small delay for GPUI thread)
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                CommandMessage::new(1, b"ok")
+                if tx.send("settings".to_owned()).is_err() {
+                    CommandMessage::new(1, b"error: dispatch failed")
+                } else {
+                    // Wait for bounded reply from shell
+                    match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                        Ok(reply) if reply == "ok" => CommandMessage::new(1, b"ok"),
+                        Ok(reply) => CommandMessage::new(1, reply.as_bytes()),
+                        Err(_) => CommandMessage::new(1, b"error: dispatch timeout"),
+                    }
+                }
             }
             _ => CommandMessage::new(1, b"error: unknown command"),
         };
-        write_message(&mut stream, &response)
+        let _ = write_message(&mut stream, &response);
+        Ok(()) // Always Ok to keep listener alive
     }
 
     /// Get the socket path.
@@ -326,6 +351,11 @@ mod tests {
     fn shutdown_cleanup_removes_socket() {
         let tmp_dir = std::env::temp_dir().join(format!("rshell-cleanup-test-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let sock = tmp_dir.join("cleanup.sock");
         let _ = std::fs::remove_file(&sock);
 
