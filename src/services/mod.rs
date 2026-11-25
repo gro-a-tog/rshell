@@ -12,3 +12,4 @@ pub mod session;
 pub mod state_sync;
 pub mod tray_dock_state;
 pub mod wallpaper;
+pub mod wallpaper_runtime;
