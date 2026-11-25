@@ -78,6 +78,7 @@ pub struct ShellApp {
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
+    last_notification_count: u32,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
@@ -163,6 +164,26 @@ impl ShellApp {
         // Wallpaper completion loop: handles startup load and Apply results.
         // Replaces per-click detached pollers with one ShellApp-owned path.
         cx.spawn(async move |weak, cx| {
+            // Startup: start notification D-Bus server on a private thread.
+            let _ = weak.update(cx, |shell, _cx| {
+                let coord = shell.notification_coordinator.clone();
+                std::thread::spawn(move || {
+                    match crate::services::dbus_notification::NotificationServer::with_coordinator(
+                        coord,
+                    ) {
+                        Ok(_server) => {
+                            // Keep server alive; block forever serving.
+                            loop {
+                                std::thread::sleep(std::time::Duration::from_secs(3600));
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("rshell: notification server failed: {e}");
+                        }
+                    }
+                });
+            });
+
             // Startup: apply saved static wallpaper if configured.
             let _ = weak.update(cx, |shell, cx| {
                 let settings = shell.wallpaper_runtime.settings().clone();
@@ -193,6 +214,17 @@ impl ShellApp {
                     }
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
+                    // Detect notification changes.
+                    let current_count = shell
+                        .notification_coordinator
+                        .lock()
+                        .unwrap()
+                        .state()
+                        .unread_count();
+                    if current_count != shell.last_notification_count {
+                        shell.last_notification_count = current_count;
+                        cx.notify();
+                    }
                     let polled = shell.poll_wallpaper_results();
                     if polled.is_some() {
                         cx.notify();
@@ -290,6 +322,7 @@ impl ShellApp {
             wallpaper_user_apply_pending: false,
             brightness_level: None,
             brightness_error: None,
+            last_notification_count: 0,
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
