@@ -144,6 +144,80 @@ impl ShellApp {
         })
         .detach();
 
+        // Wallpaper completion loop: handles startup load and Apply results.
+        // Replaces per-click detached pollers with one ShellApp-owned path.
+        cx.spawn(async move |weak, cx| {
+            // Startup: apply saved static wallpaper if configured.
+            let _ = weak.update(cx, |shell, cx| {
+                let settings = shell.wallpaper_runtime.settings().clone();
+                if settings.mode == crate::services::wallpaper::WallpaperMode::Static
+                    && let Some(path) = settings.static_path.clone()
+                {
+                    shell.apply_wallpaper_static(path);
+                } else if settings.mode == crate::services::wallpaper::WallpaperMode::Slideshow
+                    && let Some(folder) = settings.slideshow_folder.clone()
+                {
+                    let interval = settings.interval_seconds;
+                    let _ = shell.apply_wallpaper_slideshow(folder, interval);
+                }
+                cx.notify();
+            });
+
+            // Poll loop: handle results from startup and Apply.
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let result = weak.update(cx, |shell, cx| {
+                    let polled = shell.poll_wallpaper_results();
+                    if polled.is_some() {
+                        cx.notify();
+                    }
+                    polled
+                });
+                match result {
+                    Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Success {
+                        ..
+                    })) => {
+                        // Persist accepted settings.
+                        let save_result = weak
+                            .update(cx, |shell, _| shell.wallpaper_runtime.save())
+                            .unwrap_or(Err("entity gone".to_owned()));
+                        // Update settings panel if open.
+                        let _ = weak.update(cx, |shell, cx| {
+                            if let Some(entity) = &shell.settings_entity {
+                                let msg = match save_result {
+                                    Ok(()) => "Applied wallpaper".to_owned(),
+                                    Err(e) => format!("Applied but persist failed: {e}"),
+                                };
+                                entity.update(cx, |panel, cx| {
+                                    panel.pending = false;
+                                    panel.status = Some(msg);
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }
+                    Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
+                        eprintln!("rshell: wallpaper apply failed: {msg}");
+                        let _ = weak.update(cx, |shell, cx| {
+                            if let Some(entity) = &shell.settings_entity {
+                                let msg = format!("Error: {msg}");
+                                entity.update(cx, |panel, cx| {
+                                    panel.pending = false;
+                                    panel.status = Some(msg);
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        })
+        .detach();
+
         let preferred_output = std::env::var(OUTPUT_ENV)
             .ok()
             .map(|value| value.trim().to_owned())
@@ -1131,38 +1205,6 @@ impl Render for SettingsPanel {
                 panel.pending = true;
                 panel.status = Some("Applying...".to_owned());
                 cx.notify();
-
-                // Async completion loop: poll until the pending generation resolves.
-                let shell2 = shell.clone();
-                cx.spawn(async move |weak, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(50))
-                            .await;
-                        let polled = shell2.update(cx, |app, _| app.poll_wallpaper_results());
-                        if let Some(result) = polled {
-                            weak.update(cx, |panel, cx| {
-                                panel.pending = false;
-                                match result {
-                                    crate::services::wallpaper_runtime::ApplyResult::Success {
-                                        ..
-                                    } => {
-                                        panel.status = Some("Applied static wallpaper".to_owned());
-                                    }
-                                    crate::services::wallpaper_runtime::ApplyResult::Failure(
-                                        msg,
-                                    ) => {
-                                        panel.status = Some(format!("Error: {msg}"));
-                                    }
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                            return;
-                        }
-                    }
-                })
-                .detach();
             })
         };
 
@@ -1179,31 +1221,6 @@ impl Render for SettingsPanel {
                         panel.pending = true;
                         panel.status = Some("Applying...".to_owned());
                         cx.notify();
-
-                        let shell2 = shell.clone();
-                        cx.spawn(async move |weak, cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(50))
-                                    .await;
-                                let polled = shell2.update(cx, |app, _| app.poll_wallpaper_results());
-                                if let Some(result) = polled {
-                                    weak.update(cx, |panel, cx| {
-                                        panel.pending = false;
-                                        match result {
-                                            crate::services::wallpaper_runtime::ApplyResult::Success { .. } => {
-                                                panel.status = Some("Applied slideshow".to_owned());
-                                            }
-                                            crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
-                                                panel.status = Some(format!("Error: {msg}"));
-                                            }
-                                        }
-                                        cx.notify();
-                                    }).ok();
-                                    return;
-                                }
-                            }
-                        }).detach();
                     }
                     Err(e) => {
                         panel.status = Some(format!("Error: {e}"));
