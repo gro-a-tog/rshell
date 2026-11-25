@@ -27,6 +27,9 @@ use std::{
 use gpui_kit::QuitMode;
 
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
+
+use std::sync::Mutex;
+pub static COMMAND_RX: Mutex<Option<std::sync::mpsc::Receiver<String>>> = Mutex::new(None);
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
 const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
 
@@ -91,6 +94,31 @@ fn main() {
         }
     }
 
+    // CLI commands: exit before GPUI starts.
+    let args_vec: Vec<String> = std::env::args().skip(1).collect();
+    if args_vec.len() == 1 && (args_vec[0] == "ping" || args_vec[0] == "settings") {
+        let cmd = args_vec[0].as_str();
+        let msg = services::command_server::CommandMessage::new(1, cmd.as_bytes());
+        match services::command_server::connect_and_send(&msg) {
+            Ok(resp) => {
+                print!("{}", String::from_utf8_lossy(&resp.payload));
+                if !resp.payload.ends_with(b"\n") {
+                    println!();
+                }
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("rshell: command failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Command server channel for dispatching to ShellApp.
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<String>();
+    // Store receiver in a global for ShellApp to poll.
+    COMMAND_RX.lock().unwrap().replace(cmd_rx);
+
     let layer_shell_failed = Rc::new(Cell::new(false));
     let capture_failed = Arc::new(AtomicBool::new(false));
     let capture_received_frame = Arc::new(AtomicBool::new(false));
@@ -106,7 +134,16 @@ fn main() {
                 gpui_kit::init(cx);
 
                 match mode {
-                    RunMode::Normal => app::open_shell(cx),
+                    RunMode::Normal => {
+                        // Bind command server off GPUI thread.
+                        let cmd_tx2 = cmd_tx.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(server) = services::command_server::CommandServer::bind() {
+                                while server.accept_one_with_dispatch(&cmd_tx2).is_ok() {}
+                            }
+                        });
+                        app::open_shell(cx);
+                    }
                     RunMode::SmokeTest => {
                         app::open_smoke_window(cx);
                         eprintln!("rshell smoke test: window opened");

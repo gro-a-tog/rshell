@@ -184,6 +184,8 @@ impl ShellApp {
                     {
                         cx.notify();
                     }
+                    // Poll command server requests.
+                    shell.poll_command_requests(cx);
                     let polled = shell.poll_wallpaper_results();
                     if polled.is_some() {
                         cx.notify();
@@ -410,6 +412,7 @@ impl ShellApp {
         let shell_for_open = shell_entity.clone();
         // Snapshot settings before opening to avoid reading ShellApp during update.
         let settings_snapshot = self.wallpaper_runtime.settings().clone();
+        let tokens_snapshot = self.tokens().clone();
         match cx.open_window(options, move |window, cx| {
             let entity = cx.new(|cx| {
                 SettingsPanel::new(
@@ -417,6 +420,7 @@ impl ShellApp {
                     window,
                     cx,
                     settings_snapshot.clone(),
+                    tokens_snapshot.clone(),
                 )
             });
             *captured2.borrow_mut() = Some(entity.clone());
@@ -486,6 +490,19 @@ impl ShellApp {
             Some(result)
         } else {
             None
+        }
+    }
+
+    /// Poll for pending command-server requests and dispatch them.
+    pub fn poll_command_requests(&mut self, cx: &mut Context<Self>) {
+        if let Ok(rx_guard) = crate::COMMAND_RX.lock()
+            && let Some(rx) = rx_guard.as_ref()
+        {
+            while let Ok(cmd) = rx.try_recv() {
+                if cmd == "settings" {
+                    self.toggle_settings(cx);
+                }
+            }
         }
     }
 
@@ -1340,6 +1357,7 @@ impl Render for OverviewPanel {
 /// Renders a Meniscus-styled settings window with a Wallpaper page.
 pub struct SettingsPanel {
     shell: Entity<ShellApp>,
+    tokens: crate::theme::Tokens,
     static_path_state: Entity<gpui_kit::component::input::InputState>,
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
     interval_state: Entity<gpui_kit::component::input::InputState>,
@@ -1354,6 +1372,7 @@ impl SettingsPanel {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
         settings: crate::services::wallpaper::WallpaperSettings,
+        tokens: crate::theme::Tokens,
     ) -> Self {
         let static_path_state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
@@ -1369,6 +1388,7 @@ impl SettingsPanel {
         });
         Self {
             shell,
+            tokens,
             static_path_state,
             slideshow_folder_state,
             interval_state,
@@ -1386,7 +1406,7 @@ impl Render for SettingsPanel {
                 state.set_value(path, window, cx);
             });
         }
-        let tokens = self.shell.read(cx).tokens().clone();
+        let tokens = self.tokens.clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
 
         let on_browse = {

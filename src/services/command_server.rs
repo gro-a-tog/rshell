@@ -151,12 +151,32 @@ impl CommandServer {
         })
     }
 
-    /// Accept one connection, handle it, and return.
-    pub fn accept_one(&self) -> io::Result<()> {
-        let (stream, _) = self.listener.accept()?;
+    /// Accept one connection, handle it with dispatch, and return.
+    pub fn accept_one_with_dispatch(&self, tx: &std::sync::mpsc::Sender<String>) -> io::Result<()> {
+        let (mut stream, _) = self.listener.accept()?;
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
-        handle_connection(stream)
+        let msg = match read_message(&mut stream) {
+            Ok(Some(m)) => m,
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                let resp = CommandMessage::new(1, b"error: malformed request");
+                let _ = write_message(&mut stream, &resp);
+                return Err(e);
+            }
+        };
+        let cmd = String::from_utf8_lossy(&msg.payload).to_string();
+        let response = match cmd.as_str() {
+            "ping" => CommandMessage::new(1, b"pong"),
+            "settings" => {
+                let _ = tx.send("settings".to_owned());
+                // Acknowledge after dispatch (small delay for GPUI thread)
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                CommandMessage::new(1, b"ok")
+            }
+            _ => CommandMessage::new(1, b"error: unknown command"),
+        };
+        write_message(&mut stream, &response)
     }
 
     /// Get the socket path.
