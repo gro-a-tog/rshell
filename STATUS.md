@@ -209,6 +209,47 @@ Remaining checks:
   path remains unverified on the current tree. Fixture tests cover stale
   commands after disconnect and a rejected command.
 
+## Batch 2 — one-card live overview (implemented offline, live pending)
+
+Implemented offline:
+
+- `src/capture/mod.rs`: `CaptureOptions` gains `target_identifier` for
+  unambiguous per-window selection; `CaptureController::start` is `pub(crate)`.
+- `src/capture/hyprland.rs`: `select_target` matches by `toplevel.identifier`
+  first, falling back to `app_id`; `startup_timeout_error` reports the
+  identifier when identifier-based selection is active.
+- `src/services/hyprland.rs`: `dispatch_activate_window` (legacy
+  `dispatch focuswindow {address}` and Lua
+  `dispatch hl.dsp.focuswindow({ address = ... })`) plus compatible fallback;
+  unit tests for both syntaxes.
+- `src/services/session.rs`: `Command::ActivateWindow`, `Session::activate_window`,
+  command-worker handling with session-liveness guard and `CommandFinished`
+  result; fixture coverage for legacy/Lua dispatch, rejection, stale-session,
+  and no-instance paths.
+- `src/app.rs`: `ShellApp` owns `OverviewCoordinator` and an optional
+  `CaptureController`; `request_window` queues `Action::ActivateWindow` through
+  the session worker; `toggle_overview`/`show_overview`/`hide_overview` start
+  and stop the per-window capture stream; capture frames are applied to overview
+  textures via `update_texture`; `SourceClosed`/`Error` stop the stream.
+- `src/top_bar.rs`: Overview toggle button in the bar, styled by visibility
+  state, calling `ShellApp::toggle_overview`.
+- All quality gates pass: `cargo fmt --all -- --check`, `cargo check --locked
+  --offline`, `cargo clippy --locked --offline --all-targets -- -D warnings`,
+  `cargo test --locked --offline` (159 tests), `cargo build --locked --offline`.
+
+Pending (live, nested Hyprland):
+
+- Two windows from the same app with similar titles: confirm each toplevel's
+  `identifier` is unique and non-empty, and map it to the Hyprland address.
+- Confirm the overview surface opens through normal launch and shows a live
+  thumbnail.
+- Confirm thumbnail updates when source content changes.
+- Confirmed activation through the existing session worker, including a click
+  without prior pointer motion.
+- Escape / source-close / resize / hidden teardown: stop the stream, discard
+  frames and images, return focus.
+- Target host session acceptance (host session is GNOME).
+
 ## S06 Batch 1 verification (2026-11-24)
 
 Recorded against Hyprland 0.57.2 on the nested `HEADLESS-1` output

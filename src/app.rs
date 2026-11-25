@@ -15,7 +15,8 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
@@ -25,8 +26,10 @@ use gpui_kit::{
 use uuid::Uuid;
 
 use crate::application::Coordinator;
-use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WorkspaceId};
+use crate::capture::{CaptureController, CaptureOptions, CaptureStatus, CapturedFrame};
+use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
+use crate::services::overview_state::OverviewCoordinator;
 use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
@@ -43,6 +46,9 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// How long the shell waits for the compositor before it opens the bar
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
+
+/// How often the capture polling task checks for new frames and statuses.
+const CAPTURE_POLL_INTERVAL_MS: u64 = 50;
 
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +67,9 @@ pub struct ShellApp {
     availability: SessionAvailability,
     generation: SessionGeneration,
     time: String,
+    overview: OverviewCoordinator,
+    capture_controller: Option<CaptureController>,
+    capture_target_address: Option<String>,
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
     bar_open_pending: bool,
@@ -146,6 +155,9 @@ impl ShellApp {
             availability: SessionAvailability::default(),
             generation: SessionGeneration::INITIAL,
             time,
+            overview: OverviewCoordinator::new(),
+            capture_controller: None,
+            capture_target_address: None,
             bar_window: None,
             bar_target: None,
             bar_open_pending: false,
@@ -187,6 +199,191 @@ impl ShellApp {
     /// The local wall-clock time as `HH:MM`.
     pub fn time(&self) -> &str {
         &self.time
+    }
+
+    /// Whether the overview panel is currently visible.
+    pub fn overview_visible(&self) -> bool {
+        self.overview.state().is_visible()
+    }
+
+    #[allow(dead_code)]
+    /// Ask the compositor to focus a specific window by address.
+    ///
+    /// The confirmed selection does not move here. It moves when the
+    /// compositor reports the new active window.
+    pub fn request_window(&mut self, id: WindowId) -> bool {
+        let Some(runtime_session) = self.availability.command_session() else {
+            self.coordinator.record_failure(
+                Action::ActivateWindow(id.clone()),
+                "the compositor snapshot is not live",
+            );
+            return false;
+        };
+
+        let request = match self
+            .coordinator
+            .begin_action(Action::ActivateWindow(id.clone()))
+        {
+            Ok(request) => request,
+            Err(_) => return false,
+        };
+
+        match self
+            .session
+            .activate_window(runtime_session, request.id, id.as_str().to_owned())
+        {
+            Ok(()) => true,
+            Err(error) => {
+                self.coordinator.apply_result(ActionResult::Failed {
+                    action: request.id,
+                    generation: request.generation,
+                    message: error.to_string(),
+                });
+                false
+            }
+        }
+    }
+
+    /// Toggle the overview panel. Showing starts the per-window capture stream;
+    /// hiding stops it and returns focus.
+    pub fn toggle_overview(&mut self, cx: &mut Context<Self>) {
+        if self.overview.state().is_visible() {
+            self.hide_overview(cx);
+        } else {
+            self.show_overview(cx);
+        }
+    }
+
+    /// Show the overview and start the capture stream for the first available
+    /// toplevel.
+    fn show_overview(&mut self, cx: &mut Context<Self>) {
+        if self.capture_controller.is_some() {
+            // Capture is already running; just mark the overview visible.
+            self.overview.show_confirmed();
+            cx.notify();
+            return;
+        }
+
+        match CaptureController::start(CaptureOptions::default()) {
+            Ok((controller, frames, statuses)) => {
+                self.capture_controller = Some(controller);
+                self.spawn_capture_polling(cx, frames, statuses);
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to start capture: {error}");
+                self.coordinator.record_failure(
+                    Action::ActivateWindow(WindowId::new("unknown")),
+                    format!("capture start failed: {error}"),
+                );
+                return;
+            }
+        }
+
+        self.overview.show_confirmed();
+        cx.notify();
+    }
+
+    /// Hide the overview, stop the capture stream, and return focus.
+    fn hide_overview(&mut self, cx: &mut Context<Self>) {
+        self.capture_controller = None;
+        self.capture_target_address = None;
+        self.overview.hide_confirmed();
+        cx.notify();
+    }
+
+    /// Accept a captured frame and store it as a live overview texture.
+    fn accept_capture_frame(&mut self, frame: CapturedFrame, cx: &mut Context<Self>) {
+        let Some(address) = self.capture_target_address.as_deref() else {
+            return;
+        };
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.overview.state_mut().update_texture(
+            address.to_owned(),
+            frame.width,
+            frame.height,
+            1.0,
+            now_ms,
+        );
+        cx.notify();
+    }
+
+    /// Accept a capture status event. `TargetSelected` records the compositor
+    /// address for the captured toplevel; `SourceClosed` stops the stream.
+    fn accept_capture_status(&mut self, status: CaptureStatus, _cx: &mut Context<Self>) -> bool {
+        match status {
+            CaptureStatus::TargetSelected {
+                app_id,
+                title,
+                identifier: _,
+            } => {
+                // Learn the Hyprland address from the confirmed snapshot by
+                // matching app ID and title.
+                let address = self.state().windows().find_map(|window| {
+                    if window.app_id() == app_id.as_deref()
+                        && window.title() == title.as_deref().unwrap_or("")
+                    {
+                        Some(window.id().as_str().to_owned())
+                    } else {
+                        None
+                    }
+                });
+                self.capture_target_address = address;
+                false
+            }
+            CaptureStatus::SourceClosed => {
+                self.capture_controller = None;
+                self.capture_target_address = None;
+                false
+            }
+            CaptureStatus::Error(message) => {
+                eprintln!("rshell: capture error: {message}");
+                self.capture_controller = None;
+                self.capture_target_address = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Start the background task that polls capture frames and statuses.
+    fn spawn_capture_polling(
+        &mut self,
+        cx: &mut Context<Self>,
+        frames: Receiver<CapturedFrame>,
+        statuses: Receiver<CaptureStatus>,
+    ) {
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(CAPTURE_POLL_INTERVAL_MS))
+                    .await;
+
+                while let Ok(frame) = frames.try_recv() {
+                    if weak
+                        .update(cx, |shell, cx| shell.accept_capture_frame(frame, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+
+                while let Ok(status) = statuses.try_recv() {
+                    let should_stop = match weak
+                        .update(cx, |shell, cx| shell.accept_capture_status(status, cx))
+                    {
+                        Ok(should_stop) => should_stop,
+                        Err(_) => return,
+                    };
+                    if should_stop {
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     /// Ask the compositor to focus a workspace.

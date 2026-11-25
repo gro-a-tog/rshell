@@ -192,6 +192,7 @@ struct CaptureState {
     capabilities: ProtocolCapabilities,
     route: Option<CaptureRoute>,
     target_app_id: Option<String>,
+    target_identifier: Option<String>,
     toplevels: HashMap<ObjectId, Toplevel>,
     target: Option<ObjectId>,
     source: Option<ExtSource>,
@@ -221,6 +222,7 @@ impl CaptureState {
         visible: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
         target_app_id: Option<String>,
+        target_identifier: Option<String>,
     ) -> Self {
         Self {
             shm: None,
@@ -240,6 +242,7 @@ impl CaptureState {
             },
             route: None,
             target_app_id,
+            target_identifier,
             toplevels: HashMap::new(),
             target: None,
             source: None,
@@ -306,6 +309,12 @@ impl CaptureState {
     }
 
     fn select_target(&self, toplevel: &Toplevel) -> bool {
+        // The `identifier` is unique among all toplevels, so it is the
+        // unambiguous selection key. `app_id` is only a fallback filter
+        // because two windows of the same app share an app ID.
+        if let Some(identifier) = &self.target_identifier {
+            return toplevel.identifier.as_deref() == Some(identifier);
+        }
         match self.target_app_id.as_deref() {
             Some(target) => toplevel.app_id.as_deref() == Some(target),
             None => toplevel
@@ -551,14 +560,19 @@ impl CaptureState {
     }
 
     fn startup_timeout_error(&self) -> String {
-        match self.target_app_id.as_deref() {
-            Some(app_id) if self.target.is_none() => {
-                format!("no mapped toplevel matched app ID {app_id:?} within {STARTUP_TIMEOUT:?}")
+        if self.target.is_none() {
+            if let Some(identifier) = &self.target_identifier {
+                return format!(
+                    "no mapped toplevel matched identifier {identifier:?} within {STARTUP_TIMEOUT:?}"
+                );
             }
-            _ => {
-                format!("the compositor did not produce a capture frame within {STARTUP_TIMEOUT:?}")
+            if let Some(app_id) = &self.target_app_id {
+                return format!(
+                    "no mapped toplevel matched app ID {app_id:?} within {STARTUP_TIMEOUT:?}"
+                );
             }
         }
+        format!("the compositor did not produce a capture frame within {STARTUP_TIMEOUT:?}")
     }
 }
 
@@ -581,6 +595,7 @@ pub(crate) fn run(
         visible,
         stop,
         options.target_app_id,
+        options.target_identifier,
     );
 
     bind_globals(&globals, &queue_handle, &mut state)?;

@@ -83,6 +83,10 @@ pub enum CaptureStatus {
 pub struct CaptureOptions {
     /// Select a toplevel by its exact Wayland app ID.
     pub target_app_id: Option<String>,
+    /// Select a toplevel by its unique `identifier`. Takes priority over
+    /// `target_app_id` because `app_id` is ambiguous for two windows of the
+    /// same application.
+    pub target_identifier: Option<String>,
 }
 
 /// Controls the lifetime of the capture worker.
@@ -93,7 +97,7 @@ pub struct CaptureController {
 }
 
 impl CaptureController {
-    fn start(
+    pub(crate) fn start(
         options: CaptureOptions,
     ) -> Result<(Self, Receiver<CapturedFrame>, Receiver<CaptureStatus>), String> {
         let (frame_sender, frame_receiver) = sync_channel(FRAME_QUEUE_CAPACITY);

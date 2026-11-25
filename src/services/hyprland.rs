@@ -568,6 +568,50 @@ pub fn dispatch_workspace_compatible(
     }
 }
 
+/// Ask the compositor to focus a specific window by address.
+pub fn dispatch_activate_window(
+    paths: &SocketPaths,
+    address: &str,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    let command = activate_window_dispatch_request(address, syntax);
+    let reply = request(paths, &command)?;
+    let reply = reply.trim();
+    if reply == "ok" {
+        Ok(())
+    } else {
+        Err(IpcError::Protocol(reply.to_owned()))
+    }
+}
+
+/// The request text that asks the compositor to focus a window.
+fn activate_window_dispatch_request(address: &str, syntax: DispatchSyntax) -> String {
+    match syntax {
+        DispatchSyntax::Legacy => format!("dispatch focuswindow {address}"),
+        DispatchSyntax::Lua => {
+            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
+        }
+    }
+}
+
+/// Ask the compositor to focus a window, trying the other syntax.
+///
+/// The reported version decides the first attempt. The second attempt covers
+/// a version that reports itself differently than it dispatches.
+pub fn dispatch_activate_window_compatible(
+    paths: &SocketPaths,
+    address: &str,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    match dispatch_activate_window(paths, address, syntax) {
+        Ok(()) => Ok(()),
+        Err(primary) => match dispatch_activate_window(paths, address, syntax.other()) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(primary),
+        },
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct RawVersion {
     #[serde(default)]
@@ -977,6 +1021,19 @@ mod tests {
         assert_eq!(
             workspace_dispatch_request(3, DispatchSyntax::Lua),
             "dispatch hl.dsp.focus({ workspace = 3 })"
+        );
+    }
+
+    #[test]
+    fn activate_window_requests_match_the_compositor_syntax() {
+        let address = "0x55d1c3f0a2a0";
+        assert_eq!(
+            activate_window_dispatch_request(address, DispatchSyntax::Legacy),
+            format!("dispatch focuswindow {address}")
+        );
+        assert_eq!(
+            activate_window_dispatch_request(address, DispatchSyntax::Lua),
+            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
         );
     }
 }

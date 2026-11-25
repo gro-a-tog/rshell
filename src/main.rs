@@ -150,6 +150,7 @@ fn main() {
                     RunMode::CaptureTest => {
                         let options = capture::CaptureOptions {
                             target_app_id: capture_target_app_id,
+                            target_identifier: None,
                         };
                         match capture::open(
                             cx,

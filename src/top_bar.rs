@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px, rgba};
 
 use crate::app::ShellApp;
 use crate::domain::WorkspaceId;
@@ -65,6 +65,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .border_color(materials::bar_edge(&tokens))
             .child(render_workspaces(&chips, &tokens, cx))
             .child(render_title(title, app_id, &tokens))
+            .child(render_overview_toggle(shell, cx))
             .child(render_status(status, command_error, time, &tokens)),
     )
 }
@@ -223,6 +224,38 @@ fn render_title(
         }
     }
     cluster
+}
+
+/// Render the overview toggle button.
+fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (ink, secondary) = materials::bar_inks(shell.tokens());
+    let visible = shell.overview_visible();
+    let (bg, _border, text) = if visible {
+        (materials::focus_color(shell.tokens()), None, ink)
+    } else {
+        (rgba(0x00000000), Some(secondary), secondary)
+    };
+
+    let label = if visible { "Hide Overview" } else { "Overview" };
+
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.toggle_overview(cx);
+        cx.notify();
+    });
+
+    div()
+        .id("overview-toggle")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(bg)
+        .text_color(text)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label)
 }
 
 /// Render the status cluster.

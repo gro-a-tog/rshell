@@ -137,6 +137,12 @@ enum Command {
         action: ActionId,
         workspace: WorkspaceId,
     },
+    #[allow(dead_code)]
+    ActivateWindow {
+        session: u64,
+        action: ActionId,
+        address: String,
+    },
     RefreshMonitors {
         session: u64,
     },
@@ -233,6 +239,20 @@ impl Session {
     /// Queue a monitor geometry refresh.
     pub fn refresh_monitors(&self, session: u64) -> Result<(), CommandQueueError> {
         self.try_send(Command::RefreshMonitors { session })
+    }
+
+    /// Queue a window activation request without blocking the GPUI thread.
+    pub fn activate_window(
+        &self,
+        session: u64,
+        action: ActionId,
+        address: String,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::ActivateWindow {
+            session,
+            action,
+            address,
+        })
     }
 
     fn try_send(&self, command: Command) -> Result<(), CommandQueueError> {
@@ -503,6 +523,37 @@ fn command_worker(
                     return;
                 }
             }
+            Command::ActivateWindow {
+                session,
+                action,
+                address,
+            } => {
+                let result = if live != session {
+                    Err(format!(
+                        "the request belongs to session {session} but session {live} is live"
+                    ))
+                } else {
+                    match config.paths.as_ref() {
+                        Some(paths) => {
+                            let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
+                            hyprland::dispatch_activate_window_compatible(paths, &address, syntax)
+                                .map_err(|error| error.to_string())
+                        }
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                    }
+                };
+
+                if updates
+                    .send_blocking(SessionUpdate::CommandFinished {
+                        session,
+                        action,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Command::RefreshMonitors { session } => {
                 let monitors = if live != session {
                     Err(format!(
@@ -634,6 +685,20 @@ mod tests {
                             request if request.starts_with("dispatch hl.dsp.focus(") => {
                                 if reject_commands {
                                     "invalid workspace".to_owned()
+                                } else {
+                                    "ok".to_owned()
+                                }
+                            }
+                            request if request.starts_with("dispatch focuswindow ") => {
+                                if reject_commands {
+                                    "invalid window".to_owned()
+                                } else {
+                                    "ok".to_owned()
+                                }
+                            }
+                            request if request.starts_with("dispatch hl.dsp.focuswindow(") => {
+                                if reject_commands {
+                                    "invalid window".to_owned()
                                 } else {
                                     "ok".to_owned()
                                 }
@@ -954,6 +1019,187 @@ mod tests {
                 session: 1,
                 action: ActionId::new(2),
                 workspace: WorkspaceId::new(4),
+            })
+            .unwrap();
+
+        match update_rx.recv_blocking().unwrap() {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn activate_window_sends_legacy_dispatch_request() {
+        let mut fixture = Fixture::start();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        fixture.subscription();
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        let address = "0x55d1c3f0a2a0";
+        assert!(
+            session
+                .activate_window(session_id, ActionId::new(11), address.to_owned())
+                .is_ok()
+        );
+        assert_eq!(fixture.next_request(), "j/version");
+        assert_eq!(
+            fixture.next_request(),
+            format!("dispatch focuswindow {address}")
+        );
+        match recv(&updates) {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(11));
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn activate_window_uses_lua_syntax_for_057() {
+        let mut fixture = Fixture::start_with_version("0.57.2");
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        fixture.subscription();
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        let address = "0x55d1c3f0a2a0";
+        assert!(
+            session
+                .activate_window(session_id, ActionId::new(12), address.to_owned())
+                .is_ok()
+        );
+        assert_eq!(fixture.next_request(), "j/version");
+        assert_eq!(
+            fixture.next_request(),
+            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
+        );
+        match recv(&updates) {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn activate_window_rejected_after_disconnect() {
+        let mut fixture = Fixture::start();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+
+        fixture.subscription();
+        let first = recv(&updates);
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates) {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request();
+        }
+
+        fixture.disconnect_event_stream();
+        match recv(&updates) {
+            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+
+        assert!(
+            session
+                .activate_window(session_id, ActionId::new(13), "0xdeadbeef".to_owned())
+                .is_ok()
+        );
+        match recv(&updates) {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(13));
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+        assert!(
+            fixture
+                .requests
+                .try_recv()
+                .is_err_and(|error| matches!(error, mpsc::TryRecvError::Empty))
+        );
+    }
+
+    #[test]
+    fn activate_window_rejected_without_an_instance() {
+        let (command_tx, command_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current_session = Arc::new(AtomicU64::new(1));
+        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
+        thread::spawn(move || {
+            command_worker(
+                SessionConfig { paths: None },
+                command_rx,
+                update_tx,
+                stop,
+                current_session,
+                dispatch_syntax,
+            )
+        });
+
+        command_tx
+            .send_blocking(Command::ActivateWindow {
+                session: 1,
+                action: ActionId::new(14),
+                address: "0x55d1c3f0a2a0".to_owned(),
             })
             .unwrap();
 
