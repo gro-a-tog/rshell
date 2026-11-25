@@ -408,8 +408,17 @@ impl ShellApp {
             std::rc::Rc::new(std::cell::RefCell::new(None));
         let captured2 = captured.clone();
         let shell_for_open = shell_entity.clone();
+        // Snapshot settings before opening to avoid reading ShellApp during update.
+        let settings_snapshot = self.wallpaper_runtime.settings().clone();
         match cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| SettingsPanel::new(shell_for_open.clone(), window, cx));
+            let entity = cx.new(|cx| {
+                SettingsPanel::new(
+                    shell_for_open.clone(),
+                    window,
+                    cx,
+                    settings_snapshot.clone(),
+                )
+            });
             *captured2.borrow_mut() = Some(entity.clone());
             entity
         }) {
@@ -1343,8 +1352,8 @@ impl SettingsPanel {
         shell: Entity<ShellApp>,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
+        settings: crate::services::wallpaper::WallpaperSettings,
     ) -> Self {
-        let settings = shell.read(cx).wallpaper_runtime.settings().clone();
         let static_path_state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(settings.static_path.unwrap_or_default())
