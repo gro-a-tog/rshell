@@ -330,17 +330,25 @@ impl ShellApp {
     }
 
     /// Poll wallpaper worker results and persist on success.
-    pub fn poll_wallpaper_results(&mut self) {
+    /// Returns the result if one was available.
+    pub fn poll_wallpaper_results(
+        &mut self,
+    ) -> Option<crate::services::wallpaper_runtime::ApplyResult> {
         if let Some(result) = self.wallpaper_runtime.poll_results() {
-            match result {
+            match &result {
                 crate::services::wallpaper_runtime::ApplyResult::Success { .. } => {
                     // Persist accepted settings
-                    let _ = self.wallpaper_runtime.save();
+                    if let Err(e) = self.wallpaper_runtime.save() {
+                        eprintln!("rshell: wallpaper persist failed: {e}");
+                    }
                 }
                 crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
                     eprintln!("rshell: wallpaper apply failed: {msg}");
                 }
             }
+            Some(result)
+        } else {
+            None
         }
     }
 
@@ -1093,6 +1101,7 @@ pub struct SettingsPanel {
     slideshow_folder: String,
     interval: String,
     status: Option<String>,
+    pending: bool,
 }
 
 impl SettingsPanel {
@@ -1104,6 +1113,7 @@ impl SettingsPanel {
             slideshow_folder: settings.slideshow_folder.unwrap_or_default(),
             interval: settings.interval_seconds.to_string(),
             status: None,
+            pending: false,
         }
     }
 }
@@ -1118,9 +1128,41 @@ impl Render for SettingsPanel {
             let path = self.static_path.clone();
             cx.listener(move |panel, _, _, cx| {
                 let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static(path.clone()));
-                shell.update(cx, |app, _| app.poll_wallpaper_results());
-                panel.status = Some("Applied static wallpaper".to_owned());
+                panel.pending = true;
+                panel.status = Some("Applying...".to_owned());
                 cx.notify();
+
+                // Async completion loop: poll until the pending generation resolves.
+                let shell2 = shell.clone();
+                cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                        let polled = shell2.update(cx, |app, _| app.poll_wallpaper_results());
+                        if let Some(result) = polled {
+                            weak.update(cx, |panel, cx| {
+                                panel.pending = false;
+                                match result {
+                                    crate::services::wallpaper_runtime::ApplyResult::Success {
+                                        ..
+                                    } => {
+                                        panel.status = Some("Applied static wallpaper".to_owned());
+                                    }
+                                    crate::services::wallpaper_runtime::ApplyResult::Failure(
+                                        msg,
+                                    ) => {
+                                        panel.status = Some(format!("Error: {msg}"));
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            return;
+                        }
+                    }
+                })
+                .detach();
             })
         };
 
@@ -1134,14 +1176,40 @@ impl Render for SettingsPanel {
                     app.apply_wallpaper_slideshow(folder.clone(), interval)
                 }) {
                     Ok(_) => {
-                        shell.update(cx, |app, _| app.poll_wallpaper_results());
-                        panel.status = Some("Applied slideshow".to_owned());
+                        panel.pending = true;
+                        panel.status = Some("Applying...".to_owned());
+                        cx.notify();
+
+                        let shell2 = shell.clone();
+                        cx.spawn(async move |weak, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(50))
+                                    .await;
+                                let polled = shell2.update(cx, |app, _| app.poll_wallpaper_results());
+                                if let Some(result) = polled {
+                                    weak.update(cx, |panel, cx| {
+                                        panel.pending = false;
+                                        match result {
+                                            crate::services::wallpaper_runtime::ApplyResult::Success { .. } => {
+                                                panel.status = Some("Applied slideshow".to_owned());
+                                            }
+                                            crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
+                                                panel.status = Some(format!("Error: {msg}"));
+                                            }
+                                        }
+                                        cx.notify();
+                                    }).ok();
+                                    return;
+                                }
+                            }
+                        }).detach();
                     }
                     Err(e) => {
                         panel.status = Some(format!("Error: {e}"));
+                        cx.notify();
                     }
                 }
-                cx.notify();
             })
         };
 
@@ -1230,7 +1298,11 @@ impl Render for SettingsPanel {
                 div()
                     .text_color(secondary)
                     .text_size(px(12.0))
-                    .child(self.status.clone().unwrap_or_else(|| "Ready".to_owned())),
+                    .child(if self.pending {
+                        "Applying...".to_owned()
+                    } else {
+                        self.status.clone().unwrap_or_else(|| "Ready".to_owned())
+                    }),
             )
     }
 }
