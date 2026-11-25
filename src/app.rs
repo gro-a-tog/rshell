@@ -1324,6 +1324,7 @@ pub struct SettingsPanel {
     interval: String,
     status: Option<String>,
     pending: bool,
+    focused_field: Option<u8>,
 }
 
 impl SettingsPanel {
@@ -1336,6 +1337,7 @@ impl SettingsPanel {
             interval: settings.interval_seconds.to_string(),
             status: None,
             pending: false,
+            focused_field: None,
         }
     }
 }
@@ -1344,6 +1346,43 @@ impl Render for SettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.shell.read(cx).tokens().clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
+
+        // Key handler for editable fields.
+        let on_key_down = cx.listener(move |panel, event: &gpui_kit::KeyDownEvent, _, cx| {
+            let keystroke = &event.keystroke;
+            let key = keystroke.key.as_str();
+            let is_ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+            let field = match panel.focused_field {
+                Some(f) => f,
+                None => return,
+            };
+            let target = match field {
+                0 => &mut panel.static_path,
+                1 => &mut panel.slideshow_folder,
+                2 => &mut panel.interval,
+                _ => return,
+            };
+            if is_ctrl && key == "v" {
+                // Paste from clipboard.
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    target.push_str(&text);
+                }
+            } else if key == "backspace" {
+                target.pop();
+            } else if key == "delete" {
+                // No cursor tracking; delete last char.
+                target.pop();
+            } else if let Some(ch) = &keystroke.key_char {
+                if ch.len() == 1 && !keystroke.modifiers.control && !keystroke.modifiers.platform {
+                    target.push_str(ch);
+                }
+            } else if key.len() == 1 && !is_ctrl {
+                target.push_str(key);
+            }
+            cx.notify();
+        });
 
         let on_apply_static = {
             let shell = self.shell.clone();
@@ -1382,6 +1421,7 @@ impl Render for SettingsPanel {
             .size_full()
             .bg(materials::bar_background(&tokens))
             .p_4()
+            .on_key_down(on_key_down)
             .flex()
             .flex_col()
             .gap_4()
@@ -1404,14 +1444,36 @@ impl Render for SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_color(ink).text_size(px(12.0)).child(format!(
-                        "Static path: {}",
-                        if self.static_path.is_empty() {
-                            "(none)"
-                        } else {
-                            &self.static_path
-                        }
-                    )))
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child("Static path:"),
+                    )
+                    .child(
+                        div()
+                            .id("static-path-input")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(if self.focused_field == Some(0) {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_text()
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.focused_field = Some(0);
+                                cx.notify();
+                            }))
+                            .child(if self.static_path.is_empty() {
+                                "(enter path)".to_owned()
+                            } else {
+                                self.static_path.clone()
+                            }),
+                    )
                     .child(
                         div()
                             .id("apply-static")
@@ -1431,19 +1493,65 @@ impl Render for SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_color(ink).text_size(px(12.0)).child(format!(
-                        "Slideshow folder: {}",
-                        if self.slideshow_folder.is_empty() {
-                            "(none)"
-                        } else {
-                            &self.slideshow_folder
-                        }
-                    )))
                     .child(
                         div()
                             .text_color(ink)
                             .text_size(px(12.0))
-                            .child(format!("Interval: {}s", self.interval)),
+                            .child("Slideshow folder:"),
+                    )
+                    .child(
+                        div()
+                            .id("slideshow-folder-input")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(if self.focused_field == Some(1) {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_text()
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.focused_field = Some(1);
+                                cx.notify();
+                            }))
+                            .child(if self.slideshow_folder.is_empty() {
+                                "(enter folder)".to_owned()
+                            } else {
+                                self.slideshow_folder.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child("Interval (seconds):"),
+                    )
+                    .child(
+                        div()
+                            .id("interval-input")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(if self.focused_field == Some(2) {
+                                materials::focus_color(&tokens)
+                            } else {
+                                materials::bar_background(&tokens)
+                            })
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_text()
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.focused_field = Some(2);
+                                cx.notify();
+                            }))
+                            .child(if self.interval.is_empty() {
+                                "0".to_owned()
+                            } else {
+                                self.interval.clone()
+                            }),
                     )
                     .child(
                         div()
