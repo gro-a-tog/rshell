@@ -392,7 +392,6 @@ impl ShellApp {
     fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
         let shell_entity = cx.entity();
-        let panel_entity = cx.new(|cx| SettingsPanel::new(shell_entity.clone(), cx));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(200.), px(200.)),
@@ -405,10 +404,18 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        match cx.open_window(options, |_, _cx| panel_entity.clone()) {
+        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<SettingsPanel>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured2 = captured.clone();
+        let shell_for_open = shell_entity.clone();
+        match cx.open_window(options, move |window, cx| {
+            let entity = cx.new(|cx| SettingsPanel::new(shell_for_open.clone(), window, cx));
+            *captured2.borrow_mut() = Some(entity.clone());
+            entity
+        }) {
             Ok(handle) => {
                 self.settings_window = Some(handle.into());
-                self.settings_entity = Some(panel_entity);
+                self.settings_entity = captured.borrow().clone();
             }
             Err(error) => {
                 eprintln!("rshell: failed to open settings window: {error:#}");
@@ -1324,25 +1331,39 @@ impl Render for OverviewPanel {
 /// Renders a Meniscus-styled settings window with a Wallpaper page.
 pub struct SettingsPanel {
     shell: Entity<ShellApp>,
-    static_path: String,
-    slideshow_folder: String,
-    interval: String,
+    static_path_state: Entity<gpui_kit::component::input::InputState>,
+    slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
+    interval_state: Entity<gpui_kit::component::input::InputState>,
     status: Option<String>,
     pending: bool,
-    focused_field: Option<u8>,
 }
 
 impl SettingsPanel {
-    pub fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shell: Entity<ShellApp>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = shell.read(cx).wallpaper_runtime.settings().clone();
+        let static_path_state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .default_value(settings.static_path.unwrap_or_default())
+        });
+        let slideshow_folder_state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .default_value(settings.slideshow_folder.unwrap_or_default())
+        });
+        let interval_state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .default_value(settings.interval_seconds.to_string())
+        });
         Self {
             shell,
-            static_path: settings.static_path.unwrap_or_default(),
-            slideshow_folder: settings.slideshow_folder.unwrap_or_default(),
-            interval: settings.interval_seconds.to_string(),
+            static_path_state,
+            slideshow_folder_state,
+            interval_state,
             status: None,
             pending: false,
-            focused_field: None,
         }
     }
 }
@@ -1352,55 +1373,12 @@ impl Render for SettingsPanel {
         let tokens = self.shell.read(cx).tokens().clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
 
-        // Key handler for editable fields.
-        let on_key_down = cx.listener(move |panel, event: &gpui_kit::KeyDownEvent, _, cx| {
-            let keystroke = &event.keystroke;
-            let key = keystroke.key.as_str();
-            let is_ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
-            let field = match panel.focused_field {
-                Some(f) => f,
-                None => return,
-            };
-            let target = match field {
-                0 => &mut panel.static_path,
-                1 => &mut panel.slideshow_folder,
-                2 => &mut panel.interval,
-                _ => return,
-            };
-            if is_ctrl && key == "v" {
-                // Paste from clipboard.
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                {
-                    target.push_str(&text);
-                }
-            } else if key == "backspace" {
-                target.pop();
-            } else if key == "delete" {
-                // No cursor tracking; delete last char.
-                target.pop();
-            } else if let Some(ch) = &keystroke.key_char {
-                if ch.chars().count() == 1
-                    && !keystroke.modifiers.control
-                    && !keystroke.modifiers.platform
-                {
-                    target.push_str(ch);
-                }
-            } else if key.chars().count() == 1
-                && !is_ctrl
-                && !keystroke.modifiers.control
-                && !keystroke.modifiers.platform
-            {
-                target.push_str(key);
-            }
-            cx.notify();
-        });
-
         let on_apply_static = {
             let shell = self.shell.clone();
-            let path = self.static_path.clone();
+            let state = self.static_path_state.clone();
             cx.listener(move |panel, _, _, cx| {
-                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path.clone()));
+                let path = state.read(cx).value().to_string();
+                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path));
                 panel.pending = true;
                 panel.status = Some("Applying...".to_owned());
                 cx.notify();
@@ -1409,9 +1387,11 @@ impl Render for SettingsPanel {
 
         let on_apply_slideshow = {
             let shell = self.shell.clone();
-            let folder = self.slideshow_folder.clone();
-            let interval_str = self.interval.clone();
+            let folder_state = self.slideshow_folder_state.clone();
+            let interval_state = self.interval_state.clone();
             cx.listener(move |panel, _, _, cx| {
+                let folder = folder_state.read(cx).value().to_string();
+                let interval_str = interval_state.read(cx).value().to_string();
                 let interval: u64 = interval_str.parse().unwrap_or(0);
                 match shell.update(cx, |app, _| {
                     app.apply_wallpaper_slideshow_user(folder.clone(), interval)
@@ -1433,7 +1413,6 @@ impl Render for SettingsPanel {
             .size_full()
             .bg(materials::bar_background(&tokens))
             .p_4()
-            .on_key_down(on_key_down)
             .flex()
             .flex_col()
             .gap_4()
@@ -1462,30 +1441,7 @@ impl Render for SettingsPanel {
                             .text_size(px(12.0))
                             .child("Static path:"),
                     )
-                    .child(
-                        div()
-                            .id("static-path-input")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(if self.focused_field == Some(0) {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_text()
-                            .on_click(cx.listener(|panel, _, _, cx| {
-                                panel.focused_field = Some(0);
-                                cx.notify();
-                            }))
-                            .child(if self.static_path.is_empty() {
-                                "(enter path)".to_owned()
-                            } else {
-                                self.static_path.clone()
-                            }),
-                    )
+                    .child(gpui_kit::component::input::Input::new(&self.static_path_state).w_full())
                     .child(
                         div()
                             .id("apply-static")
@@ -1512,28 +1468,8 @@ impl Render for SettingsPanel {
                             .child("Slideshow folder:"),
                     )
                     .child(
-                        div()
-                            .id("slideshow-folder-input")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(if self.focused_field == Some(1) {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_text()
-                            .on_click(cx.listener(|panel, _, _, cx| {
-                                panel.focused_field = Some(1);
-                                cx.notify();
-                            }))
-                            .child(if self.slideshow_folder.is_empty() {
-                                "(enter folder)".to_owned()
-                            } else {
-                                self.slideshow_folder.clone()
-                            }),
+                        gpui_kit::component::input::Input::new(&self.slideshow_folder_state)
+                            .w_full(),
                     )
                     .child(
                         div()
@@ -1541,30 +1477,7 @@ impl Render for SettingsPanel {
                             .text_size(px(12.0))
                             .child("Interval (seconds):"),
                     )
-                    .child(
-                        div()
-                            .id("interval-input")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(if self.focused_field == Some(2) {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_text()
-                            .on_click(cx.listener(|panel, _, _, cx| {
-                                panel.focused_field = Some(2);
-                                cx.notify();
-                            }))
-                            .child(if self.interval.is_empty() {
-                                "0".to_owned()
-                            } else {
-                                self.interval.clone()
-                            }),
-                    )
+                    .child(gpui_kit::component::input::Input::new(&self.interval_state).w_full())
                     .child(
                         div()
                             .id("apply-slideshow")
