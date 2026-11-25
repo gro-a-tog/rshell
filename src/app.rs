@@ -439,8 +439,8 @@ impl ShellApp {
     /// Toggle the notifications history window.
     pub fn toggle_notifications_panel(&mut self, cx: &mut Context<Self>) {
         if self.notifications_window.is_some() {
-            if let Some(handle) = self.notifications_window.take() {
-                let _ = handle;
+            if let Some(window) = self.notifications_window.take() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
             }
             self.notifications_window = None;
             self.notifications_entity = None;
