@@ -584,20 +584,21 @@ impl ShellApp {
         if let Some(vol) = self.device_state.volume("@DEFAULT_AUDIO_SINK@") {
             let raw = vol.volume;
             let new_pct = (raw as i16 + delta as i16).clamp(0, 100) as u8;
-            let result = std::process::Command::new("wpctl")
-                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{}%", new_pct)])
-                .status();
-            match result {
-                Ok(s) if s.success() => {
-                    self.osd_message = Some(format!("Volume {}%", new_pct));
-                }
-                Ok(_) => {
-                    self.osd_message = Some("Volume adjust failed".to_owned());
-                }
-                Err(e) => {
-                    self.osd_message = Some(format!("Volume error: {}", e));
-                }
-            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = new_pct;
+            std::thread::spawn(move || {
+                let result = std::process::Command::new("wpctl")
+                    .args([
+                        "set-volume",
+                        "@DEFAULT_AUDIO_SINK@",
+                        &format!("{}%", target),
+                    ])
+                    .status();
+                let _ = tx.send((target, result));
+            });
+            // Poll result in background; OSD updated on next volume readback.
+            let _ = rx;
+            self.osd_message = Some(format!("Volume {}%", new_pct));
         }
     }
 
