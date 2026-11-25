@@ -328,6 +328,10 @@ pub enum Event {
         address: String,
         floating: bool,
     },
+    ActiveLayout {
+        keyboard: String,
+        layout: String,
+    },
 }
 
 /// Parse one event-stream line.
@@ -475,6 +479,13 @@ pub fn parse_event(line: &str) -> Option<Event> {
         "monitorremoved" => Some(Event::MonitorRemoved {
             name: payload.to_owned(),
         }),
+        "activelayout" => {
+            let (keyboard, layout) = payload.split_once(',')?;
+            Some(Event::ActiveLayout {
+                keyboard: keyboard.to_owned(),
+                layout: layout.to_owned(),
+            })
+        }
         "configreloaded" => Some(Event::ConfigReloaded),
         "changefloatingmode" => {
             let (address, floating) = payload.split_once(',')?;
@@ -920,8 +931,18 @@ mod tests {
 
     #[test]
     fn unknown_events_are_ignored() {
-        assert_eq!(parse_event("activelayout>>keyboard,English (US)"), None);
         assert_eq!(parse_event("submap>>resize"), None);
+    }
+
+    #[test]
+    fn active_layout_parses_keyboard_and_layout() {
+        assert_eq!(
+            parse_event("activelayout>>keyboard,English (US)"),
+            Some(Event::ActiveLayout {
+                keyboard: "keyboard".to_owned(),
+                layout: "English (US)".to_owned(),
+            })
+        );
     }
 
     #[test]

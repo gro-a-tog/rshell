@@ -284,6 +284,9 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
             // Float mode is per-workspace in the shell model. The bar does not
             // own it yet, so the event is acknowledged and not applied.
         }
+        Event::ActiveLayout { .. } => {
+            // Keyboard layout change acknowledged; no shell state owns it yet.
+        }
     }
 }
 
