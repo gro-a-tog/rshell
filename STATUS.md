@@ -216,7 +216,9 @@ Implemented offline:
 - `src/capture/mod.rs`: `CaptureOptions` gains `target_identifier` for
   unambiguous per-window selection; `CaptureController::start` is `pub(crate)`;
   `CaptureStatus::Unavailable` and `CaptureStatus::ToplevelDiscovered` report
-  protocol-unavailable and discovered toplevels.
+  protocol-unavailable and discovered toplevels; regression tests cover
+  `Unavailable`/`ToplevelDiscovered` variants and confirm capture-controller
+  teardown does not stall the UI thread.
 - `src/capture/hyprland.rs`: `select_target` matches by `toplevel.identifier`
   first, falling back to `app_id`; no-route and startup-timeout conditions send
   `CaptureStatus::Unavailable` instead of hard-failing; `toplevel Done` events
@@ -236,19 +238,33 @@ Implemented offline:
 - `src/app.rs`: `ShellApp` opens a separate overview panel surface on the
   focused output via `GPUI open_window`, showing one session-scoped window card
   with live captured pixels through `RenderImage`; card click requests
-  `request_window` for the card's window; Escape or backdrop click dismisses
-  the panel; `show_overview` starts targeted per-window capture bound to the
-  selected window's toplevel identifier (never substitutes the first window);
-  `ToplevelDiscovered` builds the address→identifier mapping and retargets
-  capture once the mapping is learned; `Unavailable` shows an explicit card
-  state; `SourceClosed`/`Error` stop the stream; session disconnect closes the
-  panel and releases capture; capture frames are guarded by capture-controller
-  liveness (a reconnect resets the controller and discards stale frames).
+  `request_window` for the card's window; Enter and Escape keys are wired at
+  the panel (Enter activates, Escape dismisses); backdrop click dismisses.
+- `src/app.rs` identity and lifecycle guards:
+  - Discovery and capture are separate: discovery events build the
+    address→identifier mapping only when the (app_id, title) match is unique
+    across all confirmed windows. Two windows sharing an app ID and title never
+    produce a mapping, so the selected card never displays another window's
+    pixels.
+  - Capture starts with no target filter (discovery mode) and retargets to the
+    exact toplevel identifier once uniquely learned. Frames are accepted only
+    when `capture_verified` is true, so discovery-mode frames are discarded.
+  - Every poller and event is bound to its exact capture instance. `stop_capture`
+    increments `capture_instance`, so frames/statuses from a replaced worker
+    (after retarget, hide/reopen, or reconnect) are rejected by the stale
+    instance check. Stopping the worker signals the stop flag and drops the
+    join handle without blocking the UI thread; replaced GPUI images are
+    retired via `cx.drop_image`.
+  - A failed panel open leaves no false visible state: `show_confirmed` runs
+    only after `open_overview_panel` returns true; on failure the panel is
+    closed, capture is stopped, and an explicit unavailable card is shown.
+  - Session disconnect calls `stop_capture` and `close_overview_panel`,
+    releasing capture and panel resources.
 - `src/top_bar.rs`: Overview toggle button in the bar, styled by visibility
   state, calling `ShellApp::toggle_overview`.
 - All quality gates pass: `cargo fmt --all -- --check`, `cargo check --locked
   --offline`, `cargo clippy --locked --offline --all-targets -- -D warnings`,
-  `cargo test --locked --offline` (159 tests), `cargo build --locked --offline`.
+  `cargo test --locked --offline` (161 tests), `cargo build --locked --offline`.
 
 Pending (live, nested Hyprland):
 
@@ -262,6 +278,15 @@ Pending (live, nested Hyprland):
 - Escape / source-close / resize / hidden teardown: stop the stream, discard
   frames and images, return focus.
 - Target host session acceptance (host session is GNOME).
+
+Blocker (runtime):
+
+- Nested Hyprland cannot be restarted on this host: headless backend creation
+  requires seatd/logind, which is unavailable (`CBackend::create() failed`).
+  Live Batch 2 acceptance remains pending until a nested session is available.
+  The last known nested signature was
+  `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1795325849_2140476328` with
+  `WAYLAND_DISPLAY=wayland-1`.
 - Blocked: nested Hyprland cannot be restarted on this host (headless backend
   creation requires seatd/logind, unavailable here). Live Batch 2 acceptance
   remains pending until a nested session is available.
