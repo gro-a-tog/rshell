@@ -227,7 +227,7 @@ impl ShellApp {
                     if current_rev != shell.last_notification_revision {
                         shell.last_notification_revision = current_rev;
                         if let Some(entity) = shell.notifications_entity.clone() {
-                            let _ = entity.update(cx, |_v, cx| cx.notify());
+                            entity.update(cx, |_v, cx| cx.notify());
                         }
                         cx.notify();
                     }

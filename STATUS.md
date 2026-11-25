@@ -23,7 +23,7 @@ The shell is implemented in small, independently verified batches. A task is not
 | S06 | Top bar and keyboard behavior | IMPLEMENTED_OFFLINE | Real bounded state and input behavior pass. |
 | S07 | Device, media, and weather adapters | IMPLEMENTED_OFFLINE | Confirmed state, bounded work, capability and failure/reconnect tests pass. |
 | S08 | Controls, OSD, and inhibition | IMPLEMENTED_OFFLINE | Controls report pending, failed, and unavailable states and dismiss correctly. |
-| S09 | Notifications and history | IMPLEMENTED_OFFLINE | Protocol, history, unread, and single-owner behavior pass. |
+| S09 | Notifications and history | IMPLEMENTED_OFFLINE | Protocol, history, unread, single-owner, D-Bus round trip, badge, history window open/close/reopen, and shutdown channel pass. |
 | S10 | Tray and dock | IMPLEMENTED_OFFLINE | Real actions and windows work across missing entries, failures, renumbering, and output removal. |
 | S11 | Integrated live overview | IMPLEMENTED_OFFLINE | Live thumbnails, activation, focus return, bounded GPU work, and teardown pass. |
 | S12 | Helper integration and full MVP parity | BLOCKED | All feature-contract rows have a result and the full acceptance matrix passes. Blocked on G06 (native session lifecycle/desktop integration, deferred). |
