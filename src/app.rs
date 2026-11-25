@@ -82,7 +82,8 @@ pub struct ShellApp {
     keyboard_layout: Option<String>,
     device_state: crate::services::device_state::DeviceServiceState,
     last_volume: Option<u8>,
-    volume_tick: u32,
+    volume_rx:
+        Option<std::sync::mpsc::Receiver<Result<crate::services::volume::VolumeReading, String>>>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -192,16 +193,17 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
-            // Startup: read default volume.
+            // Startup: spawn volume worker thread.
             let _ = weak.update(cx, |shell, _cx| {
-                if let Ok(reading) = crate::services::volume::read_default() {
-                    shell
-                        .device_state
-                        .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), reading.percentage());
-                    if reading.muted {
-                        shell.device_state.set_muted("@DEFAULT_AUDIO_SINK@", true);
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    loop {
+                        let result = crate::services::volume::read_default();
+                        let _ = tx.send(result);
+                        std::thread::sleep(std::time::Duration::from_secs(1));
                     }
-                }
+                });
+                shell.volume_rx = Some(rx);
             });
 
             // Startup: apply saved static wallpaper if configured.
@@ -234,25 +236,30 @@ impl ShellApp {
                     }
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
-                    // Refresh volume at most every 1s (20 ticks at 50ms).
-                    shell.volume_tick = shell.volume_tick.wrapping_add(1);
-                    if shell.volume_tick % 20 == 0 {
-                        match crate::services::volume::read_default() {
-                            Ok(reading) => {
-                                let pct = reading.percentage();
-                                shell
-                                    .device_state
-                                    .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
-                                shell
-                                    .device_state
-                                    .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
-                                if shell.last_volume != Some(pct) {
-                                    shell.last_volume = Some(pct);
-                                    cx.notify();
+                    // Poll volume worker (non-blocking).
+                    if let Some(rx) = &shell.volume_rx {
+                        while let Ok(result) = rx.try_recv() {
+                            match result {
+                                Ok(reading) => {
+                                    let pct = reading.percentage();
+                                    shell
+                                        .device_state
+                                        .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
+                                    shell
+                                        .device_state
+                                        .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
+                                    if shell.last_volume != Some(pct) {
+                                        shell.last_volume = Some(pct);
+                                        cx.notify();
+                                    }
                                 }
-                            }
-                            Err(_) => {
-                                shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
+                                Err(_) => {
+                                    shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
+                                    if shell.last_volume.is_some() {
+                                        shell.last_volume = None;
+                                        cx.notify();
+                                    }
+                                }
                             }
                         }
                     }
@@ -371,7 +378,7 @@ impl ShellApp {
             keyboard_layout: None,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
-            volume_tick: 0,
+            volume_rx: None,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
