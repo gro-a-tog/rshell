@@ -4,7 +4,18 @@ rshell is a personal GPUI desktop shell for Hyprland. It uses the Meniscus desig
 
 ## Current state
 
-The project is in bootstrap. It does not yet replace GNOME or Quickshell.
+rshell implements a GPUI-based desktop shell with:
+
+- Top bar with clock and overview toggle
+- Settings window with Wallpaper/Appearance/Shell pages
+- Wallpaper: static image and slideshow modes with Apply/persistence
+- Background layer-shell surfaces per output
+- Unix command socket CLI (`rshell ping`, `rshell settings`)
+- Overview panel with capture (fail-closed identity)
+- Meniscus design language with material tokens
+
+Hyprland live acceptance (layer-shell placement, capture) remains pending
+due to unavailable compositor (seatd/logind).
 
 ## Development
 
