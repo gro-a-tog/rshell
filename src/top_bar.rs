@@ -53,6 +53,11 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
     let time = shell.time().to_owned();
     let date = chrono::Local::now().format("%a %b %d").to_string();
     let layout = shell.keyboard_layout().map(str::to_owned);
+    let volume = shell
+        .device_state()
+        .volumes()
+        .next()
+        .map(|v| v.effective_volume());
 
     div().size_full().child(
         div()
@@ -77,6 +82,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 time,
                 date,
                 layout,
+                volume,
                 &tokens,
             )),
     )
@@ -385,6 +391,7 @@ fn render_status(
     time: String,
     date: String,
     layout: Option<String>,
+    volume: Option<u8>,
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -418,6 +425,14 @@ fn render_status(
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
                 .child(layout),
+        );
+    }
+    if let Some(vol) = volume {
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(format!("Vol {}%", vol)),
         );
     }
     cluster = cluster.child(div().text_color(ink).text_size(px(BODY_SIZE)).child(time));

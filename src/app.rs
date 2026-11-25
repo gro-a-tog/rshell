@@ -80,6 +80,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     keyboard_layout: Option<String>,
+    device_state: crate::services::device_state::DeviceServiceState,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -332,6 +333,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             keyboard_layout: None,
+            device_state: crate::services::device_state::DeviceServiceState::new(),
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -526,6 +528,10 @@ impl ShellApp {
 
     pub fn keyboard_layout(&self) -> Option<&str> {
         self.keyboard_layout.as_deref()
+    }
+
+    pub fn device_state(&self) -> &crate::services::device_state::DeviceServiceState {
+        &self.device_state
     }
 
     /// Toggle the settings window. Returns the result.
