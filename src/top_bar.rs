@@ -74,6 +74,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
             .child(render_brightness_control(shell, cx))
+            .child(render_volume_control(shell, cx))
             .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
             .child(render_status(
@@ -327,6 +328,36 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .on_click(on_up)
                 .child("+"),
         )
+}
+
+/// Render volume control buttons.
+fn render_volume_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let vol = shell.device_state().volumes().next().map(|v| v.effective_volume()).unwrap_or(0);
+
+    let on_up = cx.listener(move |shell, _, _, cx| {
+        shell.adjust_volume(5);
+        cx.notify();
+    });
+    let on_down = cx.listener(move |shell, _, _, cx| {
+        shell.adjust_volume(-5);
+        cx.notify();
+    });
+
+    div()
+        .id("volume-control")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .gap_1()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
+        .text_size(px(BODY_SIZE))
+        .child(div().id("vol-down").cursor_pointer().on_click(on_down).child("-"))
+        .child(format!("Vol {}%", vol))
+        .child(div().id("vol-up").cursor_pointer().on_click(on_up).child("+"))
 }
 
 /// Render the notification badge button.

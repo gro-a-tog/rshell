@@ -84,6 +84,7 @@ pub struct ShellApp {
     last_volume: Option<u8>,
     volume_rx:
         Option<std::sync::mpsc::Receiver<Result<crate::services::volume::VolumeReading, String>>>,
+    osd_message: Option<String>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -386,6 +387,7 @@ impl ShellApp {
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
             volume_rx: None,
+            osd_message: None,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -578,18 +580,35 @@ impl ShellApp {
         self.brightness_error.as_deref()
     }
 
-    #[allow(dead_code)]
     pub fn adjust_volume(&mut self, delta: i8) {
         if let Some(vol) = self.device_state.volume("@DEFAULT_AUDIO_SINK@") {
-            let new_pct = (vol.effective_volume() as i16 + delta as i16).clamp(0, 100) as u8;
-            let _ = std::process::Command::new("wpctl")
-                .args([
-                    "set-volume",
-                    "@DEFAULT_AUDIO_SINK@",
-                    &format!("{}%", new_pct),
-                ])
+            let raw = vol.volume;
+            let new_pct = (raw as i16 + delta as i16).clamp(0, 100) as u8;
+            let result = std::process::Command::new("wpctl")
+                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{}%", new_pct)])
                 .status();
+            match result {
+                Ok(s) if s.success() => {
+                    self.osd_message = Some(format!("Volume {}%", new_pct));
+                }
+                Ok(_) => {
+                    self.osd_message = Some("Volume adjust failed".to_owned());
+                }
+                Err(e) => {
+                    self.osd_message = Some(format!("Volume error: {}", e));
+                }
+            }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn osd_message(&self) -> Option<&str> {
+        self.osd_message.as_deref()
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_osd(&mut self) {
+        self.osd_message = None;
     }
 
     pub fn keyboard_layout(&self) -> Option<&str> {
