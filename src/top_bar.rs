@@ -66,6 +66,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_workspaces(&chips, &tokens, cx))
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
+            .child(render_brightness_control(shell, cx))
             .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
             .child(render_status(status, command_error, time, &tokens)),
@@ -254,6 +255,44 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         .items_center()
         .bg(bg)
         .text_color(text)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label)
+}
+
+#[allow(unused_variables)]
+/// Render the brightness control button.
+fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let devices = crate::services::backlight::discover();
+    let label = if let Some(dev) = devices.first() {
+        format!("Bright {}%", dev.percentage())
+    } else {
+        "Bright N/A".to_owned()
+    };
+
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        let devices = crate::services::backlight::discover();
+        if let Some(dev) = devices.first() {
+            let new_pct = (dev.percentage() + 10).min(100);
+            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct)
+            {
+                let _ = crate::services::backlight::write_level(&dev.name, level);
+            }
+        }
+        cx.notify();
+    });
+
+    div()
+        .id("brightness-control")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
         .text_size(px(BODY_SIZE))
         .cursor_pointer()
         .on_click(on_click)

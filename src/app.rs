@@ -76,7 +76,9 @@ pub struct ShellApp {
     /// Settings). Only user applies persist and update Settings status.
     wallpaper_user_apply_pending: bool,
     #[allow(dead_code)]
-    notification_coordinator: crate::services::notification_state::NotificationCoordinator,
+    notification_coordinator: std::sync::Arc<
+        std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
+    >,
     overview_window: Option<WindowId>,
     overview_identifier: Option<String>,
     /// Capture instance counter, incremented on every capture start or
@@ -282,8 +284,9 @@ impl ShellApp {
                 crate::services::wallpaper::load_settings(),
             ),
             wallpaper_user_apply_pending: false,
-            notification_coordinator:
+            notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
+            )),
             overview_window: None,
             overview_identifier: None,
             capture_instance: 0,
@@ -509,7 +512,11 @@ impl ShellApp {
     /// Get the notification unread count.
     #[allow(dead_code)]
     pub fn notification_unread_count(&self) -> u32 {
-        self.notification_coordinator.state().unread_count()
+        self.notification_coordinator
+            .lock()
+            .unwrap()
+            .state()
+            .unread_count()
     }
 
     /// Poll for pending command-server requests and dispatch them.
