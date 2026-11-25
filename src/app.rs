@@ -80,6 +80,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     keyboard_layout: Option<String>,
+    keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     _notification_server_thread: Option<std::thread::JoinHandle<()>>,
@@ -331,6 +332,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             keyboard_layout: None,
+            keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
             _notification_server_thread: None,
@@ -943,8 +945,15 @@ impl ShellApp {
                         Some(true)
                     }
                     crate::services::hyprland::Event::ConfigReloaded => Some(true),
-                    crate::services::hyprland::Event::ActiveLayout { layout, .. } => {
-                        self.keyboard_layout = Some(layout.clone());
+                    crate::services::hyprland::Event::ActiveLayout { keyboard, layout } => {
+                        if self.keyboard_name.is_none()
+                            || self.keyboard_name.as_deref() == Some(keyboard.as_str())
+                        {
+                            if self.keyboard_name.is_none() {
+                                self.keyboard_name = Some(keyboard.clone());
+                            }
+                            self.keyboard_layout = Some(layout.clone());
+                        }
                         None
                     }
                     _ => None,
@@ -979,6 +988,8 @@ impl ShellApp {
                 self.close_overview_panel(cx);
                 self.overview_window = None;
                 self.overview_identifier = None;
+                self.keyboard_layout = None;
+                self.keyboard_name = None;
                 cx.notify();
             }
             SessionUpdate::CommandFinished {
