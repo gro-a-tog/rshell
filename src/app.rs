@@ -81,6 +81,8 @@ pub struct ShellApp {
     brightness_error: Option<String>,
     keyboard_layout: Option<String>,
     device_state: crate::services::device_state::DeviceServiceState,
+    last_volume: Option<u8>,
+    volume_tick: u32,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -232,14 +234,27 @@ impl ShellApp {
                     }
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
-                    // Refresh volume periodically.
-                    if let Ok(reading) = crate::services::volume::read_default() {
-                        shell
-                            .device_state
-                            .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), reading.percentage());
-                        shell
-                            .device_state
-                            .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
+                    // Refresh volume at most every 1s (20 ticks at 50ms).
+                    shell.volume_tick = shell.volume_tick.wrapping_add(1);
+                    if shell.volume_tick % 20 == 0 {
+                        match crate::services::volume::read_default() {
+                            Ok(reading) => {
+                                let pct = reading.percentage();
+                                shell
+                                    .device_state
+                                    .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
+                                shell
+                                    .device_state
+                                    .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
+                                if shell.last_volume != Some(pct) {
+                                    shell.last_volume = Some(pct);
+                                    cx.notify();
+                                }
+                            }
+                            Err(_) => {
+                                shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
+                            }
+                        }
                     }
                     // Detect notification changes.
                     let current_rev = shell
@@ -355,6 +370,8 @@ impl ShellApp {
             brightness_error: None,
             keyboard_layout: None,
             device_state: crate::services::device_state::DeviceServiceState::new(),
+            last_volume: None,
+            volume_tick: 0,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
