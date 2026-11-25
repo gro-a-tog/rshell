@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
-    IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window, WindowBounds,
-    WindowOptions, div, img, layer_shell, prelude::*, px, rgba, size,
+    IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell, prelude::*, px,
+    rgba, size,
 };
 use uuid::Uuid;
 
@@ -79,6 +80,10 @@ pub struct ShellApp {
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
+    /// Background wallpaper surfaces, one per routed output.
+    background_surfaces: Vec<AnyWindowHandle>,
+    /// The currently displayed wallpaper image.
+    background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     bar_open_pending: bool,
     output_router: OutputRouter,
     monitor_refresh_in_flight: bool,
@@ -177,8 +182,14 @@ impl ShellApp {
                 });
                 match result {
                     Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Success {
+                        wallpaper,
                         ..
                     })) => {
+                        // Publish decoded image to background surfaces.
+                        let _ = weak.update(cx, |shell, cx| {
+                            shell.background_image = Some(wallpaper.clone());
+                            shell.reconcile_background_surfaces(cx);
+                        });
                         // Persist accepted settings.
                         let save_result = weak
                             .update(cx, |shell, _| shell.wallpaper_runtime.save())
@@ -251,6 +262,8 @@ impl ShellApp {
             capture_instance: 0,
             bar_window: None,
             bar_target: None,
+            background_surfaces: Vec::new(),
+            background_image: None,
             bar_open_pending: false,
             output_router: OutputRouter::default(),
             monitor_refresh_in_flight: false,
@@ -841,6 +854,83 @@ impl ShellApp {
         }
     }
 
+    /// Reconcile background wallpaper surfaces with the current output routes.
+    /// Creates a Background layer-shell window per routed output and closes
+    /// surfaces for removed outputs.
+    fn reconcile_background_surfaces(&mut self, cx: &mut Context<Self>) {
+        let displays = cx.displays();
+        let outputs: Vec<String> = self
+            .output_router
+            .outputs()
+            .map(|r| r.name().to_owned())
+            .collect();
+
+        // Close surfaces for outputs no longer present.
+        // (Simplified: close all and reopen for current outputs.)
+        for window in self.background_surfaces.drain(..) {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+
+        // Open a background surface for each routed output.
+        for output_name in &outputs {
+            let Some(display) = displays
+                .iter()
+                .find(|d| {
+                    self.output_router.outputs().any(|r| {
+                        r.name() == output_name
+                            && display_for_output(std::slice::from_ref(d), r.name()).is_some()
+                    })
+                })
+                .cloned()
+            else {
+                continue;
+            };
+
+            let image = self.background_image.clone();
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    display.bounds().origin,
+                    display.bounds().size,
+                ))),
+                focus: false,
+                show: true,
+                kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
+                    namespace: "rshell.wallpaper".to_owned(),
+                    layer: layer_shell::Layer::Background,
+                    anchor: layer_shell::Anchor::TOP
+                        | layer_shell::Anchor::BOTTOM
+                        | layer_shell::Anchor::LEFT
+                        | layer_shell::Anchor::RIGHT,
+                    exclusive_zone: None,
+                    exclusive_edge: None,
+                    margin: Some((px(0.), px(0.), px(0.), px(0.))),
+                    keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
+                }),
+                display_id: Some(display.id()),
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("rshell".to_owned()),
+                ..Default::default()
+            };
+
+            let entity = cx.new(|_| BackgroundSurface::new(image.clone()));
+            match cx.open_window(options, |_, _cx| entity.clone()) {
+                Ok(handle) => {
+                    self.background_surfaces.push(handle.into());
+                }
+                Err(error) => {
+                    eprintln!("rshell: failed to open background surface: {error:#}");
+                }
+            }
+        }
+    }
+
+    /// Close all background surfaces.
+    fn close_background_surfaces(&mut self, cx: &mut Context<Self>) {
+        for window in self.background_surfaces.drain(..) {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     /// Select the output that should carry the bar.
     fn select_bar_target(&self, displays: &[Rc<dyn PlatformDisplay>]) -> Option<BarTarget> {
         let available: BTreeSet<_> = self
@@ -957,16 +1047,20 @@ impl ShellApp {
                     self.close_bar_surface(cx);
                     self.bar_target = None;
                 }
+                self.close_background_surfaces(cx);
                 self.request_monitor_refresh();
                 self.sync_bar_output(cx);
+                self.reconcile_background_surfaces(cx);
             }
             DisplayEvent::Added(_) => {
                 self.request_monitor_refresh();
                 self.sync_bar_output(cx);
+                self.reconcile_background_surfaces(cx);
             }
             DisplayEvent::Changed { changes, .. } if changes.contains(DisplayChanges::BOUNDS) => {
                 self.request_monitor_refresh();
                 self.sync_bar_output(cx);
+                self.reconcile_background_surfaces(cx);
             }
             _ => {}
         }
@@ -1321,6 +1415,64 @@ impl Render for SettingsPanel {
                         self.status.clone().unwrap_or_else(|| "Ready".to_owned())
                     }),
             )
+    }
+}
+
+/// Noninteractive background surface for wallpaper rendering.
+pub struct BackgroundSurface {
+    #[allow(dead_code)]
+    image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
+    render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+}
+
+impl BackgroundSurface {
+    pub fn new(image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>) -> Self {
+        let render_image = image.as_ref().and_then(|img| {
+            let frame = crate::capture::CapturedFrame {
+                bytes: img.bytes.clone(),
+                width: img.width,
+                height: img.height,
+                stride: 0,
+                format: crate::capture::CapturePixelFormat::Xrgb8888,
+                dropped_frames: 0,
+            };
+            crate::capture::frame_to_render_image(&frame).ok()
+        });
+        Self {
+            image,
+            render_image,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_image(
+        &mut self,
+        image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
+    ) {
+        self.image = image.clone();
+        self.render_image = image.as_ref().and_then(|img| {
+            let frame = crate::capture::CapturedFrame {
+                bytes: img.bytes.clone(),
+                width: img.width,
+                height: img.height,
+                stride: 0,
+                format: crate::capture::CapturePixelFormat::Xrgb8888,
+                dropped_frames: 0,
+            };
+            crate::capture::frame_to_render_image(&frame).ok()
+        });
+    }
+}
+
+impl Render for BackgroundSurface {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = cx;
+        if let Some(render_image) = &self.render_image {
+            return div()
+                .size_full()
+                .child(img(gpui_kit::ImageSource::Render(render_image.clone())).size_full());
+        }
+        div().size_full()
     }
 }
 
