@@ -13,11 +13,9 @@
 //! - A click sends a typed intent. The selection moves when the compositor
 //!   confirms it.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
@@ -27,9 +25,7 @@ use gpui_kit::{
 use uuid::Uuid;
 
 use crate::application::Coordinator;
-use crate::capture::{
-    CaptureController, CaptureOptions, CaptureStatus, CapturedFrame, frame_to_render_image,
-};
+use crate::capture::{CaptureController, CapturedFrame, frame_to_render_image};
 use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
 use crate::services::overview_state::OverviewCoordinator;
@@ -49,9 +45,6 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// How long the shell waits for the compositor before it opens the bar
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
-
-/// How often the capture polling task checks for new frames and statuses.
-const CAPTURE_POLL_INTERVAL_MS: u64 = 50;
 
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,13 +70,6 @@ pub struct ShellApp {
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     overview_window: Option<WindowId>,
     overview_identifier: Option<String>,
-    /// Trusted address → toplevel identifier mapping, built from compositor
-    /// discovery events. Only entries with a unique (app_id, title) match are
-    /// stored, so two windows sharing an app ID and title never collide.
-    address_to_identifier: BTreeMap<WindowId, String>,
-    /// Whether capture is bound to the exact toplevel identifier for the
-    /// selected window. Frames are only accepted when this is true.
-    capture_verified: bool,
     /// Capture instance counter, incremented on every capture start or
     /// retarget. The poller captures this value at spawn time and rejects
     /// frames and statuses from replaced workers.
@@ -180,8 +166,6 @@ impl ShellApp {
             overview_panel_entity: None,
             overview_window: None,
             overview_identifier: None,
-            address_to_identifier: BTreeMap::new(),
-            capture_verified: false,
             capture_instance: 0,
             bar_window: None,
             bar_target: None,
@@ -281,13 +265,13 @@ impl ShellApp {
 
     /// Show the overview panel for the focused compositor window.
     ///
-    /// Capture is bound to the selected window's unique toplevel identifier.
-    /// Discovery and capture are separate: discovery events build the
-    /// address→identifier mapping, but capture only starts once we know the
-    /// exact identifier for the selected window. Frames are only accepted
-    /// when `capture_verified` is true, so another window's pixels can never
-    /// appear on the selected card. If the compositor cannot supply a unique
-    /// identifier for the window, the card stays explicitly unavailable.
+    /// Capture is fail-closed: without a compositor-supplied cross-protocol
+    /// identity that unambiguously binds the focused window to a capture
+    /// toplevel, no capture request is made and no pixels are displayed.
+    /// The card shows an explicit unavailable state with a reason.
+    /// Discovery and capture are intentionally not bridged by metadata
+    /// matching: an (app_id, title) count of one in the IPC snapshot does
+    /// not prove that a Wayland toplevel event describes the same window.
     fn show_overview(&mut self, cx: &mut Context<Self>) {
         // Teardown any previous panel and capture before opening a new one.
         self.close_overview_panel(cx);
@@ -320,37 +304,7 @@ impl ShellApp {
         }
 
         self.overview_window = Some(window_id.clone());
-        self.capture_verified = false;
-        self.capture_instance = self.capture_instance.saturating_add(1);
-        let instance = self.capture_instance;
-
-        // If we already know the exact toplevel identifier for this window,
-        // start targeted capture immediately. Otherwise start in discovery
-        // mode (no target filter) and retarget once discovery uniquely maps
-        // this window's address to an identifier. Frames are not accepted
-        // until capture_verified becomes true.
-        let identifier = self.address_to_identifier.get(&window_id).cloned();
-        let options = CaptureOptions {
-            target_app_id: None,
-            target_identifier: identifier.clone(),
-        };
-        match CaptureController::start(options) {
-            Ok((controller, frames, statuses)) => {
-                self.capture_controller = Some(controller);
-                self.capture_verified = identifier.is_some();
-                self.spawn_capture_polling(cx, frames, statuses, instance);
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to start capture: {error}");
-                self.capture_controller = None;
-                self.capture_verified = false;
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_unavailable(format!("capture start failed: {error}"), cx);
-                    });
-                }
-            }
-        }
+        self.overview_identifier = None; // no authoritative binding available
 
         // Open the overview panel surface on the focused output. Only mark
         // the overview visible after the panel opens successfully, so a
@@ -358,6 +312,17 @@ impl ShellApp {
         let panel_opened = self.open_overview_panel(cx, &window_id);
         if panel_opened {
             self.overview.show_confirmed();
+            // Fail closed: no capture is started because we cannot bind the
+            // focused window to a capture toplevel by compositor identity.
+            if let Some(panel) = self.overview_panel_entity.as_ref() {
+                panel.update(cx, |panel, cx| {
+                    panel.set_unavailable(
+                        "capture unavailable: no compositor-supplied window identity for binding"
+                            .to_owned(),
+                        cx,
+                    );
+                });
+            }
         } else {
             self.stop_capture();
             self.overview_window = None;
@@ -433,7 +398,6 @@ impl ShellApp {
     fn stop_capture(&mut self) {
         self.capture_controller = None;
         self.capture_target_address = None;
-        self.capture_verified = false;
         self.capture_instance = self.capture_instance.saturating_add(1);
     }
 
@@ -466,284 +430,10 @@ impl ShellApp {
 
     /// Accept a captured frame and forward it to the overview panel.
     ///
-    /// Frames are only accepted when capture is verified (the exact toplevel
-    /// identifier for the selected window is known) and when the frame comes
-    /// from the current capture instance. Frames from a replaced worker, a
-    /// previous capture session, or an unverified discovery-mode stream are
-    /// discarded so another window's pixels can never appear on the card.
-    fn accept_capture_frame(
-        &mut self,
-        instance: u64,
-        frame: CapturedFrame,
-        cx: &mut Context<Self>,
-    ) {
-        if instance != self.capture_instance {
-            // This poller belongs to a replaced capture worker; ignore its
-            // frames so stale pixels cannot touch the current card.
-            return;
-        }
-        if !self.capture_verified {
-            return;
-        }
-        let Some(window_id) = &self.overview_window else {
-            return;
-        };
-
-        // Only accept frames when we have a verified identifier for this exact
-        // window, so another window's pixels can never appear on the card.
-        if !self.address_to_identifier.contains_key(window_id) {
-            return;
-        }
-        let address = window_id.as_str().to_owned();
-
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-
-        // Store in confirmed overview state.
-        self.overview
-            .state_mut()
-            .set_frame(&address, frame.bytes.clone(), now_ms);
-
-        // Forward to the panel for rendering.
-        if let Some(panel) = self.overview_panel_entity.as_ref() {
-            panel.update(cx, |panel, cx| {
-                panel.accept_frame(frame, cx);
-            });
-        }
-        cx.notify();
-    }
-
-    /// Accept a capture status event.
-    ///
-    /// `instance` is the capture-instance counter captured when this poller
-    /// was spawned. If a later retarget/hide/reopen incremented
-    /// `capture_instance`, events from the replaced worker are rejected.
-    ///
-    /// `ToplevelDiscovered` builds the address→identifier mapping, but only
-    /// when the (app_id, title) match is unique across all confirmed windows.
-    /// Two windows sharing an app ID and title never collide.
-    /// `TargetSelected` confirms the bound toplevel and marks capture verified
-    /// only when we know the exact identifier for the selected window.
-    /// `Unavailable` shows an explicit card state. `SourceClosed`/`Error` tear
-    /// down capture.
-    fn accept_capture_status(
-        &mut self,
-        instance: u64,
-        status: CaptureStatus,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if instance != self.capture_instance {
-            // This poller belongs to a replaced capture worker; ignore its
-            // events so stale frames/statuses cannot touch the current card.
-            return false;
-        }
-        if self.capture_controller.is_none() {
-            return false;
-        }
-
-        match status {
-            CaptureStatus::ToplevelDiscovered {
-                app_id,
-                title,
-                identifier,
-            } => {
-                // Build the address→identifier mapping, but only when the
-                // (app_id, title) pair matches exactly one confirmed window.
-                // Two windows sharing an app ID and title are ambiguous and
-                // must not produce a mapping.
-                if let Some(identifier) = identifier.as_deref() {
-                    let matches: Vec<WindowId> = self
-                        .state()
-                        .windows()
-                        .filter(|window| {
-                            window.app_id() == app_id.as_deref()
-                                && window.title() == title.as_deref().unwrap_or("")
-                        })
-                        .map(|window| window.id().clone())
-                        .collect();
-
-                    if matches.len() == 1 {
-                        let window_id = matches.into_iter().next().unwrap();
-                        self.address_to_identifier
-                            .insert(window_id, identifier.to_owned());
-                    }
-                }
-
-                // If we are targeting a specific window and just learned its
-                // identifier uniquely, retarget capture to it.
-                if let Some(window_id) = &self.overview_window
-                    && self.overview_identifier.is_none()
-                    && let Some(identifier) = &identifier
-                    && let Some(bound) = self.address_to_identifier.get(window_id)
-                    && bound == identifier
-                {
-                    self.overview_identifier = Some(identifier.clone());
-                    self.retarget_capture(cx, instance, identifier.clone());
-                }
-                false
-            }
-            CaptureStatus::TargetSelected {
-                app_id,
-                title,
-                identifier,
-            } => {
-                // Record the address→identifier mapping only when the match is
-                // unique.
-                if let Some(identifier) = &identifier {
-                    let matches: Vec<(WindowId, String)> = self
-                        .state()
-                        .windows()
-                        .filter(|window| {
-                            window.app_id() == app_id.as_deref()
-                                && window.title() == title.as_deref().unwrap_or("")
-                        })
-                        .map(|window| (window.id().clone(), window.id().as_str().to_owned()))
-                        .collect();
-
-                    if matches.len() == 1 {
-                        let (window_id, address) = matches.into_iter().next().unwrap();
-                        self.address_to_identifier
-                            .insert(window_id, identifier.clone());
-                        self.capture_target_address = Some(address);
-                    }
-                }
-
-                // Mark capture verified only when we know the exact
-                // identifier for the selected window.
-                if let Some(window_id) = &self.overview_window {
-                    self.capture_verified = self.address_to_identifier.contains_key(window_id);
-                }
-
-                // Forward to the panel so it can show the bound target.
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_target(app_id, title, identifier.clone(), cx);
-                    });
-                }
-                false
-            }
-            CaptureStatus::Unavailable { reason } => {
-                eprintln!("rshell: capture unavailable: {reason}");
-                self.capture_verified = false;
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_unavailable(reason, cx);
-                    });
-                }
-                false
-            }
-            CaptureStatus::SourceClosed => {
-                self.capture_controller = None;
-                self.capture_target_address = None;
-                self.capture_verified = false;
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_unavailable("capture source closed".to_owned(), cx);
-                    });
-                }
-                false
-            }
-            CaptureStatus::Error(message) => {
-                eprintln!("rshell: capture error: {message}");
-                self.capture_controller = None;
-                self.capture_target_address = None;
-                self.capture_verified = false;
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_unavailable(message, cx);
-                    });
-                }
-                false
-            }
-            _ => false,
-        }
-    }
-
-    /// Retarget the capture stream to a specific toplevel identifier.
-    ///
-    /// Stops the current capture and starts a new one bound to the given
-    /// identifier. Used once the address→identifier mapping is learned.
-    /// Increments the capture instance so events from the old worker are
-    /// rejected by its poller.
-    fn retarget_capture(&mut self, cx: &mut Context<Self>, old_instance: u64, identifier: String) {
-        // Only retarget if this poller is still the current one.
-        if old_instance != self.capture_instance {
-            return;
-        }
-
-        self.stop_capture();
-        match CaptureController::start(CaptureOptions {
-            target_app_id: None,
-            target_identifier: Some(identifier.clone()),
-        }) {
-            Ok((controller, frames, statuses)) => {
-                self.capture_controller = Some(controller);
-                self.capture_verified = true;
-                self.overview_identifier = Some(identifier.clone());
-                self.spawn_capture_polling(cx, frames, statuses, self.capture_instance);
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to retarget capture: {error}");
-                self.capture_controller = None;
-                self.capture_verified = false;
-                if let Some(panel) = self.overview_panel_entity.as_ref() {
-                    panel.update(cx, |panel, cx| {
-                        panel.set_unavailable(format!("capture retarget failed: {error}"), cx);
-                    });
-                }
-            }
-        }
-    }
-
-    /// Start the background task that polls capture frames and statuses.
-    ///
-    /// Captures `instance` at spawn time. The poller rejects frames and
-    /// statuses from a replaced worker by comparing against
-    /// `capture_instance`. Stopping the worker cannot stall the UI: the stop
-    /// flag is set and the join handle is dropped, detaching the worker which
-    /// checks the flag after startup.
-    fn spawn_capture_polling(
-        &mut self,
-        cx: &mut Context<Self>,
-        frames: Receiver<CapturedFrame>,
-        statuses: Receiver<CaptureStatus>,
-        instance: u64,
-    ) {
-        cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(CAPTURE_POLL_INTERVAL_MS))
-                    .await;
-
-                while let Ok(frame) = frames.try_recv() {
-                    if weak
-                        .update(cx, |shell, cx| {
-                            shell.accept_capture_frame(instance, frame, cx)
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-
-                while let Ok(status) = statuses.try_recv() {
-                    let should_stop = match weak.update(cx, |shell, cx| {
-                        shell.accept_capture_status(instance, status, cx)
-                    }) {
-                        Ok(should_stop) => should_stop,
-                        Err(_) => return,
-                    };
-                    if should_stop {
-                        return;
-                    }
-                }
-            }
-        })
-        .detach();
-    }
-
+    /// Frames are fail-closed: they are only accepted when capture is bound
+    /// by a compositor-supplied cross-protocol identity. Since no such
+    /// identity can be demonstrated for the supported compositor version,
+    /// frames are always discarded and no pixels are ever displayed.
     /// Ask the compositor to focus a workspace.
     ///
     /// The confirmed selection does not move here. It moves when the
@@ -1119,9 +809,6 @@ pub struct OverviewPanel {
     shell: Entity<ShellApp>,
     window_id: WindowId,
     frame: Option<CapturedFrame>,
-    target_app_id: Option<String>,
-    target_title: Option<String>,
-    target_identifier: Option<String>,
     unavailable: Option<String>,
 }
 
@@ -1137,32 +824,8 @@ impl OverviewPanel {
             shell,
             window_id,
             frame: None,
-            target_app_id: None,
-            target_title: None,
-            target_identifier: None,
             unavailable: None,
         }
-    }
-
-    /// Accept a captured frame and render it.
-    fn accept_frame(&mut self, frame: CapturedFrame, cx: &mut Context<Self>) {
-        self.frame = Some(frame);
-        self.unavailable = None;
-        cx.notify();
-    }
-
-    /// Record the bound capture target for display.
-    fn set_target(
-        &mut self,
-        app_id: Option<String>,
-        title: Option<String>,
-        identifier: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.target_app_id = app_id;
-        self.target_title = title;
-        self.target_identifier = identifier;
-        cx.notify();
     }
 
     /// Show an explicit unavailable state on the card.
@@ -1262,10 +925,7 @@ impl Render for OverviewPanel {
                 })
             };
 
-            let title = self
-                .target_title
-                .clone()
-                .unwrap_or_else(|| self.window_id.as_str().to_owned());
+            let title = self.window_id.as_str().to_owned();
 
             return div()
                 .size_full()

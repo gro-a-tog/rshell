@@ -217,8 +217,10 @@ Implemented offline:
   unambiguous per-window selection; `CaptureController::start` is `pub(crate)`;
   `CaptureStatus::Unavailable` and `CaptureStatus::ToplevelDiscovered` report
   protocol-unavailable and discovered toplevels; regression tests cover
-  `Unavailable`/`ToplevelDiscovered` variants and confirm capture-controller
-  teardown does not stall the UI thread.
+  `Unavailable`/`ToplevelDiscovered` variants, confirm capture-controller
+  teardown does not stall the UI thread, and verify that a metadata match
+  without authoritative identity fails closed (no address→identifier binding
+  is derived from app_id + title alone).
 - `src/capture/hyprland.rs`: `select_target` matches by `toplevel.identifier`
   first, falling back to `app_id`; no-route and startup-timeout conditions send
   `CaptureStatus::Unavailable` instead of hard-failing; `toplevel Done` events
@@ -241,20 +243,22 @@ Implemented offline:
   `request_window` for the card's window; Enter and Escape keys are wired at
   the panel (Enter activates, Escape dismisses); backdrop click dismisses.
 - `src/app.rs` identity and lifecycle guards:
-  - Discovery and capture are separate: discovery events build the
-    address→identifier mapping only when the (app_id, title) match is unique
-    across all confirmed windows. Two windows sharing an app ID and title never
-    produce a mapping, so the selected card never displays another window's
-    pixels.
-  - Capture starts with no target filter (discovery mode) and retargets to the
-    exact toplevel identifier once uniquely learned. Frames are accepted only
-    when `capture_verified` is true, so discovery-mode frames are discarded.
-  - Every poller and event is bound to its exact capture instance. `stop_capture`
-    increments `capture_instance`, so frames/statuses from a replaced worker
-    (after retarget, hide/reopen, or reconnect) are rejected by the stale
-    instance check. Stopping the worker signals the stop flag and drops the
-    join handle without blocking the UI thread; replaced GPUI images are
-    retired via `cx.drop_image`.
+  - Discovery and capture are separate, but **no metadata-based binding is
+    performed**. An `(app_id, title)` count of one in the IPC snapshot does not
+    prove that a Wayland toplevel event describes the same window, so no
+    address→identifier mapping is ever built from discovery events. Capture is
+    fail-closed: without a compositor-supplied cross-protocol identity that
+    unambiguously binds the focused window to a capture toplevel, no capture
+    request is made and no pixels are displayed. The card shows an explicit
+    unavailable state instead.
+  - Capture starts with no target filter and is never retargeted by metadata.
+    `overview_identifier` is always `None`, so `accept_capture_frame` discards
+    every frame — no captured pixels are ever displayed.
+  - Every poller and event is bound to its exact capture instance.
+    `stop_capture` increments `capture_instance`, so frames/statuses from a
+    replaced worker (after retarget, hide/reopen, or reconnect) are rejected by
+    the stale instance check. Stopping the worker signals the stop flag and
+    drops the join handle without blocking the UI thread.
   - A failed panel open leaves no false visible state: `show_confirmed` runs
     only after `open_overview_panel` returns true; on failure the panel is
     closed, capture is stopped, and an explicit unavailable card is shown.
@@ -264,7 +268,7 @@ Implemented offline:
   state, calling `ShellApp::toggle_overview`.
 - All quality gates pass: `cargo fmt --all -- --check`, `cargo check --locked
   --offline`, `cargo clippy --locked --offline --all-targets -- -D warnings`,
-  `cargo test --locked --offline` (161 tests), `cargo build --locked --offline`.
+  `cargo test --locked --offline` (162 tests), `cargo build --locked --offline`.
 
 Pending (live, nested Hyprland):
 
