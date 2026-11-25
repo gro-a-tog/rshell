@@ -72,6 +72,7 @@ pub struct ShellApp {
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
     notifications_window: Option<AnyWindowHandle>,
+    notifications_entity: Option<Entity<NotificationsView>>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
     /// Whether the current wallpaper apply was initiated by the user (via
     /// Settings). Only user applies persist and update Settings status.
@@ -79,6 +80,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     last_notification_revision: u64,
+    _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     _notification_server_thread: Option<std::thread::JoinHandle<()>>,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
@@ -168,18 +170,20 @@ impl ShellApp {
             // Startup: start notification D-Bus server on a private thread.
             let _ = weak.update(cx, |shell, _cx| {
                 let coord = shell.notification_coordinator.clone();
+                let (tx, rx) = std::sync::mpsc::channel::<()>();
                 let handle = std::thread::spawn(move || {
                     match crate::services::dbus_notification::NotificationServer::with_coordinator(
                         coord,
                     ) {
-                        Ok(_server) => loop {
-                            std::thread::sleep(std::time::Duration::from_secs(3600));
-                        },
+                        Ok(_server) => {
+                            let _ = rx.recv();
+                        }
                         Err(e) => {
                             eprintln!("rshell: notification server failed: {e}");
                         }
                     }
                 });
+                shell._notification_shutdown_tx = Some(tx);
                 shell._notification_server_thread = Some(handle);
             });
 
@@ -222,6 +226,9 @@ impl ShellApp {
                         .revision();
                     if current_rev != shell.last_notification_revision {
                         shell.last_notification_revision = current_rev;
+                        if let Some(entity) = shell.notifications_entity.clone() {
+                            let _ = entity.update(cx, |_v, cx| cx.notify());
+                        }
                         cx.notify();
                     }
                     let polled = shell.poll_wallpaper_results();
@@ -315,6 +322,7 @@ impl ShellApp {
             settings_window: None,
             settings_entity: None,
             notifications_window: None,
+            notifications_entity: None,
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
                 crate::services::wallpaper::load_settings(),
             ),
@@ -322,6 +330,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             last_notification_revision: 0,
+            _notification_shutdown_tx: None,
             _notification_server_thread: None,
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
@@ -434,6 +443,7 @@ impl ShellApp {
                 let _ = handle;
             }
             self.notifications_window = None;
+            self.notifications_entity = None;
             cx.notify();
         } else {
             self.show_notifications(cx);
@@ -458,13 +468,19 @@ impl ShellApp {
             ..Default::default()
         };
         let shell_for_open = shell_entity.clone();
+        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<NotificationsView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured2 = captured.clone();
         match cx.open_window(options, move |_window, cx| {
-            cx.new(|_cx| NotificationsView {
+            let entity = cx.new(|_cx| NotificationsView {
                 shell: shell_for_open.clone(),
-            })
+            });
+            *captured2.borrow_mut() = Some(entity.clone());
+            entity
         }) {
             Ok(handle) => {
                 self.notifications_window = Some(handle.into());
+                self.notifications_entity = captured.borrow().clone();
             }
             Err(error) => {
                 eprintln!("rshell: failed to open notifications window: {error:#}");
