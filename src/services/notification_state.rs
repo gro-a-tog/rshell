@@ -140,12 +140,17 @@ impl NotificationServerState {
 
     /// Mark all notifications read.
     pub fn mark_all_read(&mut self) {
+        let mut changed = false;
         for tracked in self.tracked.values_mut() {
             if tracked.unread {
                 tracked.unread = false;
+                changed = true;
             }
         }
         self.unread_count = 0;
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     /// Close a notification with a reason.
@@ -175,6 +180,9 @@ impl NotificationServerState {
                 }
                 count += 1;
             }
+        }
+        if count > 0 {
+            self.revision = self.revision.saturating_add(1);
         }
         count
     }

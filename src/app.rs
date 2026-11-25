@@ -79,6 +79,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     last_notification_revision: u64,
+    _notification_server_thread: Option<std::thread::JoinHandle<()>>,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
@@ -167,21 +168,19 @@ impl ShellApp {
             // Startup: start notification D-Bus server on a private thread.
             let _ = weak.update(cx, |shell, _cx| {
                 let coord = shell.notification_coordinator.clone();
-                std::thread::spawn(move || {
+                let handle = std::thread::spawn(move || {
                     match crate::services::dbus_notification::NotificationServer::with_coordinator(
                         coord,
                     ) {
-                        Ok(_server) => {
-                            // Keep server alive; block forever serving.
-                            loop {
-                                std::thread::sleep(std::time::Duration::from_secs(3600));
-                            }
-                        }
+                        Ok(_server) => loop {
+                            std::thread::sleep(std::time::Duration::from_secs(3600));
+                        },
                         Err(e) => {
                             eprintln!("rshell: notification server failed: {e}");
                         }
                     }
                 });
+                shell._notification_server_thread = Some(handle);
             });
 
             // Startup: apply saved static wallpaper if configured.
@@ -323,6 +322,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             last_notification_revision: 0,
+            _notification_server_thread: None,
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
