@@ -266,21 +266,23 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
     let devices = crate::services::backlight::discover();
-    let label = if let Some(dev) = devices.first() {
-        format!("Bright {}%", dev.percentage())
-    } else {
+    let label = if devices.is_empty() {
         "Bright N/A".to_owned()
+    } else if let Some(err) = shell.brightness_error() {
+        format!("Bright err: {}", err)
+    } else {
+        let pct = shell
+            .brightness_level()
+            .unwrap_or_else(|| devices.first().map(|d| d.percentage()).unwrap_or(50));
+        format!("Bright {}%", pct)
     };
 
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        let devices = crate::services::backlight::discover();
-        if let Some(dev) = devices.first() {
-            let new_pct = (dev.percentage() + 10).min(100);
-            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct)
-            {
-                let _ = crate::services::backlight::write_level(&dev.name, level);
-            }
-        }
+    let on_up = cx.listener(move |shell, _, _, cx| {
+        shell.adjust_brightness(10);
+        cx.notify();
+    });
+    let on_down = cx.listener(move |shell, _, _, cx| {
+        shell.adjust_brightness(-10);
         cx.notify();
     });
 
@@ -291,12 +293,13 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
         .rounded(px(CHIP_RADIUS))
         .flex()
         .items_center()
+        .gap_1()
         .bg(rgba(0x00000000))
         .text_color(secondary)
         .text_size(px(BODY_SIZE))
-        .cursor_pointer()
-        .on_click(on_click)
+        .child(div().id("bright-down").cursor_pointer().on_click(on_down).child("-"))
         .child(label)
+        .child(div().id("bright-up").cursor_pointer().on_click(on_up).child("+"))
 }
 
 /// Render the notification badge button.

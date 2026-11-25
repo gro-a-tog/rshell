@@ -75,6 +75,8 @@ pub struct ShellApp {
     /// Whether the current wallpaper apply was initiated by the user (via
     /// Settings). Only user applies persist and update Settings status.
     wallpaper_user_apply_pending: bool,
+    brightness_level: Option<u8>,
+    brightness_error: Option<String>,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
@@ -284,6 +286,8 @@ impl ShellApp {
                 crate::services::wallpaper::load_settings(),
             ),
             wallpaper_user_apply_pending: false,
+            brightness_level: None,
+            brightness_error: None,
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
@@ -390,6 +394,36 @@ impl ShellApp {
 
     /// Toggle the notifications panel (no-op for now; history window pending).
     pub fn toggle_notifications_panel(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Adjust brightness by delta (positive = up, negative = down).
+    pub fn adjust_brightness(&mut self, delta: i8) {
+        let devices = crate::services::backlight::discover();
+        if let Some(dev) = devices.first() {
+            let current = self.brightness_level.unwrap_or(dev.percentage());
+            let new_pct = (current as i16 + delta as i16).clamp(0, 100) as u8;
+            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct) {
+                match crate::services::backlight::write_level(&dev.name, level) {
+                    Ok(()) => {
+                        self.brightness_level = Some(new_pct);
+                        self.brightness_error = None;
+                    }
+                    Err(e) => {
+                        self.brightness_error = Some(e);
+                    }
+                }
+            }
+        } else {
+            self.brightness_error = Some("no backlight device".to_owned());
+        }
+    }
+
+    pub fn brightness_level(&self) -> Option<u8> {
+        self.brightness_level
+    }
+
+    pub fn brightness_error(&self) -> Option<&str> {
+        self.brightness_error.as_deref()
+    }
 
     /// Toggle the settings window. Returns the result.
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
