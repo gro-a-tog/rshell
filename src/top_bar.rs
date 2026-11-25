@@ -52,6 +52,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
     let command_error = shell.command_error().map(str::to_owned);
     let time = shell.time().to_owned();
     let date = chrono::Local::now().format("%a %b %d").to_string();
+    let layout = shell.keyboard_layout().map(str::to_owned);
 
     div().size_full().child(
         div()
@@ -70,7 +71,14 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_brightness_control(shell, cx))
             .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
-            .child(render_status(status, command_error, time, date, &tokens)),
+            .child(render_status(
+                status,
+                command_error,
+                time,
+                date,
+                layout,
+                &tokens,
+            )),
     )
 }
 
@@ -376,6 +384,7 @@ fn render_status(
     command_error: Option<String>,
     time: String,
     date: String,
+    layout: Option<String>,
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -403,6 +412,14 @@ fn render_status(
             .text_size(px(BODY_SIZE))
             .child(date),
     );
+    if let Some(layout) = layout {
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(layout),
+        );
+    }
     cluster = cluster.child(div().text_color(ink).text_size(px(BODY_SIZE)).child(time));
     cluster
 }

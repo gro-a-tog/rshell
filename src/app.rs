@@ -79,6 +79,7 @@ pub struct ShellApp {
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
+    keyboard_layout: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     _notification_server_thread: Option<std::thread::JoinHandle<()>>,
@@ -329,6 +330,7 @@ impl ShellApp {
             wallpaper_user_apply_pending: false,
             brightness_level: None,
             brightness_error: None,
+            keyboard_layout: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
             _notification_server_thread: None,
@@ -518,6 +520,10 @@ impl ShellApp {
 
     pub fn brightness_error(&self) -> Option<&str> {
         self.brightness_error.as_deref()
+    }
+
+    pub fn keyboard_layout(&self) -> Option<&str> {
+        self.keyboard_layout.as_deref()
     }
 
     /// Toggle the settings window. Returns the result.
@@ -937,6 +943,10 @@ impl ShellApp {
                         Some(true)
                     }
                     crate::services::hyprland::Event::ConfigReloaded => Some(true),
+                    crate::services::hyprland::Event::ActiveLayout { layout, .. } => {
+                        self.keyboard_layout = Some(layout.clone());
+                        None
+                    }
                     _ => None,
                 };
 
