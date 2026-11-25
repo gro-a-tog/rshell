@@ -27,7 +27,7 @@ impl VolumeWorker {
         std::thread::spawn(move || {
             let mut last: Option<crate::services::volume::VolumeReading> = None;
             loop {
-                match cmd_rx.recv() {
+                match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(VolumeCommand::Read) => match crate::services::volume::read_default() {
                         Ok(r) => {
                             last = Some(r.clone());
@@ -38,7 +38,12 @@ impl VolumeWorker {
                         }
                     },
                     Ok(VolumeCommand::Adjust(delta)) => {
-                        let base = last.as_ref().map(|r| r.volume).unwrap_or(0.5);
+                        let Some(base_reading) = last.as_ref() else {
+                            let _ =
+                                res_tx.send(VolumeResult::Error("no current reading".to_owned()));
+                            continue;
+                        };
+                        let base = base_reading.volume;
                         let new_pct = ((base * 100.0) as i16 + delta as i16).clamp(0, 100) as u8;
                         let result = std::process::Command::new("wpctl")
                             .args([
@@ -48,18 +53,15 @@ impl VolumeWorker {
                             ])
                             .status();
                         match result {
-                            Ok(s) if s.success() => {
-                                // Read back
-                                match crate::services::volume::read_default() {
-                                    Ok(r) => {
-                                        last = Some(r.clone());
-                                        let _ = res_tx.send(VolumeResult::Adjusted(r));
-                                    }
-                                    Err(e) => {
-                                        let _ = res_tx.send(VolumeResult::Error(e));
-                                    }
+                            Ok(s) if s.success() => match crate::services::volume::read_default() {
+                                Ok(r) => {
+                                    last = Some(r.clone());
+                                    let _ = res_tx.send(VolumeResult::Adjusted(r));
                                 }
-                            }
+                                Err(e) => {
+                                    let _ = res_tx.send(VolumeResult::Error(e));
+                                }
+                            },
                             Ok(_) => {
                                 let _ =
                                     res_tx.send(VolumeResult::Error("adjust failed".to_owned()));
@@ -69,7 +71,13 @@ impl VolumeWorker {
                             }
                         }
                     }
-                    Err(_) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Ok(r) = crate::services::volume::read_default() {
+                            last = Some(r.clone());
+                            let _ = res_tx.send(VolumeResult::Reading(r));
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
