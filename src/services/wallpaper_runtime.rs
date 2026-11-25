@@ -406,14 +406,17 @@ mod tests {
 
     #[test]
     fn wallpaper_to_render_image_converts_non_gray_pixel() {
-        // Create a 2x2 image with a non-gray pixel (red).
+        // Create a 2x2 image with non-gray pixels (red and blue).
         let mut bytes = vec![0u8; 2 * 2 * 4];
         // Pixel (0,0) = red (255, 0, 0, 255)
         bytes[0] = 255;
         bytes[3] = 255;
+        // Pixel (1,0) = blue (0, 0, 255, 255)
+        bytes[4 + 2] = 255;
+        bytes[4 + 3] = 255;
         let wallpaper = DecodedWallpaper {
             path: "/tmp/test.png".to_owned(),
-            bytes,
+            bytes: bytes.clone(),
             width: 2,
             height: 2,
         };
@@ -422,6 +425,15 @@ mod tests {
             result.is_ok(),
             "conversion should succeed for valid RGBA data"
         );
+        // Verify the render image was created with correct pixel data.
+        let render_image = result.unwrap();
+        let bytes = render_image.as_bytes(0).expect("should have frame bytes");
+        // First pixel should be red: (255, 0, 0, 255)
+        assert_eq!(bytes[0], 255, "red channel should be 255");
+        assert_eq!(bytes[1], 0, "green channel should be 0");
+        assert_eq!(bytes[2], 0, "blue channel should be 0");
+        // Fourth pixel (index 4) should be blue: (0, 0, 255, 255)
+        assert_eq!(bytes[4 + 2], 255, "blue channel should be 255");
     }
 
     #[test]

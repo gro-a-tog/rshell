@@ -80,8 +80,9 @@ pub struct ShellApp {
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
-    /// Background wallpaper surfaces, one per routed output.
-    background_surfaces: Vec<(AnyWindowHandle, Entity<BackgroundSurface>)>,
+    /// Background wallpaper surfaces, keyed by output name.
+    background_surfaces:
+        std::collections::BTreeMap<String, (AnyWindowHandle, Entity<BackgroundSurface>)>,
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     bar_open_pending: bool,
@@ -174,6 +175,12 @@ impl ShellApp {
                     .timer(Duration::from_millis(50))
                     .await;
                 let result = weak.update(cx, |shell, cx| {
+                    // Advance slideshow if active.
+                    if shell.wallpaper_runtime.slideshow_active
+                        && shell.wallpaper_runtime.advance_slideshow().is_some()
+                    {
+                        cx.notify();
+                    }
                     let polled = shell.poll_wallpaper_results();
                     if polled.is_some() {
                         cx.notify();
@@ -262,7 +269,7 @@ impl ShellApp {
             capture_instance: 0,
             bar_window: None,
             bar_target: None,
-            background_surfaces: Vec::new(),
+            background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
             bar_open_pending: false,
             output_router: OutputRouter::default(),
@@ -859,42 +866,51 @@ impl ShellApp {
     /// surfaces for removed outputs.
     fn reconcile_background_surfaces(&mut self, cx: &mut Context<Self>) {
         let displays = cx.displays();
-        let outputs: Vec<String> = self
+        let output_names: Vec<String> = self
             .output_router
             .outputs()
             .map(|r| r.name().to_owned())
             .collect();
 
+        // Convert the shared image once.
+        let shared_render_image = self.background_image.as_ref().and_then(|img| {
+            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
+        });
+
         // Close surfaces for outputs no longer present.
-        // (Simplified: close all and reopen for current outputs.)
-        for (handle, _) in self.background_surfaces.drain(..) {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let removed: Vec<String> = self
+            .background_surfaces
+            .keys()
+            .filter(|name| !output_names.contains(name))
+            .cloned()
+            .collect();
+        for name in removed {
+            if let Some((handle, _entity)) = self.background_surfaces.remove(&name) {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
         }
 
-        // Share one converted image across all outputs.
-        let shared_image = self.background_image.clone();
-
-        // Update existing surfaces with the new image.
-        for (_handle, entity) in &self.background_surfaces {
-            let img = shared_image.clone();
+        // Update existing surfaces with the shared image.
+        for (_handle, entity) in self.background_surfaces.values() {
+            let img = shared_render_image.clone();
             entity.update(cx, |surface, cx| {
-                surface.set_image(img);
+                surface.set_render_image(img);
                 cx.notify();
             });
         }
 
-        // Open a background surface for each routed output.
-        for output_name in &outputs {
-            let Some(display) = displays
-                .iter()
-                .find(|d| {
-                    self.output_router.outputs().any(|r| {
-                        r.name() == output_name
-                            && display_for_output(std::slice::from_ref(d), r.name()).is_some()
-                    })
+        // Open a background surface for each new output.
+        for output_name in &output_names {
+            if self.background_surfaces.contains_key(output_name) {
+                continue;
+            }
+            let display = displays.iter().find(|d| {
+                self.output_router.outputs().any(|r| {
+                    r.name() == output_name
+                        && display_for_output(std::slice::from_ref(*d), r.name()).is_some()
                 })
-                .cloned()
-            else {
+            });
+            let Some(display) = display.cloned() else {
                 continue;
             };
 
@@ -923,10 +939,12 @@ impl ShellApp {
                 ..Default::default()
             };
 
-            let entity = cx.new(|_| BackgroundSurface::new(shared_image.clone()));
+            let entity =
+                cx.new(|_| BackgroundSurface::new_from_render_image(shared_render_image.clone()));
             match cx.open_window(options, |_, _cx| entity.clone()) {
                 Ok(handle) => {
-                    self.background_surfaces.push((handle.into(), entity));
+                    self.background_surfaces
+                        .insert(output_name.clone(), (handle.into(), entity));
                 }
                 Err(error) => {
                     eprintln!("rshell: failed to open background surface: {error:#}");
@@ -935,9 +953,12 @@ impl ShellApp {
         }
     }
 
-    /// Close all background surfaces.
     fn close_background_surfaces(&mut self, cx: &mut Context<Self>) {
-        for (handle, _) in self.background_surfaces.drain(..) {
+        let surfaces: std::collections::BTreeMap<
+            String,
+            (AnyWindowHandle, Entity<BackgroundSurface>),
+        > = std::mem::take(&mut self.background_surfaces);
+        for (handle, _) in surfaces.into_values() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -1437,6 +1458,7 @@ pub struct BackgroundSurface {
 }
 
 impl BackgroundSurface {
+    #[allow(dead_code)]
     pub fn new(image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>) -> Self {
         let render_image = image.as_ref().and_then(|img| {
             crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
@@ -1456,6 +1478,22 @@ impl BackgroundSurface {
         self.render_image = image.as_ref().and_then(|img| {
             crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
+    }
+
+    pub fn set_render_image(
+        &mut self,
+        render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    ) {
+        self.render_image = render_image;
+    }
+
+    pub fn new_from_render_image(
+        render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    ) -> Self {
+        Self {
+            image: None,
+            render_image,
+        }
     }
 }
 
