@@ -71,6 +71,7 @@ pub struct ShellApp {
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
+    notifications_window: Option<AnyWindowHandle>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
     /// Whether the current wallpaper apply was initiated by the user (via
     /// Settings). Only user applies persist and update Settings status.
@@ -282,6 +283,7 @@ impl ShellApp {
             overview_panel_entity: None,
             settings_window: None,
             settings_entity: None,
+            notifications_window: None,
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
                 crate::services::wallpaper::load_settings(),
             ),
@@ -392,8 +394,51 @@ impl ShellApp {
         }
     }
 
-    /// Toggle the notifications panel (no-op for now; history window pending).
-    pub fn toggle_notifications_panel(&mut self, _cx: &mut Context<Self>) {}
+    /// Toggle the notifications history window.
+    pub fn toggle_notifications_panel(&mut self, cx: &mut Context<Self>) {
+        if self.notifications_window.is_some() {
+            if let Some(handle) = self.notifications_window.take() {
+                let _ = handle;
+            }
+            self.notifications_window = None;
+            cx.notify();
+        } else {
+            self.show_notifications(cx);
+        }
+    }
+
+    fn show_notifications(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.notifications_window.take() {
+            let _ = handle;
+        }
+        let shell_entity = cx.entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(300.), px(200.)),
+                size(px(400.), px(300.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some("Notifications".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+        let shell_for_open = shell_entity.clone();
+        match cx.open_window(options, move |_window, cx| {
+            cx.new(|_cx| NotificationsView {
+                shell: shell_for_open.clone(),
+            })
+        }) {
+            Ok(handle) => {
+                self.notifications_window = Some(handle.into());
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open notifications window: {error:#}");
+            }
+        }
+        cx.notify();
+    }
 
     /// Adjust brightness by delta (positive = up, negative = down).
     pub fn adjust_brightness(&mut self, delta: i8) {
@@ -401,7 +446,8 @@ impl ShellApp {
         if let Some(dev) = devices.first() {
             let current = self.brightness_level.unwrap_or(dev.percentage());
             let new_pct = (current as i16 + delta as i16).clamp(0, 100) as u8;
-            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct) {
+            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct)
+            {
                 match crate::services::backlight::write_level(&dev.name, level) {
                     Ok(()) => {
                         self.brightness_level = Some(new_pct);
@@ -1862,5 +1908,49 @@ pub fn open_smoke_window(cx: &mut App) {
     if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| cx.new(ShellApp::new)) {
         eprintln!("failed to open rshell window: {error:#}");
         std::process::exit(1);
+    }
+}
+
+/// Simple notifications history view.
+pub struct NotificationsView {
+    shell: Entity<ShellApp>,
+}
+
+impl gpui_kit::Render for NotificationsView {
+    fn render(
+        &mut self,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        let shell = self.shell.read(cx);
+        let count = shell.notification_unread_count();
+        let mut list = gpui_kit::div().flex().flex_col().gap_2();
+        // Show count
+        list = list.child(gpui_kit::div().child(format!("Unread: {}", count)));
+        // Dismiss all button
+        let shell_entity = self.shell.clone();
+        let on_dismiss_all = cx.listener(move |_view, _, _, cx| {
+            shell_entity.update(cx, |shell, _cx| {
+                shell
+                    .notification_coordinator
+                    .lock()
+                    .unwrap()
+                    .state_mut()
+                    .mark_all_read();
+            });
+            cx.notify();
+        });
+        list = list.child(
+            gpui_kit::div()
+                .id("dismiss-all")
+                .px_2()
+                .py_1()
+                .rounded(gpui_kit::px(4.0))
+                .bg(gpui_kit::rgba(0x33333333))
+                .cursor_pointer()
+                .on_click(on_dismiss_all)
+                .child("Dismiss all"),
+        );
+        gpui_kit::div().size_full().p(gpui_kit::px(8.0)).child(list)
     }
 }
