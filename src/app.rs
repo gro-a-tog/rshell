@@ -82,8 +82,7 @@ pub struct ShellApp {
     keyboard_layout: Option<String>,
     device_state: crate::services::device_state::DeviceServiceState,
     last_volume: Option<u8>,
-    volume_rx:
-        Option<std::sync::mpsc::Receiver<Result<crate::services::volume::VolumeReading, String>>>,
+    volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd_message: Option<String>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
@@ -194,19 +193,13 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
-            // Startup: spawn volume worker thread.
+            // Startup: spawn serialized volume worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    loop {
-                        let result = crate::services::volume::read_default();
-                        if tx.send(result).is_err() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                    }
-                });
-                shell.volume_rx = Some(rx);
+                let worker = crate::services::volume_worker::VolumeWorker::spawn();
+                let _ = worker
+                    .cmd_tx
+                    .send(crate::services::volume_worker::VolumeCommand::Read);
+                shell.volume_worker = Some(worker);
             });
 
             // Startup: apply saved static wallpaper if configured.
@@ -240,33 +233,32 @@ impl ShellApp {
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
                     // Poll volume worker (non-blocking).
-                    if let Some(rx) = &shell.volume_rx {
-                        while let Ok(result) = rx.try_recv() {
+                    if let Some(worker) = &shell.volume_worker {
+                        while let Ok(result) = worker.result_rx.try_recv() {
+                            let is_adjusted = matches!(
+                                result,
+                                crate::services::volume_worker::VolumeResult::Adjusted(_)
+                            );
                             match result {
-                                Ok(reading) => {
-                                    let pct = reading.percentage();
+                                crate::services::volume_worker::VolumeResult::Reading(r)
+                                | crate::services::volume_worker::VolumeResult::Adjusted(r) => {
+                                    let pct = r.percentage();
                                     shell
                                         .device_state
                                         .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
                                     shell
                                         .device_state
-                                        .set_muted("@DEFAULT_AUDIO_SINK@", reading.muted);
-                                    let mute_changed = shell
-                                        .device_state
-                                        .volume("@DEFAULT_AUDIO_SINK@")
-                                        .map(|v| v.is_muted())
-                                        != Some(reading.muted);
-                                    if shell.last_volume != Some(pct) || mute_changed {
-                                        shell.last_volume = Some(pct);
-                                        cx.notify();
+                                        .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
+                                    shell.last_volume = Some(pct);
+                                    if is_adjusted {
+                                        shell.osd_message = Some(format!("Volume {}%", pct));
                                     }
+                                    cx.notify();
                                 }
-                                Err(_) => {
+                                crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
-                                    if shell.last_volume.is_some() {
-                                        shell.last_volume = None;
-                                        cx.notify();
-                                    }
+                                    shell.osd_message = Some(format!("Volume error: {}", e));
+                                    cx.notify();
                                 }
                             }
                         }
@@ -386,7 +378,7 @@ impl ShellApp {
             keyboard_layout: None,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
-            volume_rx: None,
+            volume_worker: None,
             osd_message: None,
             keyboard_name: None,
             last_notification_revision: 0,
@@ -581,24 +573,10 @@ impl ShellApp {
     }
 
     pub fn adjust_volume(&mut self, delta: i8) {
-        if let Some(vol) = self.device_state.volume("@DEFAULT_AUDIO_SINK@") {
-            let raw = vol.volume;
-            let new_pct = (raw as i16 + delta as i16).clamp(0, 100) as u8;
-            let (tx, rx) = std::sync::mpsc::channel();
-            let target = new_pct;
-            std::thread::spawn(move || {
-                let result = std::process::Command::new("wpctl")
-                    .args([
-                        "set-volume",
-                        "@DEFAULT_AUDIO_SINK@",
-                        &format!("{}%", target),
-                    ])
-                    .status();
-                let _ = tx.send((target, result));
-            });
-            // Poll result in background; OSD updated on next volume readback.
-            let _ = rx;
-            self.osd_message = Some(format!("Volume {}%", new_pct));
+        if let Some(worker) = &self.volume_worker {
+            let _ = worker
+                .cmd_tx
+                .send(crate::services::volume_worker::VolumeCommand::Adjust(delta));
         }
     }
 
