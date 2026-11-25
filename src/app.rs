@@ -70,8 +70,7 @@ pub struct ShellApp {
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
-    #[allow(dead_code)]
-    wallpaper_settings: crate::services::wallpaper::WallpaperSettings,
+    wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
     overview_window: Option<WindowId>,
     overview_identifier: Option<String>,
     /// Capture instance counter, incremented on every capture start or
@@ -170,7 +169,9 @@ impl ShellApp {
             overview_panel_entity: None,
             settings_window: None,
             settings_entity: None,
-            wallpaper_settings: crate::services::wallpaper::load_settings(),
+            wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
+                crate::services::wallpaper::load_settings(),
+            ),
             overview_window: None,
             overview_identifier: None,
             capture_instance: 0,
@@ -312,6 +313,41 @@ impl ShellApp {
     fn hide_settings(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
         cx.notify();
+    }
+
+    /// Apply a static wallpaper image path. Returns the generation number.
+    pub fn apply_wallpaper_static(&mut self, path: String) -> u64 {
+        self.wallpaper_runtime.apply_static(path)
+    }
+
+    /// Apply slideshow settings. Returns Ok(generation) on validation success.
+    pub fn apply_wallpaper_slideshow(
+        &mut self,
+        folder: String,
+        interval: u64,
+    ) -> Result<u64, String> {
+        self.wallpaper_runtime.apply_slideshow(folder, interval)
+    }
+
+    /// Poll wallpaper worker results and persist on success.
+    pub fn poll_wallpaper_results(&mut self) {
+        if let Some(result) = self.wallpaper_runtime.poll_results() {
+            match result {
+                crate::services::wallpaper_runtime::ApplyResult::Success { .. } => {
+                    // Persist accepted settings
+                    let _ = self.wallpaper_runtime.save();
+                }
+                crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
+                    eprintln!("rshell: wallpaper apply failed: {msg}");
+                }
+            }
+        }
+    }
+
+    /// Whether the wallpaper slideshow is active.
+    #[allow(dead_code)]
+    pub fn wallpaper_slideshow_active(&self) -> bool {
+        self.wallpaper_runtime.slideshow_active
     }
 
     /// Close the settings window.
@@ -1053,12 +1089,22 @@ impl Render for OverviewPanel {
 /// Renders a Meniscus-styled settings window with a Wallpaper page.
 pub struct SettingsPanel {
     shell: Entity<ShellApp>,
+    static_path: String,
+    slideshow_folder: String,
+    interval: String,
+    status: Option<String>,
 }
 
 impl SettingsPanel {
     pub fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
-        let _ = cx;
-        Self { shell }
+        let settings = shell.read(cx).wallpaper_runtime.settings().clone();
+        Self {
+            shell,
+            static_path: settings.static_path.unwrap_or_default(),
+            slideshow_folder: settings.slideshow_folder.unwrap_or_default(),
+            interval: settings.interval_seconds.to_string(),
+            status: None,
+        }
     }
 }
 
@@ -1066,6 +1112,38 @@ impl Render for SettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.shell.read(cx).tokens().clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
+
+        let on_apply_static = {
+            let shell = self.shell.clone();
+            let path = self.static_path.clone();
+            cx.listener(move |panel, _, _, cx| {
+                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static(path.clone()));
+                shell.update(cx, |app, _| app.poll_wallpaper_results());
+                panel.status = Some("Applied static wallpaper".to_owned());
+                cx.notify();
+            })
+        };
+
+        let on_apply_slideshow = {
+            let shell = self.shell.clone();
+            let folder = self.slideshow_folder.clone();
+            let interval_str = self.interval.clone();
+            cx.listener(move |panel, _, _, cx| {
+                let interval: u64 = interval_str.parse().unwrap_or(0);
+                match shell.update(cx, |app, _| {
+                    app.apply_wallpaper_slideshow(folder.clone(), interval)
+                }) {
+                    Ok(_) => {
+                        shell.update(cx, |app, _| app.poll_wallpaper_results());
+                        panel.status = Some("Applied slideshow".to_owned());
+                    }
+                    Err(e) => {
+                        panel.status = Some(format!("Error: {e}"));
+                    }
+                }
+                cx.notify();
+            })
+        };
 
         div()
             .size_full()
@@ -1085,13 +1163,74 @@ impl Render for SettingsPanel {
                 div()
                     .text_color(secondary)
                     .text_size(px(13.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Wallpaper"),
             )
             .child(
                 div()
-                    .text_color(ink)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(ink).text_size(px(12.0)).child(format!(
+                        "Static path: {}",
+                        if self.static_path.is_empty() {
+                            "(none)"
+                        } else {
+                            &self.static_path
+                        }
+                    )))
+                    .child(
+                        div()
+                            .id("apply-static")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(materials::focus_color(&tokens))
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_apply_static)
+                            .child("Apply Static"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(ink).text_size(px(12.0)).child(format!(
+                        "Slideshow folder: {}",
+                        if self.slideshow_folder.is_empty() {
+                            "(none)"
+                        } else {
+                            &self.slideshow_folder
+                        }
+                    )))
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child(format!("Interval: {}s", self.interval)),
+                    )
+                    .child(
+                        div()
+                            .id("apply-slideshow")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(materials::focus_color(&tokens))
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_apply_slideshow)
+                            .child("Apply Slideshow"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(secondary)
                     .text_size(px(12.0))
-                    .child("Static image path and slideshow settings are managed via the wallpaper service."),
+                    .child(self.status.clone().unwrap_or_else(|| "Ready".to_owned())),
             )
     }
 }
