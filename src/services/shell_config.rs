@@ -86,6 +86,8 @@ pub struct ShellSettings {
     pub show_tray: bool,
     pub show_dock: bool,
     pub show_launcher: bool,
+    /// Keep a bounded clipboard history in memory and show its shell entry point.
+    pub clipboard_history: bool,
 }
 
 impl Default for ShellSettings {
@@ -103,6 +105,7 @@ impl Default for ShellSettings {
             show_tray: true,
             show_dock: true,
             show_launcher: true,
+            clipboard_history: false,
         }
     }
 }
@@ -288,6 +291,7 @@ mod tests {
     fn default_config_is_valid() {
         let config = ShellConfig::default();
         assert!(config.validate().is_ok());
+        assert!(!config.shell.clipboard_history);
     }
 
     #[test]
@@ -312,6 +316,7 @@ mod tests {
     fn a_saved_config_without_a_bar_output_uses_automatic_placement() {
         let config: ShellConfig = serde_json::from_str("{}").expect("parse config");
         assert_eq!(config.shell.bar_output, None);
+        assert!(!config.shell.clipboard_history);
         assert!(config.validate().is_ok());
     }
 
@@ -340,6 +345,7 @@ mod tests {
         config.shell.date_display = DateDisplay::Long;
         config.shell.bar_output = Some("DP-2".to_owned());
         config.shell.show_dock = false;
+        config.shell.clipboard_history = true;
         config.appearance.high_contrast = true;
         save_to_path(&config, &path).expect("save config");
         let loaded = load_from_path(&path).expect("load config");

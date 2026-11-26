@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
-    Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell, prelude::*, px,
-    rgba, size,
+    FocusHandle, Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Subscription,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell,
+    prelude::*, px, rgba, size,
 };
 use uuid::Uuid;
 
@@ -73,6 +73,17 @@ pub struct ShellApp {
     settings_entity: Option<Entity<SettingsPanel>>,
     notifications_window: Option<AnyWindowHandle>,
     notifications_entity: Option<Entity<NotificationsView>>,
+    /// The optional Wayland clipboard selection worker.
+    clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
+    /// Bounded clipboard entries kept only in memory.
+    clipboard_history: crate::services::clipboard_history::ClipboardHistory,
+    /// Current clipboard service status.
+    clipboard_status: crate::services::clipboard_history::ClipboardStatus,
+    /// Whether a worker clear is waiting for its ordered acknowledgement.
+    clipboard_clear_pending: bool,
+    /// The clipboard history window, when it is open.
+    clipboard_window: Option<AnyWindowHandle>,
+    clipboard_entity: Option<Entity<ClipboardHistoryView>>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
     /// Whether the current wallpaper apply was initiated by the user (via
     /// Settings). Only user applies persist and update Settings status.
@@ -228,6 +239,13 @@ impl ShellApp {
                     Some(crate::services::app_launcher::LauncherWorker::spawn());
             });
 
+            // Startup: spawn the clipboard worker only when the user opted in.
+            let _ = weak.update(cx, |shell, _cx| {
+                if shell.shell_config.shell.clipboard_history {
+                    shell.start_clipboard_worker();
+                }
+            });
+
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::mpris_worker::MediaWorker::spawn();
@@ -301,11 +319,19 @@ impl ShellApp {
                                 let appearance = config.appearance;
                                 let clock_format = config.shell.clock_format;
                                 let bar_output = config.shell.bar_output.clone();
+                                let clipboard_enabled = config.shell.clipboard_history;
+                                let was_clipboard_enabled =
+                                    shell.shell_config.shell.clipboard_history;
                                 shell.shell_config = config;
                                 shell.tokens.preferences = appearance.to_preferences();
                                 shell.time = top_bar::current_time_with(clock_format);
                                 shell.preferred_output = bar_output;
                                 shell.sync_bar_output(cx);
+                                if clipboard_enabled && !was_clipboard_enabled {
+                                    shell.start_clipboard_worker();
+                                } else if !clipboard_enabled && was_clipboard_enabled {
+                                    shell.stop_clipboard_worker(cx);
+                                }
                                 if let Some(entity) = &shell.settings_entity {
                                     entity.update(cx, |panel, cx| {
                                         panel.pending = false;
@@ -427,6 +453,56 @@ impl ShellApp {
                                 cx.notify();
                             }
                         }
+                    }
+                    // Poll the optional clipboard worker (non-blocking).
+                    let clipboard_results: Vec<
+                        crate::services::clipboard_worker::ClipboardWorkerResult,
+                    > = shell
+                        .clipboard_worker
+                        .as_ref()
+                        .map(|worker| {
+                            let mut results = Vec::new();
+                            while let Ok(result) = worker.result_rx.try_recv() {
+                                results.push(result);
+                            }
+                            results
+                        })
+                        .unwrap_or_default();
+                    for result in clipboard_results {
+                        match result {
+                            crate::services::clipboard_worker::ClipboardWorkerResult::Ready => {
+                                shell.clipboard_status =
+                                    crate::services::clipboard_history::ClipboardStatus::Ready;
+                            }
+                            crate::services::clipboard_worker::ClipboardWorkerResult::Text(text) => {
+                                if !shell.clipboard_clear_pending {
+                                    shell.clipboard_history.insert(text);
+                                }
+                                shell.clipboard_status =
+                                    crate::services::clipboard_history::ClipboardStatus::Ready;
+                            }
+                            crate::services::clipboard_worker::ClipboardWorkerResult::Cleared => {
+                                shell.clipboard_history.clear();
+                                shell.clipboard_clear_pending = false;
+                            }
+                            crate::services::clipboard_worker::ClipboardWorkerResult::TransferFailed(
+                                error,
+                            ) => {
+                                shell.clipboard_status =
+                                    crate::services::clipboard_history::ClipboardStatus::TransferFailed(error);
+                            }
+                            crate::services::clipboard_worker::ClipboardWorkerResult::Unavailable(
+                                error,
+                            ) => {
+                                shell.clipboard_clear_pending = false;
+                                shell.clipboard_status =
+                                    crate::services::clipboard_history::ClipboardStatus::Unavailable(error);
+                            }
+                        }
+                        if let Some(entity) = &shell.clipboard_entity {
+                            entity.update(cx, |_view, cx| cx.notify());
+                        }
+                        cx.notify();
                     }
                     // Poll media worker (non-blocking).
                     if let Some(worker) = &shell.media_worker {
@@ -638,6 +714,16 @@ impl ShellApp {
             settings_entity: None,
             notifications_window: None,
             notifications_entity: None,
+            clipboard_worker: None,
+            clipboard_history: crate::services::clipboard_history::ClipboardHistory::default(),
+            clipboard_status: if shell_config.shell.clipboard_history {
+                crate::services::clipboard_history::ClipboardStatus::Starting
+            } else {
+                crate::services::clipboard_history::ClipboardStatus::Disabled
+            },
+            clipboard_clear_pending: false,
+            clipboard_window: None,
+            clipboard_entity: None,
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
                 crate::services::wallpaper::load_settings(),
             ),
@@ -822,6 +908,135 @@ impl ShellApp {
             }
         }
         cx.notify();
+    }
+
+    /// The bounded in-memory clipboard history.
+    pub fn clipboard_history(&self) -> &crate::services::clipboard_history::ClipboardHistory {
+        &self.clipboard_history
+    }
+
+    /// The current clipboard service status.
+    pub fn clipboard_status(&self) -> &crate::services::clipboard_history::ClipboardStatus {
+        &self.clipboard_status
+    }
+
+    /// Whether the user enabled clipboard history.
+    pub fn clipboard_history_enabled(&self) -> bool {
+        self.shell_config.shell.clipboard_history
+    }
+
+    /// Start the compositor clipboard worker after the user opts in.
+    fn start_clipboard_worker(&mut self) {
+        if self.clipboard_worker.is_some() {
+            return;
+        }
+        self.clipboard_worker = Some(crate::services::clipboard_worker::ClipboardWorker::spawn());
+        self.clipboard_status = crate::services::clipboard_history::ClipboardStatus::Starting;
+        self.clipboard_clear_pending = false;
+    }
+
+    /// Stop the clipboard worker and erase every in-memory entry.
+    fn stop_clipboard_worker(&mut self, cx: &mut Context<Self>) {
+        self.clipboard_worker.take();
+        self.clipboard_history.clear();
+        self.clipboard_status = crate::services::clipboard_history::ClipboardStatus::Disabled;
+        self.clipboard_clear_pending = false;
+        self.close_clipboard_history(cx);
+    }
+
+    /// Toggle the clipboard history window.
+    pub fn toggle_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard_window.is_some() {
+            self.close_clipboard_history(cx);
+        } else if self.clipboard_history_enabled() {
+            self.show_clipboard_history(cx);
+        } else {
+            self.osd.set("Clipboard history is disabled");
+        }
+    }
+
+    /// Show the clipboard history window.
+    fn show_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        self.close_clipboard_history(cx);
+        let shell_entity = cx.entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(240.), px(160.)),
+                size(px(440.), px(380.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some("Clipboard History".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<ClipboardHistoryView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured2 = captured.clone();
+        let shell_for_open = shell_entity.clone();
+        let tokens_snapshot = self.tokens().clone();
+        match cx.open_window(options, move |window, cx| {
+            let entity = cx.new(|cx| {
+                ClipboardHistoryView::new(
+                    shell_for_open.clone(),
+                    window,
+                    cx,
+                    tokens_snapshot.clone(),
+                )
+            });
+            *captured2.borrow_mut() = Some(entity.clone());
+            entity
+        }) {
+            Ok(handle) => {
+                self.clipboard_window = Some(handle.into());
+                self.clipboard_entity = captured.borrow().clone();
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open clipboard history window: {error:#}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Close the clipboard history window.
+    fn close_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.clipboard_window.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        self.clipboard_entity = None;
+    }
+
+    /// Clear every in-memory clipboard entry.
+    pub fn clear_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        self.clipboard_history.clear();
+        self.clipboard_clear_pending = self.clipboard_worker.as_ref().is_some_and(|worker| {
+            worker
+                .cmd_tx
+                .send(crate::services::clipboard_worker::ClipboardWorkerCommand::Clear)
+                .is_ok()
+        });
+        if let Some(entity) = &self.clipboard_entity {
+            entity.update(cx, |_view, cx| cx.notify());
+        }
+        self.osd.set("Clipboard history cleared");
+        cx.notify();
+    }
+
+    /// Copy one history entry back to the compositor clipboard.
+    pub fn copy_clipboard_entry(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self
+            .clipboard_history
+            .entries()
+            .nth(index)
+            .map(|entry| entry.text().to_owned())
+        else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        self.osd.set("Clipboard entry copied");
+        cx.notify();
+        true
     }
 
     /// Adjust brightness by delta (positive = up, negative = down).
@@ -2322,7 +2537,14 @@ impl Render for SettingsPanel {
                             .child("Shell"),
                     ),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("settings-body")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(
                 div()
                     .text_color(secondary)
@@ -2791,6 +3013,7 @@ impl SettingsPanel {
         let show_tray = self.shell_settings.show_tray;
         let show_dock = self.shell_settings.show_dock;
         let show_launcher = self.shell_settings.show_launcher;
+        let clipboard_history = self.shell_settings.clipboard_history;
 
         let on_toggle_keyboard_layout = cx.listener(move |panel, _, _, cx| {
             panel.shell_settings.show_keyboard_layout = !show_keyboard_layout;
@@ -2822,6 +3045,10 @@ impl SettingsPanel {
         });
         let on_toggle_launcher = cx.listener(move |panel, _, _, cx| {
             panel.shell_settings.show_launcher = !show_launcher;
+            cx.notify();
+        });
+        let on_toggle_clipboard_history = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.clipboard_history = !clipboard_history;
             cx.notify();
         });
 
@@ -2986,6 +3213,13 @@ impl SettingsPanel {
                 "Launcher button",
                 self.shell_settings.show_launcher,
                 on_toggle_launcher,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Clipboard history (in memory only)",
+                self.shell_settings.clipboard_history,
+                on_toggle_clipboard_history,
                 ink,
                 secondary,
             ))
@@ -3275,6 +3509,267 @@ impl OsdState {
     pub fn clear(&mut self) {
         self.message = None;
         self.expires_at = None;
+    }
+}
+
+/// Clipboard history window.
+///
+/// The view keeps its selection in memory and uses the platform clipboard for
+/// the copy action. Up and Down select entries, Enter copies the selected
+/// entry, Delete clears the history, and Escape closes the window.
+pub struct ClipboardHistoryView {
+    shell: Entity<ShellApp>,
+    tokens: crate::theme::Tokens,
+    selected_index: usize,
+    focus_handle: FocusHandle,
+    /// Keeps the keyboard interception alive while the window is open.
+    _key_subscription: Subscription,
+}
+
+/// Keyboard actions owned by the clipboard history window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClipboardKey {
+    Down,
+    Up,
+    Enter,
+    Escape,
+    Clear,
+}
+
+impl ClipboardKey {
+    fn from_key(key: &str) -> Option<Self> {
+        match key.to_ascii_lowercase().as_str() {
+            "down" | "arrowdown" => Some(Self::Down),
+            "up" | "arrowup" => Some(Self::Up),
+            "enter" | "return" => Some(Self::Enter),
+            "escape" | "esc" => Some(Self::Escape),
+            "delete" => Some(Self::Clear),
+            _ => None,
+        }
+    }
+}
+
+impl ClipboardHistoryView {
+    fn new(
+        shell: Entity<ShellApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tokens: crate::theme::Tokens,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let weak_view = cx.weak_entity();
+        let focused = focus_handle.clone();
+        let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            if !focused.is_focused(window) {
+                return;
+            }
+            let Some(key) = ClipboardKey::from_key(&event.keystroke.key) else {
+                return;
+            };
+            let handled = weak_view
+                .update(cx, |view, cx| view.handle_key(key, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        Self {
+            shell,
+            tokens,
+            selected_index: 0,
+            focus_handle,
+            _key_subscription: key_subscription,
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.shell.read(cx).clipboard_history().len();
+        self.selected_index = next_selection_index(self.selected_index, len, delta);
+    }
+
+    fn copy_selected(&mut self, cx: &mut Context<Self>) {
+        let index = self.selected_index;
+        self.shell.update(cx, |shell, cx| {
+            shell.copy_clipboard_entry(index, cx);
+        });
+    }
+
+    fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.selected_index = 0;
+        self.shell.update(cx, |shell, cx| {
+            shell.clear_clipboard_history(cx);
+        });
+    }
+
+    fn request_close(&self, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell.update(cx, |shell, cx| shell.close_clipboard_history(cx));
+        });
+    }
+
+    fn handle_key(&mut self, key: ClipboardKey, cx: &mut Context<Self>) -> bool {
+        match key {
+            ClipboardKey::Down => self.move_selection(1, cx),
+            ClipboardKey::Up => self.move_selection(-1, cx),
+            ClipboardKey::Enter => self.copy_selected(cx),
+            ClipboardKey::Escape => self.request_close(cx),
+            ClipboardKey::Clear => self.clear_history(cx),
+        }
+        cx.notify();
+        true
+    }
+}
+
+impl Focusable for ClipboardHistoryView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for ClipboardHistoryView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.tokens.clone();
+        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (entries, status, enabled) = {
+            let shell = self.shell.read(cx);
+            let entries: Vec<String> = shell
+                .clipboard_history()
+                .entries()
+                .map(|entry| entry.preview(120))
+                .collect();
+            (
+                entries,
+                shell.clipboard_status().clone(),
+                shell.clipboard_history_enabled(),
+            )
+        };
+        if self.selected_index >= entries.len() {
+            self.selected_index = entries.len().saturating_sub(1);
+        }
+
+        let mut list = div()
+            .id("clipboard-history-list")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        if !enabled {
+            list = list.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child("Clipboard history is disabled"),
+            );
+        } else if entries.is_empty() {
+            list = list.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child("No clipboard entries"),
+            );
+        }
+
+        for (index, preview) in entries.iter().enumerate() {
+            let selected = index == self.selected_index;
+            let state = if selected {
+                ControlState::Focused
+            } else {
+                ControlState::Resting
+            };
+            let (background, border, text) =
+                materials::resolve_style(state, MaterialType::Utility, &tokens);
+            let (hover_background, _, _) =
+                materials::resolve_style(ControlState::Hovered, MaterialType::Utility, &tokens);
+            let shell_entity = self.shell.clone();
+            let on_copy = cx.listener(move |_view, _, _, cx| {
+                shell_entity.update(cx, |shell, cx| {
+                    shell.copy_clipboard_entry(index, cx);
+                });
+            });
+            let mut row = div()
+                .id(format!("clipboard-entry-{index}"))
+                .px_2()
+                .py_1()
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .bg(background)
+                .text_color(text)
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_background))
+                .on_click(on_copy)
+                .child(preview.clone());
+            if let Some(border) = border {
+                row = row.border_1().border_color(border);
+            }
+            list = list.child(row);
+        }
+
+        let shell_entity = self.shell.clone();
+        let on_clear = cx.listener(move |_view, _, _, cx| {
+            shell_entity.update(cx, |shell, cx| {
+                shell.clear_clipboard_history(cx);
+            });
+        });
+        let clear_button = div()
+            .id("clear-clipboard-history")
+            .px_2()
+            .py_1()
+            .rounded(px(4.0))
+            .bg(rgba(0x33333333))
+            .text_color(ink)
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .on_click(on_clear)
+            .child("Clear history");
+
+        div()
+            .size_full()
+            .bg(materials::bar_background(&tokens))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(18.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Clipboard History"),
+            )
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(11.0))
+                    .child(format!("{} entries • {}", entries.len(), status.label())),
+            )
+            .child(
+                div().text_color(secondary).text_size(px(11.0)).child(
+                    status
+                        .detail()
+                        .unwrap_or("Stored only in memory")
+                        .to_owned(),
+                ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_color(secondary)
+                            .text_size(px(11.0))
+                            .child("Up/Down select • Enter copy • Delete clear • Escape close"),
+                    )
+                    .child(clear_button),
+            )
     }
 }
 
@@ -3716,6 +4211,16 @@ mod tests {
         assert_eq!(LauncherKey::from_key("ENTER"), Some(LauncherKey::Enter));
         assert_eq!(LauncherKey::from_key("Escape"), Some(LauncherKey::Escape));
         assert_eq!(LauncherKey::from_key("a"), None);
+    }
+
+    #[test]
+    fn clipboard_keys_are_normalized() {
+        assert_eq!(ClipboardKey::from_key("Down"), Some(ClipboardKey::Down));
+        assert_eq!(ClipboardKey::from_key("arrowup"), Some(ClipboardKey::Up));
+        assert_eq!(ClipboardKey::from_key("ENTER"), Some(ClipboardKey::Enter));
+        assert_eq!(ClipboardKey::from_key("Escape"), Some(ClipboardKey::Escape));
+        assert_eq!(ClipboardKey::from_key("Delete"), Some(ClipboardKey::Clear));
+        assert_eq!(ClipboardKey::from_key("a"), None);
     }
 
     #[test]

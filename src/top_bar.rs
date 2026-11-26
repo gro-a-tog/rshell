@@ -126,6 +126,11 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 div().into_any_element()
             })
             .child(render_notification_badge(shell, cx))
+            .child(if settings.clipboard_history {
+                render_clipboard_button(shell, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .child(render_settings_button(shell, cx))
             .child(render_status(
                 status,
@@ -536,6 +541,41 @@ fn render_notification_badge(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
 
     div()
         .id("notification-badge")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label)
+}
+
+/// Render the clipboard history button.
+fn render_clipboard_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let count = shell.clipboard_history().len();
+    let label = match shell.clipboard_status() {
+        crate::services::clipboard_history::ClipboardStatus::Unavailable(_) => {
+            "Clipboard unavailable".to_owned()
+        }
+        crate::services::clipboard_history::ClipboardStatus::Starting => {
+            "Clipboard starting".to_owned()
+        }
+        _ if count > 0 => format!("Clipboard {count}"),
+        _ => "Clipboard".to_owned(),
+    };
+
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.toggle_clipboard_history(cx);
+        cx.notify();
+    });
+
+    div()
+        .id("clipboard-button")
         .h(px(CHIP_HEIGHT))
         .px_2()
         .rounded(px(CHIP_RADIUS))
