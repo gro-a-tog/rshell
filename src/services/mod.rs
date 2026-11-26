@@ -21,6 +21,7 @@ pub mod mpris_worker;
 pub mod notification_state;
 pub mod output_router;
 pub mod overview_state;
+pub mod popup_backdrop;
 pub mod session;
 pub mod shell_config;
 pub mod state_sync;

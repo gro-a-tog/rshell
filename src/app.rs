@@ -115,31 +115,21 @@ fn defer_window_open<V: Render + 'static>(
         if !request.is_active() {
             return;
         }
-        let popup = Rc::new(Cell::new(None));
-        let backdrops = if matches!(&options.kind, gpui_kit::WindowKind::LayerShell(layer)
+        let dismiss_outside = matches!(&options.kind, gpui_kit::WindowKind::LayerShell(layer)
             if layer.layer == layer_shell::Layer::Overlay
-                && layer.keyboard_interactivity == layer_shell::KeyboardInteractivity::Exclusive)
-        {
-            open_popup_backdrops(cx, &shell, &popup)
-        } else {
-            Vec::new()
-        };
+                && layer.keyboard_interactivity == layer_shell::KeyboardInteractivity::Exclusive);
         match cx.open_window(options, build_root_view) {
             Ok(handle) => {
                 let handle = AnyWindowHandle::from(handle);
-                popup.set(Some(handle));
                 shell.update(cx, |shell, cx| {
-                    if !backdrops.is_empty() {
-                        shell.popup_backdrops.insert(handle, backdrops);
+                    if dismiss_outside {
+                        shell.watch_outside_click(handle, cx);
                     }
                     on_open(shell, handle);
                     cx.notify();
                 });
             }
             Err(error) => {
-                for window in backdrops {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
                 eprintln!("rshell: failed to open {label} window: {error:#}");
                 shell.update(cx, |shell, cx| {
                     on_error(shell);
@@ -148,65 +138,6 @@ fn defer_window_open<V: Render + 'static>(
             }
         }
     });
-}
-
-/// Place transparent click targets behind the popup on every output.
-fn open_popup_backdrops(
-    cx: &mut App,
-    shell: &Entity<ShellApp>,
-    popup: &Rc<Cell<Option<AnyWindowHandle>>>,
-) -> Vec<AnyWindowHandle> {
-    cx.displays()
-        .into_iter()
-        .filter_map(|display| {
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(display.bounds())),
-                display_id: Some(display.id()),
-                titlebar: None,
-                focus: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                    namespace: "rshell-popup-backdrop".to_owned(),
-                    layer: layer_shell::Layer::Overlay,
-                    anchor: layer_shell::Anchor::all(),
-                    exclusive_zone: Some(px(-1.)),
-                    keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            let shell = shell.downgrade();
-            let popup = popup.clone();
-            match cx.open_window(options, |_, cx| cx.new(|_| PopupBackdrop { shell, popup })) {
-                Ok(handle) => Some(handle.into()),
-                Err(error) => {
-                    eprintln!("rshell: failed to open popup backdrop: {error:#}");
-                    None
-                }
-            }
-        })
-        .collect()
-}
-
-struct PopupBackdrop {
-    shell: gpui_kit::WeakEntity<ShellApp>,
-    popup: Rc<Cell<Option<AnyWindowHandle>>>,
-}
-
-impl Render for PopupBackdrop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("dismiss-popup")
-            .size_full()
-            .on_any_mouse_down(cx.listener(|backdrop, _, _, cx| {
-                if let Some(popup) = backdrop.popup.get() {
-                    let shell = backdrop.shell.clone();
-                    cx.defer(move |cx| {
-                        let _ = shell.update(cx, |shell, cx| shell.dismiss_popup(popup, cx));
-                    });
-                }
-            }))
-    }
 }
 
 /// The rshell application root.
@@ -228,7 +159,7 @@ pub struct ShellApp {
     settings_entity: Option<Entity<SettingsPanel>>,
     /// The pending Settings window request, if any.
     settings_window_request: Option<DeferredWindowRequest>,
-    popup_backdrops: HashMap<AnyWindowHandle, Vec<AnyWindowHandle>>,
+    popup_backdrops: HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
     system_menu_window: Option<AnyWindowHandle>,
     system_menu_request: Option<DeferredWindowRequest>,
     system_scroll: system_menu::SystemScroll,
@@ -1225,11 +1156,24 @@ impl ShellApp {
         }
     }
 
-    fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
-        let _ = popup.update(cx, |_, window, _| window.remove_window());
-        for window in self.popup_backdrops.remove(&popup).into_iter().flatten() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+    fn watch_outside_click(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        match crate::services::popup_backdrop::PopupBackdrop::start() {
+            Ok((backdrop, events)) => {
+                self.popup_backdrops.insert(popup, backdrop);
+                cx.spawn(async move |weak, cx| {
+                    if events.recv().await.is_ok() {
+                        let _ = weak.update(cx, |shell, cx| shell.dismiss_popup(popup, cx));
+                    }
+                })
+                .detach();
+            }
+            Err(error) => eprintln!("rshell: failed to start popup backdrop: {error:#}"),
         }
+    }
+
+    fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        self.popup_backdrops.remove(&popup);
+        let _ = popup.update(cx, |_, window, _| window.remove_window());
     }
 
     fn configure_frost_overlay(
