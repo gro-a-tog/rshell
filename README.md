@@ -6,16 +6,22 @@ rshell is a personal GPUI desktop shell for Hyprland. It uses the Meniscus desig
 
 rshell implements a GPUI-based desktop shell with:
 
-- Top bar with clock and overview toggle
-- Settings window with Wallpaper/Appearance/Shell pages
-- Wallpaper: static image and slideshow modes with Apply/persistence
-- Background layer-shell surfaces per output
-- Unix command socket CLI (`rshell ping`, `rshell settings`)
-- Overview panel with capture (fail-closed identity)
-- Meniscus design language with material tokens
+- Layer-shell top bar with workspaces, window title, clock, system status, and actions
+- Settings pages for Wallpaper, Appearance, and Shell configuration
+- Static wallpaper and slideshow modes with fit, shuffle, interval, pause, and persistence controls
+- XDG application launcher with icons, ranked search, keyboard controls, and terminal launches
+- Dock grouping for running windows with compositor activation requests
+- StatusNotifier registration, tray entries, and action handling
+- Notification history with unread state, dismissal, and a history window
+- Opt-in clipboard history stored only in memory
+- MPRIS metadata and playback controls, plus battery, volume, brightness, and backlight status
+- Runtime diagnostics for the compositor connection, outputs, service state, available features, and recent failures
+- Private Unix command socket with `rshell ping` and `rshell settings`
+- Overview capture that fails closed unless the compositor supplies an authoritative window identity
 
-Hyprland live acceptance (layer-shell placement, capture) remains pending
-due to unavailable compositor (seatd/logind).
+Clipboard history is disabled by default. When enabled, it keeps at most 32 text entries of at most 256 KiB each. It uses a dedicated Wayland `ext-data-control-v1` worker and never writes clipboard contents to disk.
+
+The offline test suite covers startup, Settings, CLI dispatch, notifications, child-window lifecycle, and teardown. Live owner-session acceptance remains pending and is separate from the offline checks.
 
 ## Development
 
@@ -44,6 +50,18 @@ nix build
 nix run
 ```
 
+## Offline checks
+
+Run the local Rust checks:
+
+```console
+cargo fmt --all -- --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo test --locked --offline
+dbus-run-session -- cargo test --locked --offline -- --ignored
+cargo build --locked --offline
+```
+
 ## Runtime notes
 
 The ordinary GPUI window runs under Wayland GNOME.
@@ -54,6 +72,8 @@ The Linux runtime needs these native libraries:
 - X11 and XCB compatibility libraries
 - Vulkan loader, an Intel Mesa Vulkan ICD, and DRM
 - Fontconfig and Freetype
+
+Notifications, MPRIS, and StatusNotifier integration need a D-Bus session bus. Clipboard history needs a compositor that implements `ext-data-control-v1`. The shell does not start an external clipboard watcher.
 
 The Nix package pins its Mesa version and selects the Intel ICD through `VK_DRIVER_FILES`. A native Gentoo package must provide the equivalent Vulkan driver and DRM libraries from the host installation.
 
@@ -67,10 +87,10 @@ The smoke test opens the ordinary GPUI window, waits three seconds, requests a g
 
 Layer-shell surfaces require a compositor that implements `zwlr_layer_shell_v1`. Use the nested development compositor for layer-shell checks.
 
-Live overview thumbnails use a Hyprland-specific capture adapter. Static images are not treated as live captures.
+The overview does not treat matching application metadata as proof that a capture surface belongs to a window. Without an authoritative compositor identity, it reports that capture is unavailable and does not display pixels.
 
 The shell uses fonts installed on the host. It does not bundle fonts.
 
 ## Task status
 
-See [STATUS.md](STATUS.md) for the current implementation and live-acceptance state.
+See [STATUS.md](STATUS.md) for the current implementation, verification evidence, and pending live-acceptance state.
