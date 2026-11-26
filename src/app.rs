@@ -14,7 +14,7 @@
 //!   confirms it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -115,15 +115,31 @@ fn defer_window_open<V: Render + 'static>(
         if !request.is_active() {
             return;
         }
+        let popup = Rc::new(Cell::new(None));
+        let backdrops = if matches!(&options.kind, gpui_kit::WindowKind::LayerShell(layer)
+            if layer.layer == layer_shell::Layer::Overlay
+                && layer.keyboard_interactivity == layer_shell::KeyboardInteractivity::Exclusive)
+        {
+            open_popup_backdrops(cx, &shell, &popup)
+        } else {
+            Vec::new()
+        };
         match cx.open_window(options, build_root_view) {
             Ok(handle) => {
                 let handle = AnyWindowHandle::from(handle);
+                popup.set(Some(handle));
                 shell.update(cx, |shell, cx| {
+                    if !backdrops.is_empty() {
+                        shell.popup_backdrops.insert(handle, backdrops);
+                    }
                     on_open(shell, handle);
                     cx.notify();
                 });
             }
             Err(error) => {
+                for window in backdrops {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
                 eprintln!("rshell: failed to open {label} window: {error:#}");
                 shell.update(cx, |shell, cx| {
                     on_error(shell);
@@ -132,6 +148,65 @@ fn defer_window_open<V: Render + 'static>(
             }
         }
     });
+}
+
+/// Place transparent click targets behind the popup on every output.
+fn open_popup_backdrops(
+    cx: &mut App,
+    shell: &Entity<ShellApp>,
+    popup: &Rc<Cell<Option<AnyWindowHandle>>>,
+) -> Vec<AnyWindowHandle> {
+    cx.displays()
+        .into_iter()
+        .filter_map(|display| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(display.bounds())),
+                display_id: Some(display.id()),
+                titlebar: None,
+                focus: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
+                    namespace: "rshell-popup-backdrop".to_owned(),
+                    layer: layer_shell::Layer::Overlay,
+                    anchor: layer_shell::Anchor::all(),
+                    exclusive_zone: Some(px(-1.)),
+                    keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let shell = shell.downgrade();
+            let popup = popup.clone();
+            match cx.open_window(options, |_, cx| cx.new(|_| PopupBackdrop { shell, popup })) {
+                Ok(handle) => Some(handle.into()),
+                Err(error) => {
+                    eprintln!("rshell: failed to open popup backdrop: {error:#}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+struct PopupBackdrop {
+    shell: gpui_kit::WeakEntity<ShellApp>,
+    popup: Rc<Cell<Option<AnyWindowHandle>>>,
+}
+
+impl Render for PopupBackdrop {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("dismiss-popup")
+            .size_full()
+            .on_any_mouse_down(cx.listener(|backdrop, _, _, cx| {
+                if let Some(popup) = backdrop.popup.get() {
+                    let shell = backdrop.shell.clone();
+                    cx.defer(move |cx| {
+                        let _ = shell.update(cx, |shell, cx| shell.dismiss_popup(popup, cx));
+                    });
+                }
+            }))
+    }
 }
 
 /// The rshell application root.
@@ -153,6 +228,7 @@ pub struct ShellApp {
     settings_entity: Option<Entity<SettingsPanel>>,
     /// The pending Settings window request, if any.
     settings_window_request: Option<DeferredWindowRequest>,
+    popup_backdrops: HashMap<AnyWindowHandle, Vec<AnyWindowHandle>>,
     system_menu_window: Option<AnyWindowHandle>,
     system_menu_request: Option<DeferredWindowRequest>,
     system_scroll: system_menu::SystemScroll,
@@ -186,6 +262,7 @@ pub struct ShellApp {
     last_volume: Option<u8>,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
+    command_feedback_until: Option<std::time::Instant>,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
@@ -265,6 +342,30 @@ impl ShellApp {
         tokens.preferences = shell_config.appearance.to_preferences();
         let session = Session::start(SessionConfig::from_env());
         let updates = session.receiver();
+
+        // If the compositor closes a popup, also release its outside-click
+        // surfaces. This can happen when the popup's output is removed.
+        let weak = cx.weak_entity();
+        cx.on_window_closed(move |cx, id| {
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |shell, cx| {
+                    let popup = [
+                        shell.system_menu_window,
+                        shell.launcher_window,
+                        shell.clipboard_window,
+                        shell.overview_panel,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find(|popup| popup.window_id() == id);
+                    if let Some(popup) = popup {
+                        shell.dismiss_popup(popup, cx);
+                    }
+                });
+            });
+        })
+        .detach();
 
         // The runtime sends typed updates. The view applies them on the GPUI
         // thread and ignores anything from an obsolete session.
@@ -705,6 +806,7 @@ impl ShellApp {
                                             device: r.device,
                                             percentage: r.percentage,
                                             charging: r.charging,
+                                            discharging: r.discharging,
                                             time_remaining: r.time_remaining,
                                         },
                                     );
@@ -749,6 +851,10 @@ impl ShellApp {
                     // Clear OSD when its own deadline passes.
                     if shell.osd.expired(std::time::Instant::now()) {
                         shell.osd.clear();
+                        cx.notify();
+                    }
+                    if shell.command_feedback_until.is_some_and(|until| std::time::Instant::now() >= until) {
+                        shell.command_feedback_until = None;
                         cx.notify();
                     }
                     // Detect notification changes.
@@ -917,6 +1023,7 @@ impl ShellApp {
             settings_window: None,
             settings_entity: None,
             settings_window_request: None,
+            popup_backdrops: HashMap::new(),
             system_menu_window: None,
             system_menu_request: None,
             system_scroll: system_menu::SystemScroll::default(),
@@ -946,6 +1053,7 @@ impl ShellApp {
             last_volume: None,
             volume_worker: None,
             osd: OsdState::default(),
+            command_feedback_until: None,
             backlight_worker: None,
             battery_worker: None,
             media_worker: None,
@@ -1010,11 +1118,14 @@ impl ShellApp {
 
     /// The most recent command failure shown in the status cluster.
     pub fn command_error(&self) -> Option<&str> {
-        self.coordinator.last_error()
+        self.command_feedback_until
+            .filter(|until| std::time::Instant::now() < *until)
+            .and(self.coordinator.last_error())
     }
 
     /// The workspace whose last request failed.
     pub fn failed_workspace(&self) -> Option<WorkspaceId> {
+        self.command_error()?;
         match self.coordinator.last_failed_action() {
             Some(Action::FocusWorkspace(id)) => Some(*id),
             _ => None,
@@ -1035,6 +1146,7 @@ impl ShellApp {
             });
         if let Some((action, message)) = failure {
             self.failure_history.record(action, message);
+            self.command_feedback_until = Some(std::time::Instant::now() + OSD_DURATION);
         }
     }
 
@@ -1098,6 +1210,25 @@ impl ShellApp {
             self.hide_overview(cx);
         } else {
             self.show_overview(cx);
+        }
+    }
+
+    fn dismiss_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.system_menu_window == Some(popup) {
+            self.close_system_menu(cx);
+        } else if self.clipboard_window == Some(popup) {
+            self.close_clipboard_history(cx);
+        } else if self.launcher_window == Some(popup) {
+            self.close_launcher(cx);
+        } else if self.overview_panel == Some(popup) {
+            self.hide_overview(cx);
+        }
+    }
+
+    fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        let _ = popup.update(cx, |_, window, _| window.remove_window());
+        for window in self.popup_backdrops.remove(&popup).into_iter().flatten() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
 
@@ -1177,6 +1308,12 @@ impl ShellApp {
 
     /// Show the clipboard history window.
     fn show_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        if self.availability.command_session().is_some() {
+            if self.overview_visible() || self.overview_window_request.is_some() {
+                self.hide_overview(cx);
+            }
+            self.close_launcher(cx);
+        }
         self.close_system_menu(cx);
         self.close_clipboard_history(cx);
         let request = DeferredWindowRequest::new();
@@ -1242,7 +1379,7 @@ impl ShellApp {
             request.cancel();
         }
         if let Some(window) = self.clipboard_window.take() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            self.remove_popup(window, cx);
         }
         self.clipboard_entity = None;
     }
@@ -1855,6 +1992,12 @@ impl ShellApp {
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
     ) {
+        if self.availability.command_session().is_some() {
+            if self.overview_visible() || self.overview_window_request.is_some() {
+                self.hide_overview(cx);
+            }
+            self.close_clipboard_history(cx);
+        }
         self.close_system_menu(cx);
         self.close_launcher(cx);
         let request = DeferredWindowRequest::new();
@@ -1932,7 +2075,7 @@ impl ShellApp {
             request.cancel();
         }
         if let Some(window) = self.launcher_window.take() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            self.remove_popup(window, cx);
         }
         self.launcher_entity = None;
     }
@@ -2257,10 +2400,8 @@ impl ShellApp {
         if let Some(request) = self.overview_window_request.take() {
             request.cancel();
         }
-        if let Some(window) = self.overview_panel.take()
-            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
-        {
-            eprintln!("rshell: failed to close the overview panel: {error:#}");
+        if let Some(window) = self.overview_panel.take() {
+            self.remove_popup(window, cx);
         }
         self.overview_panel_entity = None;
     }
@@ -2268,6 +2409,10 @@ impl ShellApp {
     /// Open the overview panel surface on the focused output.
     ///
     fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) {
+        if self.availability.command_session().is_some() {
+            self.close_launcher(cx);
+            self.close_clipboard_history(cx);
+        }
         self.close_system_menu(cx);
         let request = DeferredWindowRequest::new();
         self.overview_window_request = Some(request.clone());
@@ -2531,6 +2676,8 @@ impl ShellApp {
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
+                self.close_launcher(cx);
+                self.close_clipboard_history(cx);
                 self.close_system_menu(cx);
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
@@ -2972,15 +3119,6 @@ impl Render for OverviewPanel {
         let window_id = self.window_id.clone();
         let shell = self.shell.clone();
 
-        // Backdrop click dismisses the panel. The card paints on top of the
-        // backdrop, so clicks on the card area reach the card handler instead.
-        let on_backdrop_click = {
-            let shell = shell.clone();
-            cx.listener(move |_, _, _, cx| {
-                shell.update(cx, |app, cx| app.hide_overview(cx));
-            })
-        };
-
         // Escape dismisses the panel; Enter activates the captured window,
         // sending the same typed request as a card click.
         let on_key_down = {
@@ -3010,7 +3148,6 @@ impl Render for OverviewPanel {
                 .border_1()
                 .border_color(materials::bar_edge(&tokens))
                 .track_focus(&self.focus_handle)
-                .on_mouse_down(MouseButton::Left, on_backdrop_click)
                 .on_key_down(on_key_down)
                 .child(
                     div()
@@ -3038,7 +3175,6 @@ impl Render for OverviewPanel {
                         .border_1()
                         .border_color(materials::bar_edge(&tokens))
                         .track_focus(&self.focus_handle)
-                        .on_mouse_down(MouseButton::Left, on_backdrop_click)
                         .on_key_down(on_key_down)
                         .child(
                             div()
@@ -3072,7 +3208,6 @@ impl Render for OverviewPanel {
                 .border_1()
                 .border_color(materials::bar_edge(&tokens))
                 .track_focus(&self.focus_handle)
-                .on_mouse_down(MouseButton::Left, on_backdrop_click)
                 .on_key_down(on_key_down)
                 .child(
                     div()
@@ -3118,7 +3253,6 @@ impl Render for OverviewPanel {
             .border_1()
             .border_color(materials::bar_edge(&tokens))
             .track_focus(&self.focus_handle)
-            .on_mouse_down(MouseButton::Left, on_backdrop_click)
             .on_key_down(on_key_down)
             .child(
                 div()

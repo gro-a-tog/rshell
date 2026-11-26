@@ -56,6 +56,7 @@ pub struct BatteryState {
     pub device: String,
     pub percentage: u8, // 0..=100
     pub charging: bool,
+    pub discharging: bool,
     pub time_remaining: Option<u64>, // seconds
 }
 
@@ -65,6 +66,7 @@ impl BatteryState {
             device: device.into(),
             percentage: 50,
             charging: false,
+            discharging: false,
             time_remaining: None,
         }
     }

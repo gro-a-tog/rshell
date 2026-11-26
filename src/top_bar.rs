@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px, rgba};
+use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px};
 
 use crate::app::{ShellApp, system_menu};
 use crate::domain::WorkspaceId;
@@ -109,6 +109,21 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                     &tokens,
                     cx,
                 ))
+                .children(
+                    shell
+                        .device_state()
+                        .battery()
+                        .filter(|battery| {
+                            battery.discharging || settings.always_show_battery_on_bar
+                        })
+                        .map(|battery| {
+                            system_menu::battery_indicator(
+                                "bar-battery",
+                                battery,
+                                materials::bar_inks(&tokens).0,
+                            )
+                        }),
+                )
                 .child(system_menu::render_trigger(shell, cx)),
         )
 }
@@ -275,34 +290,22 @@ fn render_title(
 
 /// Render the overview toggle button.
 fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let (ink, secondary) = materials::bar_inks(shell.tokens());
-    let visible = shell.overview_visible();
-    let (bg, _border, text) = if visible {
-        (materials::focus_color(shell.tokens()), None, ink)
+    let state = if shell.overview_visible() {
+        ControlState::Focused
     } else {
-        (rgba(0x00000000), Some(secondary), secondary)
+        ControlState::Resting
     };
-
-    let label = if visible { "Hide Overview" } else { "Overview" };
-
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_overview(cx);
-        cx.notify();
-    });
-
-    div()
-        .id("overview-toggle")
-        .h(px(CHIP_HEIGHT))
-        .px_2()
-        .rounded(px(CHIP_RADIUS))
-        .flex()
-        .items_center()
-        .bg(bg)
-        .text_color(text)
-        .text_size(px(BODY_SIZE))
-        .cursor_pointer()
+    let on_click = cx.listener(|shell, _, _, cx| shell.toggle_overview(cx));
+    materials::control("overview-toggle", shell.tokens(), state)
+        .aria_label("Overview")
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Overview").build(window, cx)
+        })
         .on_click(on_click)
-        .child(label)
+        .child(icon(
+            IconName::LayoutDashboard,
+            materials::bar_inks(shell.tokens()).0,
+        ))
 }
 
 /// Render the application launcher button.

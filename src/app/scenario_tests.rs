@@ -33,6 +33,30 @@ fn remove_scenario_files(path: &Path) {
 }
 
 #[gpui_kit::test]
+fn ipc_failure_feedback_expires_and_keeps_diagnostics(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let config_path = scenario_path("ipc-feedback");
+    let shell = create_shell(cx, &config_path);
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| {
+            let workspace = crate::domain::WorkspaceId::new(1);
+            shell.coordinator.record_failure(
+                crate::domain::Action::FocusWorkspace(workspace),
+                "protocol error",
+            );
+            shell.record_last_coordinator_failure();
+            assert_eq!(shell.command_error(), Some("protocol error"));
+            assert_eq!(shell.failed_workspace(), Some(workspace));
+            shell.command_feedback_until = Some(std::time::Instant::now());
+            assert_eq!(shell.command_error(), None);
+            assert_eq!(shell.failed_workspace(), None);
+            assert_eq!(shell.coordinator.last_error(), Some("protocol error"));
+        })
+    });
+    remove_scenario_files(&config_path);
+}
+
+#[gpui_kit::test]
 fn startup_without_a_compositor_stays_fail_closed(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let config_path = scenario_path("startup");

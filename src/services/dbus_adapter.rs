@@ -189,6 +189,7 @@ pub fn apply_event(state: &mut DeviceServiceState, event: &ServiceEvent) {
                 device: "BAT0".to_owned(),
                 percentage: *percentage,
                 charging: *charging,
+                discharging: false,
                 time_remaining: *time_remaining,
             });
         }

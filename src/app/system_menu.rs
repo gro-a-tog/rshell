@@ -11,6 +11,42 @@ pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
         .text_color(ink)
 }
 
+pub(crate) fn battery_indicator(
+    id: &'static str,
+    battery: &crate::services::device_state::BatteryState,
+    ink: gpui_kit::Rgba,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let symbol = match (battery.charging, battery.percentage) {
+        (true, _) => IconName::BatteryCharging,
+        (false, 0..=25) => IconName::BatteryLow,
+        (false, 26..=70) => IconName::BatteryMedium,
+        (false, _) => IconName::BatteryFull,
+    };
+    let label = if battery.charging {
+        format!("Battery {}% · Charging", battery.percentage)
+    } else {
+        format!("Battery {}%", battery.percentage)
+    };
+    div()
+        .id(id)
+        .group(id)
+        .h(px(28.))
+        .px_1()
+        .flex()
+        .items_center()
+        .gap_1()
+        .aria_label(label)
+        .child(icon(symbol, ink))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(ink)
+                .opacity(0.)
+                .group_hover(id, |style| style.opacity(1.))
+                .child(format!("{}%", battery.percentage)),
+        )
+}
+
 #[derive(Clone, Copy)]
 enum Control {
     Volume,
@@ -169,7 +205,7 @@ impl ShellApp {
             request.cancel();
         }
         if let Some(window) = self.system_menu_window.take() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            self.remove_popup(window, cx);
         }
         cx.notify();
     }
@@ -381,26 +417,11 @@ impl SystemMenu {
         let shell = self.shell.read(cx);
         let config = &shell.shell_config.shell;
         let (_, ink, secondary) = materials::frost_palette(tokens);
-        let battery = config.show_battery.then(|| {
-            let Some(battery) = shell.device_state().battery() else {
-                return (IconName::Battery, "Unavailable".to_owned());
-            };
-            let percentage = battery.percentage;
-            let symbol = match (battery.charging, percentage) {
-                (true, _) => IconName::BatteryCharging,
-                (false, 0..=25) => IconName::BatteryLow,
-                (false, 26..=70) => IconName::BatteryMedium,
-                (false, _) => IconName::BatteryFull,
-            };
-            let label = if battery.charging {
-                format!("{percentage}% charging")
-            } else if let Some(seconds) = battery.time_remaining {
-                format!("{percentage}% · {} min", seconds / 60)
-            } else {
-                format!("{percentage}%")
-            };
-            (symbol, label)
-        });
+        let battery = shell
+            .device_state()
+            .battery()
+            .filter(|_| config.show_battery)
+            .cloned();
         let layout = config
             .show_keyboard_layout
             .then(|| shell.keyboard_layout().unwrap_or("Unavailable").to_owned());
@@ -414,15 +435,11 @@ impl SystemMenu {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .children(battery.map(|(symbol, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(secondary)
-                        .child(icon(symbol, ink))
-                        .child(label)
-                }))
+                .children(
+                    battery
+                        .as_ref()
+                        .map(|battery| battery_indicator("menu-battery", battery, secondary)),
+                )
                 .children(layout.map(|layout| {
                     materials::control("system-keyboard-layout", tokens, ControlState::Resting)
                         .gap_1()

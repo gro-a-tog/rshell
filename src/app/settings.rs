@@ -643,6 +643,7 @@ impl SettingsPanel {
         let show_volume = self.shell_settings.show_volume;
         let show_brightness = self.shell_settings.show_brightness;
         let show_battery = self.shell_settings.show_battery;
+        let always_show_battery = self.shell_settings.always_show_battery_on_bar;
         let show_media = self.shell_settings.show_media;
         let show_tray = self.shell_settings.show_tray;
         let show_dock = self.shell_settings.show_dock;
@@ -663,6 +664,10 @@ impl SettingsPanel {
         });
         let on_toggle_battery = cx.listener(move |panel, _, _, cx| {
             panel.shell_settings.show_battery = !show_battery;
+            cx.notify();
+        });
+        let on_toggle_always_show_battery = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.always_show_battery_on_bar = !always_show_battery;
             cx.notify();
         });
         let on_toggle_media = cx.listener(move |panel, _, _, cx| {
@@ -816,9 +821,16 @@ impl SettingsPanel {
                 secondary,
             ))
             .child(toggle_row(
-                "Battery",
+                "Battery in system menu",
                 self.shell_settings.show_battery,
                 on_toggle_battery,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Always show battery on bar",
+                self.shell_settings.always_show_battery_on_bar,
+                on_toggle_always_show_battery,
                 ink,
                 secondary,
             ))

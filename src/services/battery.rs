@@ -15,6 +15,7 @@ pub struct BatteryReading {
     pub device: String,
     pub percentage: u8,
     pub charging: bool,
+    pub discharging: bool,
     pub time_remaining: Option<u64>,
 }
 
@@ -58,6 +59,7 @@ impl BatteryBackend for SysfsBackend {
                 device: name,
                 percentage: capacity.min(100),
                 charging,
+                discharging: status == "Discharging",
                 time_remaining,
             });
         }
@@ -144,6 +146,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 42,
             charging: true,
+            discharging: false,
             time_remaining: None,
         }));
         let reading = read_with(&*backend).expect("reading");
@@ -164,6 +167,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 10,
             charging: false,
+            discharging: true,
             time_remaining: None,
         }));
         assert_eq!(read_with(&*backend).unwrap().percentage, 10);
@@ -171,6 +175,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 90,
             charging: true,
+            discharging: false,
             time_remaining: None,
         }));
         let reading = read_with(&*backend).unwrap();
@@ -184,6 +189,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 255,
             charging: false,
+            discharging: true,
             time_remaining: None,
         }));
         // The adapter bounds percentages. A raw backend value above 100 is

@@ -98,6 +98,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 55,
             charging: false,
+            discharging: true,
             time_remaining: None,
         }));
         let worker = BatteryWorker::spawn_with(backend.clone());
@@ -111,6 +112,7 @@ mod tests {
             device: "BAT0".to_owned(),
             percentage: 80,
             charging: true,
+            discharging: false,
             time_remaining: None,
         }));
         worker.cmd_tx.send(BatteryCommand::Read).unwrap();
