@@ -215,16 +215,22 @@ impl CommandServer {
         &self,
         tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
     ) -> io::Result<()> {
-        let (mut stream, _) = loop {
+        loop {
             match self.listener.accept() {
-                Ok(pair) => break pair,
+                Ok((stream, _)) => return self.handle_stream(stream, tx),
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(1));
-                    continue;
                 }
                 Err(e) => return Err(e),
             }
-        };
+        }
+    }
+
+    fn handle_stream(
+        &self,
+        mut stream: UnixStream,
+        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
+    ) -> io::Result<()> {
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
 
@@ -268,7 +274,18 @@ impl CommandServer {
             if shutdown.try_recv().is_ok() {
                 return Ok(());
             }
-            let _ = self.accept_one_with_dispatch(tx);
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = self.handle_stream(stream, tx);
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if shutdown.try_recv().is_ok() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(_) => {}
+            }
         }
     }
 

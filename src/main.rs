@@ -143,7 +143,8 @@ fn main() {
                         let cmd_tx2 = cmd_tx.clone();
                         std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
-                                while server.accept_one_with_dispatch(&cmd_tx2).is_ok() {}
+                                let (_tx, rx) = std::sync::mpsc::channel::<()>();
+                                let _ = server.serve(&cmd_tx2, rx);
                             }
                         });
                         app::open_shell(cx);
