@@ -11,10 +11,12 @@
 //! accepted configuration and switches schedules. On failure the last
 //! accepted image, configuration, and schedule are preserved.
 
-use crate::services::wallpaper::{WallpaperMode, WallpaperSettings, scan_images};
+use crate::services::wallpaper::{
+    WallpaperFit, WallpaperMode, WallpaperSettings, folder_seed, scan_images, shuffle_images,
+};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type WorkPair = (Sender<(u64, WorkItem)>, Receiver<(u64, WorkItem)>);
 type ResultPair = (Sender<(u64, ApplyResult)>, Receiver<(u64, ApplyResult)>);
@@ -23,9 +25,15 @@ type ResultPair = (Sender<(u64, ApplyResult)>, Receiver<(u64, ApplyResult)>);
 #[derive(Clone, Debug)]
 enum WorkItem {
     /// Decode a single image file.
-    DecodeImage(String),
+    DecodeImage {
+        path: String,
+        settings: WallpaperSettings,
+    },
     /// Scan a folder and decode its first image.
-    ScanAndDecode { folder: String, interval: u64 },
+    ScanAndDecode {
+        folder: String,
+        settings: WallpaperSettings,
+    },
 }
 
 /// A decoded wallpaper image ready for display.
@@ -73,7 +81,14 @@ pub struct WallpaperRuntime {
     pub slideshow_interval: Option<u64>,
     /// Whether a slideshow is active.
     pub slideshow_active: bool,
+    /// Whether the slideshow is paused. A paused slideshow keeps its image.
+    pub slideshow_paused: bool,
+    /// Whether the pending worker result belongs to a slideshow advance.
     pub pending_slideshow_advance: bool,
+    /// The index that a pending slideshow advance will publish.
+    pending_slideshow_index: Option<usize>,
+    /// The time of the last accepted slideshow image.
+    last_slideshow_advance: Option<Instant>,
 }
 
 impl WallpaperRuntime {
@@ -84,9 +99,11 @@ impl WallpaperRuntime {
         thread::spawn(move || {
             while let Ok((generation, item)) = work_rx.recv() {
                 let result = match item {
-                    WorkItem::DecodeImage(path) => Self::decode_image(&path),
-                    WorkItem::ScanAndDecode { folder, interval } => {
-                        Self::scan_and_decode(&folder, interval)
+                    WorkItem::DecodeImage { path, settings } => {
+                        Self::decode_image(&path, &settings)
+                    }
+                    WorkItem::ScanAndDecode { folder, settings } => {
+                        Self::scan_and_decode(&folder, &settings)
                     }
                 };
                 let _ = result_tx.send((generation, result));
@@ -106,11 +123,14 @@ impl WallpaperRuntime {
             work_tx,
             slideshow_interval: None,
             slideshow_active: false,
+            slideshow_paused: false,
             pending_slideshow_advance: false,
+            pending_slideshow_index: None,
+            last_slideshow_advance: None,
         }
     }
 
-    fn decode_image(path: &str) -> ApplyResult {
+    fn decode_image(path: &str, settings: &WallpaperSettings) -> ApplyResult {
         let p = std::path::Path::new(path);
         if !p.exists() {
             return ApplyResult::Failure(format!("file does not exist: {path}"));
@@ -129,12 +149,7 @@ impl WallpaperRuntime {
                         width: w,
                         height: h,
                     },
-                    settings: WallpaperSettings {
-                        mode: WallpaperMode::Static,
-                        static_path: Some(path.to_owned()),
-                        slideshow_folder: None,
-                        interval_seconds: 30,
-                    },
+                    settings: settings.clone(),
                     images: Vec::new(),
                 }
             }
@@ -142,15 +157,18 @@ impl WallpaperRuntime {
         }
     }
 
-    fn scan_and_decode(folder: &str, interval: u64) -> ApplyResult {
+    fn scan_and_decode(folder: &str, settings: &WallpaperSettings) -> ApplyResult {
         let p = std::path::Path::new(folder);
         match scan_images(p) {
             Ok(images) => {
-                let paths: Vec<String> = images
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect();
-                if let Some(first) = paths.first() {
+                // The shuffle is deterministic, so the same folder always gives
+                // the same order.
+                let images = if settings.shuffle {
+                    shuffle_images(&images, folder_seed(p))
+                } else {
+                    images
+                };
+                if let Some(first) = images.first() {
                     let pp = std::path::Path::new(first);
                     match image::open(pp) {
                         Ok(img) => {
@@ -158,18 +176,16 @@ impl WallpaperRuntime {
                             let (w, h) = rgba.dimensions();
                             ApplyResult::Success {
                                 wallpaper: DecodedWallpaper {
-                                    path: first.clone(),
+                                    path: first.to_string_lossy().to_string(),
                                     bytes: rgba.into_raw(),
                                     width: w,
                                     height: h,
                                 },
-                                settings: WallpaperSettings {
-                                    mode: WallpaperMode::Slideshow,
-                                    static_path: None,
-                                    slideshow_folder: Some(folder.to_owned()),
-                                    interval_seconds: interval,
-                                },
-                                images: paths,
+                                settings: settings.clone(),
+                                images: images
+                                    .iter()
+                                    .map(|path| path.to_string_lossy().to_string())
+                                    .collect(),
                             }
                         }
                         Err(e) => {
@@ -185,17 +201,48 @@ impl WallpaperRuntime {
     }
 
     /// Apply a new static image path (transactional).
+    ///
+    /// The fit of the accepted settings is kept.
     pub fn apply_static(&mut self, path: String) -> u64 {
-        // Validate interval is not needed for static
+        let fit = self.accepted.settings.fit;
+        self.apply_static_with(path, fit)
+    }
+
+    /// Apply a new static image path with an explicit fit.
+    pub fn apply_static_with(&mut self, path: String, fit: WallpaperFit) -> u64 {
+        let mut settings = self.accepted.settings.clone();
+        settings.mode = WallpaperMode::Static;
+        settings.static_path = Some(path.clone());
+        settings.slideshow_folder = None;
+        settings.fit = fit;
         self.generation += 1;
         let generation = self.generation;
         self.pending_generation = Some(generation);
-        let _ = self.work_tx.send((generation, WorkItem::DecodeImage(path)));
+        self.pending_slideshow_advance = false;
+        self.pending_slideshow_index = None;
+        let _ = self
+            .work_tx
+            .send((generation, WorkItem::DecodeImage { path, settings }));
         generation
     }
 
     /// Apply slideshow settings (transactional).
+    ///
+    /// The fit and shuffle of the accepted settings are kept.
     pub fn apply_slideshow(&mut self, folder: String, interval: u64) -> Result<u64, String> {
+        let fit = self.accepted.settings.fit;
+        let shuffle = self.accepted.settings.shuffle;
+        self.apply_slideshow_with(folder, interval, fit, shuffle)
+    }
+
+    /// Apply slideshow settings with an explicit fit and shuffle.
+    pub fn apply_slideshow_with(
+        &mut self,
+        folder: String,
+        interval: u64,
+        fit: WallpaperFit,
+        shuffle: bool,
+    ) -> Result<u64, String> {
         if interval == 0 {
             return Err("slideshow interval must be positive".to_owned());
         }
@@ -207,12 +254,21 @@ impl WallpaperRuntime {
         if !p.is_dir() {
             return Err(format!("not a directory: {folder}"));
         }
+        let mut settings = self.accepted.settings.clone();
+        settings.mode = WallpaperMode::Slideshow;
+        settings.static_path = None;
+        settings.slideshow_folder = Some(folder.clone());
+        settings.interval_seconds = interval;
+        settings.fit = fit;
+        settings.shuffle = shuffle;
         self.generation += 1;
         let generation = self.generation;
         self.pending_generation = Some(generation);
+        self.pending_slideshow_advance = false;
+        self.pending_slideshow_index = None;
         let _ = self
             .work_tx
-            .send((generation, WorkItem::ScanAndDecode { folder, interval }));
+            .send((generation, WorkItem::ScanAndDecode { folder, settings }));
         Ok(generation)
     }
 
@@ -222,38 +278,36 @@ impl WallpaperRuntime {
     pub fn poll_results(&mut self) -> Option<ApplyResult> {
         let mut latest = None;
         while let Ok((generation, result)) = self.result_rx.try_recv() {
-            // Reject stale results
-            if Some(generation) != self.pending_generation
-                && generation <= self.generation.saturating_sub(1)
-            {
-                // Only accept if this is the pending generation
-                if self.pending_generation != Some(generation) {
-                    continue;
-                }
-            }
             if self.pending_generation != Some(generation) {
-                continue; // stale
+                continue;
             }
             self.pending_generation = None;
+            let is_slideshow_advance = self.pending_slideshow_advance;
+            self.pending_slideshow_advance = false;
             match &result {
                 ApplyResult::Success {
-                    settings, images, ..
+                    wallpaper,
+                    settings,
+                    images,
                 } => {
-                    // Commit accepted state
-                    if let ApplyResult::Success { wallpaper, .. } = &result {
-                        self.accepted.image = Some(wallpaper.clone());
-                    }
-                    if self.pending_slideshow_advance {
-                        // Slideshow tick: only update image, preserve settings/schedule
-                        self.pending_slideshow_advance = false;
+                    self.accepted.image = Some(wallpaper.clone());
+                    if is_slideshow_advance {
+                        // A slideshow tick changes only the image and its index.
+                        if let Some(index) = self.pending_slideshow_index.take() {
+                            self.accepted.slideshow_index = index;
+                        }
+                        self.last_slideshow_advance = Some(Instant::now());
                     } else {
+                        self.pending_slideshow_index = None;
                         self.accepted.settings = settings.clone();
                         self.accepted.slideshow_images = images.clone();
                         self.accepted.slideshow_index = 0;
-                        // Switch schedule
+                        self.slideshow_paused = false;
+                        self.last_slideshow_advance = None;
                         if settings.mode == WallpaperMode::Slideshow {
                             self.slideshow_active = true;
                             self.slideshow_interval = Some(settings.interval_seconds);
+                            self.last_slideshow_advance = Some(Instant::now());
                         } else {
                             self.slideshow_active = false;
                             self.slideshow_interval = None;
@@ -261,7 +315,11 @@ impl WallpaperRuntime {
                     }
                 }
                 ApplyResult::Failure(_) => {
-                    // Preserve last accepted state (do nothing)
+                    self.pending_slideshow_index = None;
+                    if is_slideshow_advance {
+                        // Wait for another interval before retrying a failed image.
+                        self.last_slideshow_advance = Some(Instant::now());
+                    }
                 }
             }
             latest = Some(result);
@@ -269,32 +327,68 @@ impl WallpaperRuntime {
         latest
     }
 
-    /// Advance slideshow if due. Returns the new image path if advanced.
-    /// Does not advance if there's a pending Apply.
+    /// Advance the slideshow when its interval has elapsed.
+    ///
+    /// The method returns the requested image path. The image becomes the
+    /// accepted wallpaper only after the worker decodes it successfully.
     pub fn advance_slideshow(&mut self) -> Option<String> {
         if self.pending_generation.is_some() {
-            return None; // Don't tick during pending apply
-        }
-        if !self.slideshow_active {
             return None;
         }
-        // For slideshow, we'd need to decode the next image
-        // This is simplified: just return the next path
+        if !self.slideshow_active || self.slideshow_paused {
+            return None;
+        }
         if self.accepted.slideshow_images.is_empty() {
             return None;
         }
-        self.accepted.slideshow_index =
-            (self.accepted.slideshow_index + 1) % self.accepted.slideshow_images.len();
-        let path = self.accepted.slideshow_images[self.accepted.slideshow_index].clone();
-        // Send decode request
+
+        let interval = self
+            .slideshow_interval
+            .unwrap_or(self.accepted.settings.interval_seconds);
+        let interval = Duration::from_secs(interval);
+        let now = Instant::now();
+        let elapsed = self
+            .last_slideshow_advance
+            .map(|last| now.saturating_duration_since(last))
+            .unwrap_or(interval);
+        if elapsed < interval {
+            return None;
+        }
+
+        let next_index = (self.accepted.slideshow_index + 1) % self.accepted.slideshow_images.len();
+        let path = self.accepted.slideshow_images[next_index].clone();
+        let settings = self.accepted.settings.clone();
         self.generation += 1;
         let generation = self.generation;
         self.pending_generation = Some(generation);
         self.pending_slideshow_advance = true;
-        let _ = self
-            .work_tx
-            .send((generation, WorkItem::DecodeImage(path.clone())));
+        self.pending_slideshow_index = Some(next_index);
+        let _ = self.work_tx.send((
+            generation,
+            WorkItem::DecodeImage {
+                path: path.clone(),
+                settings,
+            },
+        ));
         Some(path)
+    }
+
+    /// Set the paused state of the active slideshow.
+    ///
+    /// Pausing and resuming both restart the current interval. This keeps a
+    /// resumed slideshow from changing its image immediately.
+    pub fn set_slideshow_paused(&mut self, paused: bool) -> bool {
+        if !self.slideshow_active {
+            return self.slideshow_paused;
+        }
+        self.slideshow_paused = paused;
+        self.last_slideshow_advance = Some(Instant::now());
+        self.slideshow_paused
+    }
+
+    /// Toggle the paused state of the active slideshow.
+    pub fn toggle_slideshow_pause(&mut self) -> bool {
+        self.set_slideshow_paused(!self.slideshow_paused)
     }
 
     /// Save current accepted settings to disk.
@@ -535,6 +629,8 @@ mod tests {
         assert!(matches!(r, Some(ApplyResult::Success { .. })));
         assert!(runtime.slideshow_active);
 
+        // Make the interval due without waiting in the test.
+        runtime.slideshow_interval = Some(0);
         let path = runtime.advance_slideshow();
         assert!(path.is_some());
         thread::sleep(Duration::from_millis(200));
@@ -602,5 +698,109 @@ mod tests {
 
         assert_eq!(runtime.settings().mode, prev_mode);
         assert!(runtime.slideshow_active);
+    }
+
+    #[test]
+    fn a_slideshow_does_not_advance_before_its_interval() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-interval-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let image = image::RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]));
+        image.save(dir.join("one.png")).unwrap();
+
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::new());
+        runtime
+            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(
+            runtime.poll_results(),
+            Some(ApplyResult::Success { .. })
+        ));
+
+        assert!(runtime.advance_slideshow().is_none());
+        assert_eq!(runtime.accepted.slideshow_index, 0);
+    }
+
+    #[test]
+    fn a_paused_slideshow_waits_until_it_resumes() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-pause-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let image = image::RgbImage::from_pixel(1, 1, image::Rgb([4, 5, 6]));
+        image.save(dir.join("one.png")).unwrap();
+
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::new());
+        runtime
+            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(
+            runtime.poll_results(),
+            Some(ApplyResult::Success { .. })
+        ));
+        runtime.slideshow_interval = Some(0);
+
+        assert!(runtime.toggle_slideshow_pause());
+        assert!(runtime.slideshow_paused);
+        assert!(runtime.advance_slideshow().is_none());
+
+        assert!(!runtime.toggle_slideshow_pause());
+        assert!(!runtime.slideshow_paused);
+        assert!(runtime.advance_slideshow().is_some());
+    }
+
+    #[test]
+    fn a_slideshow_accepts_the_fit_and_deterministic_shuffle() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-shuffle-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        for name in ["a.png", "b.png", "c.png"] {
+            let image = image::RgbImage::from_pixel(1, 1, image::Rgb([7, 8, 9]));
+            image.save(dir.join(name)).unwrap();
+        }
+
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::new());
+        runtime
+            .apply_slideshow_with(
+                dir.to_string_lossy().to_string(),
+                30,
+                WallpaperFit::Cover,
+                true,
+            )
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(
+            runtime.poll_results(),
+            Some(ApplyResult::Success { .. })
+        ));
+
+        assert_eq!(runtime.settings().fit, WallpaperFit::Cover);
+        assert!(runtime.settings().shuffle);
+        let scanned = crate::services::wallpaper::scan_images(&dir).unwrap();
+        let expected = crate::services::wallpaper::shuffle_images(
+            &scanned,
+            crate::services::wallpaper::folder_seed(&dir),
+        );
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(runtime.accepted.slideshow_images, expected);
+    }
+
+    #[test]
+    fn a_static_wallpaper_accepts_the_fit() {
+        let dir = std::env::temp_dir().join(format!("rshell-rt-fit-{}", line!()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("one.png");
+        let image = image::RgbImage::from_pixel(1, 1, image::Rgb([10, 11, 12]));
+        image.save(&path).unwrap();
+
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::new());
+        runtime.apply_static_with(path.to_string_lossy().to_string(), WallpaperFit::Fit);
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(
+            runtime.poll_results(),
+            Some(ApplyResult::Success { .. })
+        ));
+        assert_eq!(runtime.settings().fit, WallpaperFit::Fit);
     }
 }

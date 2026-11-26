@@ -19,8 +19,24 @@ pub enum WallpaperMode {
     Slideshow,
 }
 
+/// How the wallpaper fills the output.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperFit {
+    /// Stretch the image to the output size.
+    #[default]
+    Fill,
+    /// Scale the image to fit inside the output.
+    Fit,
+    /// Scale the image to cover the output and crop the overflow.
+    Cover,
+    /// Keep the image at its own size in the center of the output.
+    Center,
+}
+
 /// Validated wallpaper settings.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WallpaperSettings {
     /// Static image path.
     pub static_path: Option<String>,
@@ -30,16 +46,28 @@ pub struct WallpaperSettings {
     pub interval_seconds: u64,
     /// Current mode.
     pub mode: WallpaperMode,
+    /// How the image fills the output.
+    pub fit: WallpaperFit,
+    /// Shuffle the slideshow order.
+    pub shuffle: bool,
 }
 
-impl WallpaperSettings {
-    pub fn new() -> Self {
+impl Default for WallpaperSettings {
+    fn default() -> Self {
         Self {
             static_path: None,
             slideshow_folder: None,
             interval_seconds: 30,
             mode: WallpaperMode::Static,
+            fit: WallpaperFit::Fill,
+            shuffle: false,
         }
+    }
+}
+
+impl WallpaperSettings {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Validate the settings. Returns an error message if invalid.
@@ -166,6 +194,47 @@ pub fn validate_image(path: &Path) -> Result<(), String> {
     image::open(path)
         .map(|_| ())
         .map_err(|e| format!("failed to decode image: {e}"))
+}
+
+/// A stable hash of one value.
+///
+/// The hash never changes between runs, so a shuffled order stays the same
+/// after a restart.
+pub fn stable_hash(seed: u64, value: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ seed;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// The seed of a slideshow folder.
+///
+/// The seed depends only on the folder path, so the same folder always gives
+/// the same order.
+pub fn folder_seed(folder: &Path) -> u64 {
+    stable_hash(0, &folder.to_string_lossy())
+}
+
+/// A deterministic shuffle of an image list.
+///
+/// The order depends only on the file names and the seed. The same list and
+/// seed always give the same order, and every image stays in the list.
+pub fn shuffle_images(images: &[PathBuf], seed: u64) -> Vec<PathBuf> {
+    let mut shuffled: Vec<(u64, PathBuf)> = images
+        .iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let hash = stable_hash(seed, &name);
+            (hash, path.clone())
+        })
+        .collect();
+    shuffled.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    shuffled.into_iter().map(|(_, path)| path).collect()
 }
 
 /// Slideshow state for time-based progression.
@@ -311,6 +380,42 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_optional_setting_uses_the_default() {
+        let settings: WallpaperSettings = serde_json::from_str(r#"{"mode":"static"}"#).unwrap();
+        assert_eq!(settings.interval_seconds, 30);
+        assert_eq!(settings.fit, WallpaperFit::Fill);
+        assert!(!settings.shuffle);
+    }
+
+    #[test]
+    fn a_shuffled_list_is_deterministic_and_complete() {
+        let images = vec![
+            PathBuf::from("/images/a.png"),
+            PathBuf::from("/images/b.png"),
+            PathBuf::from("/images/c.png"),
+        ];
+        let first = shuffle_images(&images, folder_seed(Path::new("/images")));
+        let second = shuffle_images(&images, folder_seed(Path::new("/images")));
+        assert_eq!(first, second);
+        assert_eq!(first.len(), images.len());
+        for image in images {
+            assert!(first.contains(&image));
+        }
+    }
+
+    #[test]
+    fn different_folders_can_have_different_shuffled_orders() {
+        let images = vec![
+            PathBuf::from("/one/a.png"),
+            PathBuf::from("/one/b.png"),
+            PathBuf::from("/one/c.png"),
+        ];
+        let first = shuffle_images(&images, folder_seed(Path::new("/one")));
+        let second = shuffle_images(&images, folder_seed(Path::new("/two")));
+        assert_ne!(first, second);
+    }
+
+    #[test]
     fn save_and_load_settings_roundtrip() {
         let dir =
             std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
@@ -321,6 +426,8 @@ mod tests {
             slideshow_folder: Some("/tmp/wallpapers".to_owned()),
             interval_seconds: 60,
             static_path: None,
+            fit: WallpaperFit::Cover,
+            shuffle: true,
         };
         let json = serde_json::to_string_pretty(&settings).unwrap();
         let loaded: WallpaperSettings = serde_json::from_str(&json).unwrap();

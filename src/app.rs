@@ -585,6 +585,7 @@ impl ShellApp {
                     Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
                         eprintln!("rshell: wallpaper apply failed: {msg}");
                         let _ = weak.update(cx, |shell, cx| {
+                            shell.wallpaper_user_apply_pending = false;
                             if let Some(entity) = &shell.settings_entity {
                                 let msg = format!("Error: {msg}");
                                 entity.update(cx, |panel, cx| {
@@ -1095,10 +1096,14 @@ impl ShellApp {
         self.wallpaper_runtime.apply_static(path)
     }
 
-    /// Apply a static wallpaper image path initiated by the user.
-    pub fn apply_wallpaper_static_user(&mut self, path: String) -> u64 {
+    /// Apply a static wallpaper image path with an explicit fit.
+    pub fn apply_wallpaper_static_user_with(
+        &mut self,
+        path: String,
+        fit: crate::services::wallpaper::WallpaperFit,
+    ) -> u64 {
         self.wallpaper_user_apply_pending = true;
-        self.wallpaper_runtime.apply_static(path)
+        self.wallpaper_runtime.apply_static_with(path, fit)
     }
 
     /// Apply slideshow settings (internal, no user flag).
@@ -1110,19 +1115,34 @@ impl ShellApp {
         self.wallpaper_runtime.apply_slideshow(folder, interval)
     }
 
-    /// Apply slideshow settings initiated by the user.
-    pub fn apply_wallpaper_slideshow_user(
+    /// Apply slideshow settings with an explicit fit and shuffle.
+    pub fn apply_wallpaper_slideshow_user_with(
         &mut self,
         folder: String,
         interval: u64,
+        fit: crate::services::wallpaper::WallpaperFit,
+        shuffle: bool,
     ) -> Result<u64, String> {
-        match self.wallpaper_runtime.apply_slideshow(folder, interval) {
-            Ok(g) => {
+        match self
+            .wallpaper_runtime
+            .apply_slideshow_with(folder, interval, fit, shuffle)
+        {
+            Ok(generation) => {
                 self.wallpaper_user_apply_pending = true;
-                Ok(g)
+                Ok(generation)
             }
-            Err(e) => Err(e),
+            Err(error) => Err(error),
         }
+    }
+
+    /// Whether the active slideshow is paused.
+    pub fn wallpaper_slideshow_paused(&self) -> bool {
+        self.wallpaper_runtime.slideshow_paused
+    }
+
+    /// Toggle the active slideshow between paused and running.
+    pub fn toggle_wallpaper_slideshow_pause(&mut self) -> bool {
+        self.wallpaper_runtime.toggle_slideshow_pause()
     }
 
     /// Poll wallpaper worker results and persist on success.
@@ -1622,6 +1642,11 @@ impl ShellApp {
         let shared_render_image = self.background_image.as_ref().and_then(|img| {
             crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
+        let image_size = self
+            .background_image
+            .as_ref()
+            .map(|image| (image.width, image.height));
+        let fit = self.wallpaper_runtime.settings().fit;
 
         // Close surfaces for outputs no longer present.
         let removed: Vec<String> = self
@@ -1636,11 +1661,12 @@ impl ShellApp {
             }
         }
 
-        // Update existing surfaces with the shared image.
+        // Update existing surfaces with the shared image and fit.
         for (_handle, entity) in self.background_surfaces.values() {
             let img = shared_render_image.clone();
             entity.update(cx, |surface, cx| {
-                surface.set_render_image(img);
+                surface.set_render_image(img, image_size);
+                surface.set_fit(fit);
                 cx.notify();
             });
         }
@@ -1685,8 +1711,13 @@ impl ShellApp {
                 ..Default::default()
             };
 
-            let entity =
-                cx.new(|_| BackgroundSurface::new_from_render_image(shared_render_image.clone()));
+            let entity = cx.new(|_| {
+                BackgroundSurface::new_from_render_image(
+                    shared_render_image.clone(),
+                    image_size,
+                    fit,
+                )
+            });
             match cx.open_window(options, |_, _cx| entity.clone()) {
                 Ok(handle) => {
                     self.background_surfaces
@@ -2056,6 +2087,10 @@ pub struct SettingsPanel {
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
     interval_state: Entity<gpui_kit::component::input::InputState>,
     dock_limit_state: Entity<gpui_kit::component::input::InputState>,
+    /// The pending wallpaper fit.
+    wallpaper_fit: crate::services::wallpaper::WallpaperFit,
+    /// The pending slideshow shuffle setting.
+    wallpaper_shuffle: bool,
     /// The pending appearance settings.
     appearance: crate::services::shell_config::AppearanceSettings,
     /// The pending shell settings.
@@ -2097,6 +2132,8 @@ impl SettingsPanel {
             slideshow_folder_state,
             interval_state,
             dock_limit_state,
+            wallpaper_fit: settings.fit,
+            wallpaper_shuffle: settings.shuffle,
             appearance: config.appearance,
             shell_settings: config.shell,
             status: None,
@@ -2283,7 +2320,9 @@ impl SettingsPanel {
             let state = self.static_path_state.clone();
             cx.listener(move |panel, _, _, cx| {
                 let path = state.read(cx).value().to_string();
-                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path));
+                let fit = panel.wallpaper_fit;
+                let _generation =
+                    shell.update(cx, |app, _| app.apply_wallpaper_static_user_with(path, fit));
                 panel.pending = true;
                 panel.status = Some("Applying...".to_owned());
                 cx.notify();
@@ -2298,19 +2337,64 @@ impl SettingsPanel {
                 let folder = folder_state.read(cx).value().to_string();
                 let interval_str = interval_state.read(cx).value().to_string();
                 let interval: u64 = interval_str.parse().unwrap_or(0);
+                let fit = panel.wallpaper_fit;
+                let shuffle = panel.wallpaper_shuffle;
                 match shell.update(cx, |app, _| {
-                    app.apply_wallpaper_slideshow_user(folder.clone(), interval)
+                    app.apply_wallpaper_slideshow_user_with(folder.clone(), interval, fit, shuffle)
                 }) {
                     Ok(_) => {
                         panel.pending = true;
                         panel.status = Some("Applying...".to_owned());
                         cx.notify();
                     }
-                    Err(e) => {
-                        panel.status = Some(format!("Error: {e}"));
+                    Err(error) => {
+                        panel.status = Some(format!("Error: {error}"));
                         cx.notify();
                     }
                 }
+            })
+        };
+
+        let on_fit_fill = cx.listener(|panel, _, _, cx| {
+            panel.wallpaper_fit = crate::services::wallpaper::WallpaperFit::Fill;
+            cx.notify();
+        });
+        let on_fit_fit = cx.listener(|panel, _, _, cx| {
+            panel.wallpaper_fit = crate::services::wallpaper::WallpaperFit::Fit;
+            cx.notify();
+        });
+        let on_fit_cover = cx.listener(|panel, _, _, cx| {
+            panel.wallpaper_fit = crate::services::wallpaper::WallpaperFit::Cover;
+            cx.notify();
+        });
+        let on_fit_center = cx.listener(|panel, _, _, cx| {
+            panel.wallpaper_fit = crate::services::wallpaper::WallpaperFit::Center;
+            cx.notify();
+        });
+
+        let shuffle = self.wallpaper_shuffle;
+        let on_toggle_shuffle = cx.listener(move |panel, _, _, cx| {
+            panel.wallpaper_shuffle = !shuffle;
+            cx.notify();
+        });
+
+        let (slideshow_active, slideshow_paused) = {
+            let shell = self.shell.read(cx);
+            (
+                shell.wallpaper_slideshow_active(),
+                shell.wallpaper_slideshow_paused(),
+            )
+        };
+        let on_toggle_pause = {
+            let shell = self.shell.clone();
+            cx.listener(move |panel, _, _, cx| {
+                let paused = shell.update(cx, |app, _| app.toggle_wallpaper_slideshow_pause());
+                panel.status = Some(if paused {
+                    "Slideshow paused".to_owned()
+                } else {
+                    "Slideshow resumed".to_owned()
+                });
+                cx.notify();
             })
         };
 
@@ -2325,6 +2409,57 @@ impl SettingsPanel {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Wallpaper"),
             )
+            .child(div().text_color(ink).text_size(px(12.0)).child("Fit:"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(choice_button(
+                        "fit-fill",
+                        "Fill",
+                        self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Fill,
+                        on_fit_fill,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "fit-fit",
+                        "Fit",
+                        self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Fit,
+                        on_fit_fit,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "fit-cover",
+                        "Cover",
+                        self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Cover,
+                        on_fit_cover,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "fit-center",
+                        "Center",
+                        self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Center,
+                        on_fit_center,
+                        ink,
+                        tokens,
+                    )),
+            )
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(11.0))
+                    .child("Fit and shuffle apply with the wallpaper action."),
+            )
+            .child(toggle_row(
+                "Shuffle slideshow",
+                self.wallpaper_shuffle,
+                on_toggle_shuffle,
+                ink,
+                secondary,
+            ))
             .child(
                 div()
                     .flex()
@@ -2398,7 +2533,30 @@ impl SettingsPanel {
                             .cursor_pointer()
                             .on_click(on_apply_slideshow)
                             .child("Apply Slideshow"),
-                    ),
+                    )
+                    .child(if slideshow_active {
+                        div()
+                            .id("toggle-slideshow-pause")
+                            .h(px(28.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(materials::focus_color(tokens))
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(on_toggle_pause)
+                            .child(if slideshow_paused {
+                                "Resume Slideshow"
+                            } else {
+                                "Pause Slideshow"
+                            })
+                    } else {
+                        div()
+                            .id("slideshow-pause-unavailable")
+                            .text_color(secondary)
+                            .text_size(px(12.0))
+                            .child("Start a slideshow to enable pause and resume.")
+                    }),
             )
     }
 
@@ -2790,6 +2948,8 @@ pub struct BackgroundSurface {
     #[allow(dead_code)]
     image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    image_size: Option<(u32, u32)>,
+    fit: crate::services::wallpaper::WallpaperFit,
 }
 
 impl BackgroundSurface {
@@ -2798,9 +2958,12 @@ impl BackgroundSurface {
         let render_image = image.as_ref().and_then(|img| {
             crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
+        let image_size = image.as_ref().map(|img| (img.width, img.height));
         Self {
             image,
             render_image,
+            image_size,
+            fit: crate::services::wallpaper::WallpaperFit::Fill,
         }
     }
 
@@ -2813,21 +2976,32 @@ impl BackgroundSurface {
         self.render_image = image.as_ref().and_then(|img| {
             crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
         });
+        self.image_size = image.as_ref().map(|img| (img.width, img.height));
     }
 
     pub fn set_render_image(
         &mut self,
         render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+        image_size: Option<(u32, u32)>,
     ) {
         self.render_image = render_image;
+        self.image_size = image_size;
+    }
+
+    pub fn set_fit(&mut self, fit: crate::services::wallpaper::WallpaperFit) {
+        self.fit = fit;
     }
 
     pub fn new_from_render_image(
         render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+        image_size: Option<(u32, u32)>,
+        fit: crate::services::wallpaper::WallpaperFit,
     ) -> Self {
         Self {
             image: None,
             render_image,
+            image_size,
+            fit,
         }
     }
 }
@@ -2836,11 +3010,34 @@ impl Render for BackgroundSurface {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = cx;
         if let Some(render_image) = &self.render_image {
-            return div()
-                .size_full()
-                .child(img(gpui_kit::ImageSource::Render(render_image.clone())).size_full());
+            let source = gpui_kit::ImageSource::Render(render_image.clone());
+            if self.fit == crate::services::wallpaper::WallpaperFit::Center
+                && let Some((width, height)) = self.image_size
+            {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(source).w(px(width as f32)).h(px(height as f32)));
+            }
+            return div().size_full().child(
+                img(source)
+                    .size_full()
+                    .object_fit(wallpaper_object_fit(self.fit)),
+            );
         }
         div().size_full()
+    }
+}
+
+/// Map the persisted wallpaper fit to the GPUI image fit.
+fn wallpaper_object_fit(fit: crate::services::wallpaper::WallpaperFit) -> gpui_kit::ObjectFit {
+    match fit {
+        crate::services::wallpaper::WallpaperFit::Fill => gpui_kit::ObjectFit::Fill,
+        crate::services::wallpaper::WallpaperFit::Fit => gpui_kit::ObjectFit::Contain,
+        crate::services::wallpaper::WallpaperFit::Cover => gpui_kit::ObjectFit::Cover,
+        crate::services::wallpaper::WallpaperFit::Center => gpui_kit::ObjectFit::None,
     }
 }
 
