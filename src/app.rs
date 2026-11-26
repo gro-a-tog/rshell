@@ -84,6 +84,7 @@ pub struct ShellApp {
     last_volume: Option<u8>,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd_message: Option<String>,
+    osd_tick: u32,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -263,6 +264,12 @@ impl ShellApp {
                             }
                         }
                     }
+                    // Clear OSD after 2s (40 ticks at 50ms).
+                    shell.osd_tick = shell.osd_tick.wrapping_add(1);
+                    if shell.osd_tick % 40 == 0 && shell.osd_message.is_some() {
+                        shell.osd_message = None;
+                        cx.notify();
+                    }
                     // Detect notification changes.
                     let current_rev = shell
                         .notification_coordinator
@@ -380,6 +387,7 @@ impl ShellApp {
             last_volume: None,
             volume_worker: None,
             osd_message: None,
+            osd_tick: 0,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -580,7 +588,6 @@ impl ShellApp {
         }
     }
 
-    #[allow(dead_code)]
     pub fn osd_message(&self) -> Option<&str> {
         self.osd_message.as_deref()
     }

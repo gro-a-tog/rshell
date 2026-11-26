@@ -58,6 +58,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
         .volumes()
         .next()
         .map(|v| v.effective_volume());
+    let osd = shell.osd_message().map(str::to_owned);
 
     div().size_full().child(
         div()
@@ -84,6 +85,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 date,
                 layout,
                 volume,
+                osd,
                 &tokens,
             )),
     )
@@ -333,7 +335,12 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
 /// Render volume control buttons.
 fn render_volume_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let vol = shell.device_state().volumes().next().map(|v| v.effective_volume()).unwrap_or(0);
+    let vol = shell
+        .device_state()
+        .volumes()
+        .next()
+        .map(|v| v.effective_volume())
+        .unwrap_or(0);
 
     let on_up = cx.listener(move |shell, _, _, cx| {
         shell.adjust_volume(5);
@@ -355,9 +362,21 @@ fn render_volume_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl I
         .bg(rgba(0x00000000))
         .text_color(secondary)
         .text_size(px(BODY_SIZE))
-        .child(div().id("vol-down").cursor_pointer().on_click(on_down).child("-"))
+        .child(
+            div()
+                .id("vol-down")
+                .cursor_pointer()
+                .on_click(on_down)
+                .child("-"),
+        )
         .child(format!("Vol {}%", vol))
-        .child(div().id("vol-up").cursor_pointer().on_click(on_up).child("+"))
+        .child(
+            div()
+                .id("vol-up")
+                .cursor_pointer()
+                .on_click(on_up)
+                .child("+"),
+        )
 }
 
 /// Render the notification badge button.
@@ -416,6 +435,7 @@ fn render_settings_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 }
 
 /// Render the status cluster.
+#[allow(clippy::too_many_arguments)]
 fn render_status(
     status: ConnectionStatus,
     command_error: Option<String>,
@@ -423,6 +443,7 @@ fn render_status(
     date: String,
     layout: Option<String>,
     volume: Option<u8>,
+    osd: Option<String>,
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -464,6 +485,15 @@ fn render_status(
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
                 .child(format!("Vol {}%", vol)),
+        );
+    }
+    if let Some(osd) = osd {
+        cluster = cluster.child(
+            div()
+                .text_color(ink)
+                .text_size(px(BODY_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(osd),
         );
     }
     cluster = cluster.child(div().text_color(ink).text_size(px(BODY_SIZE)).child(time));
