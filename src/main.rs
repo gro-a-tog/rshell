@@ -34,6 +34,14 @@ pub static COMMAND_RX: Mutex<
     Option<std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<String>)>>,
 > = Mutex::new(None);
 
+#[allow(clippy::type_complexity)]
+pub static COMMAND_WORKER: Mutex<
+    Option<(
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    )>,
+> = Mutex::new(None);
+
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
 const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
 
@@ -144,10 +152,12 @@ fn main() {
                         std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
                                 let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
-                                // Keep the sender alive for the process lifetime so shutdown can be
-                                // triggered; dropping it (or sending) stops the worker.
-                                std::mem::forget(shutdown_tx);
-                                let _ = server.serve(&cmd_tx2, shutdown_rx);
+                                let handle = std::thread::spawn(move || {
+                                    let _ = server.serve(&cmd_tx2, shutdown_rx);
+                                });
+                                if let Ok(mut guard) = COMMAND_WORKER.lock() {
+                                    *guard = Some((shutdown_tx, handle));
+                                }
                             }
                         });
                         app::open_shell(cx);
@@ -232,6 +242,13 @@ fn main() {
                 }
             }
         });
+
+    if let Ok(mut guard) = COMMAND_WORKER.lock()
+        && let Some((tx, handle)) = guard.take()
+    {
+        let _ = tx.send(());
+        let _ = handle.join();
+    }
 
     if layer_shell_failed.get() {
         std::process::exit(1);
