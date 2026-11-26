@@ -119,12 +119,19 @@ impl ShellApp {
         let request = DeferredWindowRequest::new();
         self.system_menu_request = Some(request.clone());
         let shell = cx.entity();
+        let show_keyboard = self.shell_config.shell.show_keyboard_layout;
+        let show_battery = self.shell_config.shell.show_battery;
         let height = 124.
             + 66.
                 * [Control::Volume, Control::Brightness]
                     .into_iter()
                     .filter(|control| control.enabled(self))
-                    .count() as f32;
+                    .count() as f32
+            + if show_keyboard || show_battery {
+                48.
+            } else {
+                0.
+            };
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(0.), px(0.)),
@@ -245,6 +252,68 @@ impl SystemMenu {
     fn close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
+    }
+
+    fn system_status(&self, tokens: &Tokens, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        let shell = self.shell.read(cx);
+        let config = &shell.shell_config.shell;
+        let (_, ink, secondary) = materials::frost_palette(tokens);
+        let battery = config.show_battery.then(|| {
+            let Some(battery) = shell.device_state().battery() else {
+                return (IconName::Battery, "Unavailable".to_owned());
+            };
+            let percentage = battery.percentage;
+            let symbol = match (battery.charging, percentage) {
+                (true, _) => IconName::BatteryCharging,
+                (false, 0..=25) => IconName::BatteryLow,
+                (false, 26..=70) => IconName::BatteryMedium,
+                (false, _) => IconName::BatteryFull,
+            };
+            let label = if battery.charging {
+                format!("{percentage}% charging")
+            } else if let Some(seconds) = battery.time_remaining {
+                format!("{percentage}% · {} min", seconds / 60)
+            } else {
+                format!("{percentage}%")
+            };
+            (symbol, label)
+        });
+        let layout = config
+            .show_keyboard_layout
+            .then(|| shell.keyboard_layout().unwrap_or("Unavailable").to_owned());
+        if layout.is_none() && battery.is_none() {
+            return None;
+        }
+        let app = self.shell.clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .children(battery.map(|(symbol, label)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(secondary)
+                        .child(icon(symbol, ink))
+                        .child(label)
+                }))
+                .children(layout.map(|layout| {
+                    materials::control("system-keyboard-layout", tokens, ControlState::Resting)
+                        .gap_1()
+                        .aria_label(format!("Switch keyboard layout, current layout {layout}"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            app.update(cx, |shell, cx| {
+                                shell.next_keyboard_layout();
+                                cx.notify();
+                            })
+                        }))
+                        .child(icon(IconName::Keyboard, ink))
+                        .child(layout)
+                })),
+        )
     }
 
     fn row(
@@ -392,6 +461,7 @@ impl Render for SystemMenu {
                     .iter()
                     .map(|control| self.row(*control, &tokens, cx)),
             )
+            .children(self.system_status(&tokens, cx))
             .children((!controls.is_empty()).then(|| {
                 div()
                     .text_color(secondary)

@@ -61,8 +61,31 @@ impl BacklightBackend for SysfsBackend {
 
     fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
         let path = Path::new(BACKLIGHT_ROOT).join(device).join("brightness");
-        fs::write(&path, level.to_string()).map_err(|e| e.to_string())
+        match fs::write(path, level.to_string()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                set_session_brightness(device, level).map_err(|error| {
+                    format!("Backlight access denied and logind could not set it: {error}")
+                })
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
+}
+
+/// Let logind authenticate the desktop session and write the backlight.
+fn set_session_brightness(device: &str, level: u32) -> zbus::Result<()> {
+    let connection = zbus::blocking::connection::Builder::system()?
+        .method_timeout(std::time::Duration::from_secs(2))
+        .build()?;
+    // "auto" resolves a process started by the user manager to its display session.
+    let session = zbus::blocking::Proxy::new(
+        &connection,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1/session/auto",
+        "org.freedesktop.login1.Session",
+    )?;
+    session.call("SetBrightness", &("backlight", device, level))
 }
 
 /// Shared backend handle.

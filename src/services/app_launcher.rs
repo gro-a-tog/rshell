@@ -100,11 +100,12 @@ impl AppCatalog {
     /// The entry that owns a window class.
     ///
     /// The class is the value that the compositor reports for a window. The
-    /// entry matches through `StartupWMClass` first, then through its id.
+    /// entry matches by StartupWMClass, desktop ID, or an unambiguous executable.
     pub fn entry_for_class(&self, class: &str) -> Option<&DesktopEntry> {
         if class.is_empty() {
             return None;
         }
+        let class = class.strip_suffix(".desktop").unwrap_or(class);
         self.entries
             .values()
             .find(|entry| {
@@ -114,6 +115,44 @@ impl AppCatalog {
                     .is_some_and(|value| value.eq_ignore_ascii_case(class))
             })
             .or_else(|| self.entries.get(class))
+            .or_else(|| {
+                self.entries
+                    .values()
+                    .find(|entry| entry.id.eq_ignore_ascii_case(class))
+            })
+            .or_else(|| {
+                let mut matches = self.entries.values().filter(|entry| {
+                    desktop_entry::split_exec(&entry.exec)
+                        .first()
+                        .and_then(|program| std::path::Path::new(program).file_name())
+                        .and_then(std::ffi::OsStr::to_str)
+                        .is_some_and(|program| {
+                            program.eq_ignore_ascii_case(class.rsplit('/').next().unwrap_or(class))
+                        })
+                });
+                let entry = matches.next()?;
+                matches.next().is_none().then_some(entry)
+            })
+    }
+
+    pub fn display_name_for_class(&self, class: &str) -> String {
+        if let Some(entry) = self.entry_for_class(class) {
+            return entry.name.clone();
+        }
+        let class = class.strip_suffix(".desktop").unwrap_or(class);
+        class
+            .rsplit(['/', '.'])
+            .next()
+            .unwrap_or(class)
+            .split(['-', '_'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut letters = part.chars();
+                let first = letters.next().expect("nonempty part");
+                format!("{}{}", first.to_uppercase(), letters.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -401,6 +440,27 @@ mod tests {
         );
         assert!(catalog.entry_for_class("").is_none());
         assert!(catalog.entry_for_class("other").is_none());
+    }
+
+    #[test]
+    fn display_name_resolves_desktop_ids_and_unambiguous_executables() {
+        let mut terminal = entry("com.mitchellh.ghostty", "Ghostty", None);
+        terminal.exec = "/usr/bin/ghostty --gtk-single-instance=true".to_owned();
+        let mut browser = entry("browser", "Browser", None);
+        browser.exec = "/usr/bin/helper --browser".to_owned();
+        let mut mail = entry("mail", "Mail", None);
+        mail.exec = "/usr/bin/helper --mail".to_owned();
+        let catalog = AppCatalog::from_entries([terminal, browser, mail]);
+        assert_eq!(
+            catalog.display_name_for_class("com.Mitchellh.ghostty.desktop"),
+            "Ghostty"
+        );
+        assert_eq!(catalog.display_name_for_class("ghostty"), "Ghostty");
+        assert_eq!(
+            catalog.display_name_for_class("org.example.some-app"),
+            "Some App"
+        );
+        assert!(catalog.entry_for_class("helper").is_none());
     }
 
     #[test]

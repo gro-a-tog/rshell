@@ -70,9 +70,7 @@ pub fn build_dock(windows: &[CompositorWindow], catalog: &AppCatalog) -> Vec<Doc
         let key = entry
             .map(|entry| entry.id.clone())
             .unwrap_or_else(|| window.class.clone());
-        let name = entry
-            .map(|entry| entry.name.clone())
-            .unwrap_or_else(|| window.class.clone());
+        let name = catalog.display_name_for_class(&window.class);
         let desktop_entry = entry.map(|entry| entry.id.clone());
         let app = apps.entry(key.clone()).or_insert_with(|| DockApp {
             key,
@@ -155,7 +153,7 @@ mod tests {
             .find(|app| app.key == "code")
             .expect("code dock app");
         assert_eq!(code.key, "code");
-        assert_eq!(code.name, "code");
+        assert_eq!(code.name, "Code");
         assert_eq!(code.desktop_entry, None);
     }
 

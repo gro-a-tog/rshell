@@ -37,6 +37,7 @@ use crate::services::state_sync::{
 };
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
+mod dock;
 mod settings;
 pub(crate) mod system_menu;
 use crate::top_bar;
@@ -209,6 +210,9 @@ pub struct ShellApp {
     launcher_window_request: Option<DeferredWindowRequest>,
     /// The running applications, grouped for the dock.
     dock_apps: Vec<crate::services::dock::DockApp>,
+    dock_window: Option<AnyWindowHandle>,
+    dock_request: Option<DeferredWindowRequest>,
+    dock_target: Option<(DisplayId, u32)>,
     /// The accepted shell configuration. It owns the appearance preferences and
     /// the bar layout choices.
     shell_config: crate::services::shell_config::ShellConfig,
@@ -279,6 +283,26 @@ impl ShellApp {
             }
         })
         .detach();
+
+        // The workspace toggle also works on empty workspaces, where Hyprland
+        // emits no changefloatingmode event.
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let mode_dir = std::path::PathBuf::from(runtime).join("hypr-float-ws");
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    if weak
+                        .update(cx, |shell, cx| shell.sync_dock(&mode_dir, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         // The clock belongs to this entity. It wakes up on the next minute
         // boundary and updates the bar without any other owner.
@@ -945,6 +969,9 @@ impl ShellApp {
             launcher_entity: None,
             launcher_window_request: None,
             dock_apps: Vec::new(),
+            dock_window: None,
+            dock_request: None,
+            dock_target: None,
             shell_config: shell_config.clone(),
             shell_config_runtime,
             keyboard_name: None,
@@ -1439,11 +1466,6 @@ impl ShellApp {
     /// The desktop entries that the shell can launch.
     pub fn app_catalog(&self) -> &crate::services::app_launcher::AppCatalog {
         &self.app_catalog
-    }
-
-    /// The running applications, grouped for the dock.
-    pub fn dock_apps(&self) -> &[crate::services::dock::DockApp] {
-        &self.dock_apps
     }
 
     /// Rebuild the dock from the confirmed compositor state.
@@ -2601,6 +2623,7 @@ impl ShellApp {
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
                 self.dock_apps.clear();
+                self.close_dock(cx);
                 // Layer-shell surfaces from the old compositor must not survive
                 // into the replacement session.
                 self.close_background_surfaces(cx);

@@ -50,12 +50,9 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
     let tokens = shell.tokens().clone();
     let settings = shell.shell_config().shell.clone();
     let chips = workspace_chips(shell);
-    let (title, app_id) = focused_window(shell);
+    let (title, app_name) = focused_window(shell);
     let status = shell.status().clone();
     let command_error = shell.command_error().map(str::to_owned);
-    let layout = settings
-        .show_keyboard_layout
-        .then(|| shell.keyboard_layout().unwrap_or("Layout").to_owned());
     let osd = shell.osd_message().map(str::to_owned);
     let media = shell
         .device_state()
@@ -73,11 +70,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 ),
             )
         });
-    let battery = shell
-        .device_state()
-        .battery()
-        .filter(|_| settings.show_battery)
-        .map(|b| (b.percentage, b.charging, b.time_remaining));
 
     div()
         .size_full()
@@ -94,20 +86,14 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 .border_b_1()
                 .border_color(materials::bar_edge(&tokens))
                 .child(render_workspaces(&chips, &tokens, cx))
-                .child(render_title(title, app_id, &tokens))
+                .child(render_title(title, app_name, &tokens))
                 .child(render_overview_toggle(shell, cx))
-                .children(
-                    settings
-                        .show_dock
-                        .then(|| render_dock(shell, cx, settings.dock_max_items)),
-                )
                 .children(
                     settings
                         .show_launcher
                         .then(|| render_launcher_button(shell, cx)),
                 )
                 .children(settings.show_tray.then(|| render_tray(shell, cx)))
-                .children(layout.map(|layout| render_keyboard_layout(layout, &tokens, cx)))
                 .child(render_notification_badge(shell, cx))
                 .children(
                     settings
@@ -120,7 +106,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                     status,
                     command_error,
                     osd,
-                    battery,
                     media,
                     &tokens,
                     cx,
@@ -156,15 +141,18 @@ fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
         .collect()
 }
 
-/// The focused window title and its application id.
+/// The focused window title and its application display name.
 fn focused_window(shell: &ShellApp) -> (Option<String>, Option<String>) {
     let state = shell.state();
     let Some(window) = state.focused_window().and_then(|id| state.window(id)) else {
         return (None, None);
     };
     let title = truncate_title(window.title());
-    let app_id = window.app_id().map(|value| value.to_owned());
-    (Some(title), app_id)
+    let app_name = window
+        .app_id()
+        .map(|value| shell.app_catalog().display_name_for_class(value))
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(&title));
+    (Some(title), app_name)
 }
 
 /// Render the workspace strip.
@@ -244,7 +232,7 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
 /// Render the focused window title.
 fn render_title(
     title: Option<String>,
-    app_id: Option<String>,
+    app_name: Option<String>,
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -256,12 +244,12 @@ fn render_title(
         .items_center()
         .gap_2()
         .overflow_hidden();
-    if let Some(app_id) = app_id {
+    if let Some(app_name) = app_name {
         cluster = cluster.child(
             div()
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
-                .child(app_id),
+                .child(app_name),
         );
     }
     match title {
@@ -316,43 +304,6 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         .cursor_pointer()
         .on_click(on_click)
         .child(label)
-}
-
-/// Render the dock area with the running applications.
-fn render_dock(shell: &ShellApp, cx: &mut Context<ShellApp>, max_items: u32) -> impl IntoElement {
-    let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let apps: Vec<(String, String, usize)> = shell
-        .dock_apps()
-        .iter()
-        .take(max_items as usize)
-        .map(|app| (app.key.clone(), app.name.clone(), app.window_count()))
-        .collect();
-
-    let mut area = div().flex().items_center().gap_2();
-    for (key, name, windows) in apps {
-        let target = key.clone();
-        let on_click = cx.listener(move |shell, _, _, cx| {
-            shell.activate_dock_app(&target);
-            cx.notify();
-        });
-        let label = if windows > 1 {
-            format!("{name} ({windows})")
-        } else {
-            name
-        };
-        area = area.child(
-            div()
-                .id(format!("dock-item-{key}"))
-                .px_1()
-                .rounded(px(CHIP_RADIUS))
-                .text_color(secondary)
-                .text_size(px(BODY_SIZE))
-                .cursor_pointer()
-                .on_click(on_click)
-                .child(label),
-        );
-    }
-    area
 }
 
 /// Render the application launcher button.
@@ -496,29 +447,11 @@ fn render_settings_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         ))
 }
 
-fn render_keyboard_layout(
-    layout: String,
-    tokens: &Tokens,
-    cx: &mut Context<ShellApp>,
-) -> impl IntoElement {
-    let on_click = cx.listener(|shell, _, _, cx| {
-        shell.next_keyboard_layout();
-        cx.notify();
-    });
-    materials::control("keyboard-layout", tokens, ControlState::Resting)
-        .on_click(on_click)
-        .gap_1()
-        .aria_label(format!("Keyboard layout: {layout}"))
-        .child(icon(IconName::Keyboard, materials::bar_inks(tokens).0))
-        .child(layout)
-}
-
 /// Render the status cluster.
 fn render_status(
     status: ConnectionStatus,
     command_error: Option<String>,
     osd: Option<String>,
-    battery: Option<(u8, bool, Option<u64>)>,
     media: Option<(String, String, String, bool)>,
     tokens: &Tokens,
     cx: &mut Context<ShellApp>,
@@ -545,33 +478,6 @@ fn render_status(
                 .text_color(materials::to_rgba(tokens.accent_ink))
                 .text_size(px(BODY_SIZE))
                 .child(short_error(&error)),
-        );
-    }
-    if let Some((percentage, charging, remaining)) = battery {
-        let symbol = match (charging, percentage) {
-            (true, _) => IconName::BatteryCharging,
-            (false, 0..=25) => IconName::BatteryLow,
-            (false, 26..=70) => IconName::BatteryMedium,
-            (false, _) => IconName::BatteryFull,
-        };
-        let label = if charging {
-            format!("Battery {percentage}%, charging")
-        } else if let Some(seconds) = remaining {
-            format!("Battery {percentage}%, {} minutes remaining", seconds / 60)
-        } else {
-            format!("Battery {percentage}%")
-        };
-        cluster = cluster.child(
-            div()
-                .id("battery-status")
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_color(secondary)
-                .text_size(px(BODY_SIZE))
-                .aria_label(label)
-                .child(icon(symbol, ink))
-                .child(format!("{percentage}%")),
         );
     }
     if let Some((player, title, artist, playing)) = media {
