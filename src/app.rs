@@ -38,6 +38,7 @@ use crate::services::state_sync::{
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
 mod dock;
+mod emerge;
 mod settings;
 pub(crate) mod system_menu;
 mod toast;
@@ -1168,13 +1169,28 @@ impl ShellApp {
         }
     }
 
+    fn retract_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.launcher_window == Some(popup) {
+            self.retract_launcher(false, cx);
+        } else if self.system_menu_window == Some(popup) {
+            self.retract_system_menu(false, cx);
+        } else {
+            self.dismiss_popup(popup, cx);
+        }
+    }
+
     fn watch_outside_click(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         match crate::services::popup_backdrop::PopupBackdrop::start() {
             Ok((backdrop, events)) => {
                 self.popup_backdrops.insert(popup, backdrop);
                 cx.spawn(async move |weak, cx| {
-                    if events.recv().await.is_ok() {
-                        let _ = weak.update(cx, |shell, cx| shell.dismiss_popup(popup, cx));
+                    while events.recv().await.is_ok() {
+                        if weak
+                            .update(cx, |shell, cx| shell.retract_popup(popup, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 })
                 .detach();
@@ -1924,21 +1940,34 @@ impl ShellApp {
 
     /// Toggle the application launcher window.
     pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
-        self.toggle_launcher_with_reply(cx, None);
+        self.toggle_launcher_with_reply(cx, None, None);
+    }
+
+    pub(crate) fn toggle_launcher_from_bar(
+        &mut self,
+        event: &gpui_kit::ClickEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = emerge::trigger_origin(event, window, 520., false);
+        self.toggle_launcher_with_reply(cx, None, Some(origin));
     }
 
     fn toggle_launcher_with_reply(
         &mut self,
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     ) {
         if self.launcher_window.is_some() || self.launcher_window_request.is_some() {
-            self.close_launcher(cx);
             if let Some(reply) = reply {
+                self.close_launcher(cx);
                 let _ = reply.send("closed".to_owned());
+            } else {
+                self.retract_launcher(true, cx);
             }
         } else {
-            self.show_launcher(cx, reply);
+            self.show_launcher(cx, reply, origin);
         }
     }
 
@@ -1947,6 +1976,7 @@ impl ShellApp {
         &mut self,
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     ) {
         if self.availability.command_session().is_some() {
             if self.overview_visible() || self.overview_window_request.is_some() {
@@ -1974,6 +2004,7 @@ impl ShellApp {
         if self.availability.command_session().is_some() {
             let display_id = self.focused_display_id(cx);
             self.configure_frost_overlay(&mut options, "rshell-launcher", display_id, false);
+            options.window_background = WindowBackgroundAppearance::Transparent;
             if let Some(display) = options
                 .display_id
                 .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
@@ -2002,7 +2033,13 @@ impl ShellApp {
             options,
             move |window, cx| {
                 let entity = cx.new(|cx| {
-                    LauncherView::new(shell_entity.clone(), window, cx, tokens_snapshot.clone())
+                    LauncherView::new(
+                        shell_entity.clone(),
+                        window,
+                        cx,
+                        tokens_snapshot.clone(),
+                        origin,
+                    )
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
                 entity
@@ -2023,6 +2060,27 @@ impl ShellApp {
                 }
             },
         );
+    }
+
+    fn retract_launcher(&mut self, toggle: bool, cx: &mut Context<Self>) {
+        let reduced = self.tokens.preferences.reduced_motion;
+        if let Some(window) = self
+            .launcher_window
+            .and_then(|window| window.downcast::<LauncherView>())
+            && window
+                .update(cx, |view, _, cx| {
+                    if toggle {
+                        view.motion.toggle_retraction(reduced);
+                    } else {
+                        view.motion.retract(reduced);
+                    }
+                    cx.notify();
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.close_launcher(cx);
     }
 
     /// Close the application launcher window.
@@ -2280,7 +2338,7 @@ impl ShellApp {
         cx: &mut Context<Self>,
     ) {
         if command == "launcher" {
-            self.toggle_launcher_with_reply(cx, Some(reply_tx));
+            self.toggle_launcher_with_reply(cx, Some(reply_tx), None);
             return;
         }
         let result = match command {
@@ -4058,6 +4116,7 @@ impl Render for ClipboardHistoryView {
 pub struct LauncherView {
     shell: Entity<ShellApp>,
     tokens: crate::theme::Tokens,
+    motion: emerge::Emerge,
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
     selected_index: usize,
@@ -4109,6 +4168,7 @@ impl LauncherView {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
         tokens: crate::theme::Tokens,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     ) -> Self {
         let search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         search.update(cx, |state, cx| {
@@ -4148,6 +4208,7 @@ impl LauncherView {
         Self {
             shell,
             tokens,
+            motion: emerge::Emerge::new(origin),
             search,
             query: String::new(),
             selected_index: 0,
@@ -4194,7 +4255,7 @@ impl LauncherView {
     fn request_close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
-            shell.update(cx, |shell, cx| shell.close_launcher(cx));
+            shell.update(cx, |shell, cx| shell.retract_launcher(false, cx));
         });
     }
 
@@ -4213,12 +4274,26 @@ impl LauncherView {
 impl gpui_kit::Render for LauncherView {
     fn render(
         &mut self,
-        _window: &mut gpui_kit::Window,
+        window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         let tokens = self.tokens.clone();
+        if self
+            .motion
+            .take_finished_retraction(tokens.preferences.reduced_motion)
+        {
+            let handle = window.window_handle();
+            let shell = self.shell.clone();
+            cx.defer(move |cx| {
+                shell.update(cx, |shell, cx| {
+                    if shell.launcher_window == Some(handle) {
+                        shell.close_launcher(cx);
+                    }
+                })
+            });
+        }
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
-        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(_window);
+        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
         if self.selected_index >= items.len() {
             self.selected_index = items.len().saturating_sub(1);
@@ -4322,7 +4397,7 @@ impl gpui_kit::Render for LauncherView {
             list = list.child(row);
         }
 
-        div()
+        let content = div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
             .bg(tint)
@@ -4379,7 +4454,8 @@ impl gpui_kit::Render for LauncherView {
                     .text_color(secondary)
                     .text_size(px(11.0))
                     .child("Up/Down select • Enter launch • Escape close"),
-            )
+            );
+        self.motion.panel(window, &tokens, content)
     }
 }
 

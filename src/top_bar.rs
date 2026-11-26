@@ -310,8 +310,8 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 
 /// Render the application launcher button.
 fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_launcher(cx);
+    let on_click = cx.listener(move |shell, event, window, cx| {
+        shell.toggle_launcher_from_bar(event, window, cx);
         cx.notify();
     });
 

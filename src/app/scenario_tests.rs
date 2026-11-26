@@ -246,20 +246,20 @@ fn notification_history_survives_window_close_and_reopen(cx: &mut TestAppContext
         assert_eq!(shell.read(cx).notification_unread_count(), 1);
     });
 
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.system_menu_window.is_some());
     });
 
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.system_menu_window.is_none());
         assert_eq!(shell.notification_unread_count(), 1);
     });
 
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.system_menu_window.is_some());
@@ -278,7 +278,7 @@ fn notification_history_survives_window_close_and_reopen(cx: &mut TestAppContext
         assert_eq!(shell.read(cx).notification_unread_count(), 0);
     });
 
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     remove_scenario_files(&config_path);
 }
 
@@ -372,7 +372,7 @@ fn teardown_closes_windows_and_releases_the_command_socket(cx: &mut TestAppConte
     let shell = create_shell(cx, &config_path);
 
     cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.settings_window.is_some());
@@ -380,7 +380,7 @@ fn teardown_closes_windows_and_releases_the_command_socket(cx: &mut TestAppConte
     });
 
     cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(cx)));
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.settings_window.is_none());

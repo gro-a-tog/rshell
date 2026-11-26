@@ -140,20 +140,33 @@ impl ShellApp {
         control.adjust(self, steps);
     }
 
-    pub(super) fn toggle_system_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_system_menu(
+        &mut self,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.system_menu_window.is_some() || self.system_menu_request.is_some() {
-            self.close_system_menu(cx);
+            if origin.is_some() {
+                self.retract_system_menu(true, cx);
+            } else {
+                self.close_system_menu(cx);
+            }
             return;
         }
-        self.show_system_menu(false, cx);
+        self.show_system_menu(false, origin, cx);
     }
 
     pub(super) fn open_notification_history(&mut self, cx: &mut Context<Self>) {
         self.close_system_menu(cx);
-        self.show_system_menu(true, cx);
+        self.show_system_menu(true, None, cx);
     }
 
-    fn show_system_menu(&mut self, notifications: bool, cx: &mut Context<Self>) {
+    fn show_system_menu(
+        &mut self,
+        notifications: bool,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_notification_toast(cx);
         self.close_clipboard_history(cx);
         self.close_launcher(cx);
@@ -192,13 +205,16 @@ impl ShellApp {
                 self.bar_target.as_ref().map(|target| target.display_id),
                 true,
             );
+            options.window_background = WindowBackgroundAppearance::Transparent;
         }
         defer_window_open(
             cx,
             request,
             "system menu",
             options,
-            move |window, cx| cx.new(|cx| SystemMenu::new(shell, notifications, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| SystemMenu::new(shell, notifications, origin, window, cx))
+            },
             |shell, handle| {
                 shell.system_menu_request = None;
                 shell.system_menu_window = Some(handle);
@@ -208,6 +224,27 @@ impl ShellApp {
                 shell.osd.set("Failed to open the system menu");
             },
         );
+    }
+
+    pub(super) fn retract_system_menu(&mut self, toggle: bool, cx: &mut Context<Self>) {
+        let reduced = self.tokens.preferences.reduced_motion;
+        if let Some(window) = self
+            .system_menu_window
+            .and_then(|window| window.downcast::<SystemMenu>())
+            && window
+                .update(cx, |view, _, cx| {
+                    if toggle {
+                        view.motion.toggle_retraction(reduced);
+                    } else {
+                        view.motion.retract(reduced);
+                    }
+                    cx.notify();
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.close_system_menu(cx);
     }
 
     pub(super) fn close_system_menu(&mut self, cx: &mut Context<Self>) {
@@ -230,7 +267,10 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
     } else {
         ControlState::Resting
     };
-    let toggle = cx.listener(|shell, _, _, cx| shell.toggle_system_menu(cx));
+    let toggle = cx.listener(|shell, event, window, cx| {
+        let origin = emerge::trigger_origin(event, window, 352., true);
+        shell.toggle_system_menu(Some(origin), cx);
+    });
     let indicators = [Control::Volume, Control::Brightness]
         .into_iter()
         .filter(|control| control.enabled(shell))
@@ -280,6 +320,7 @@ struct SystemMenu {
     shell: Entity<ShellApp>,
     focus: FocusHandle,
     showing_notifications: bool,
+    motion: emerge::Emerge,
     _observe_shell: Subscription,
 }
 
@@ -287,6 +328,7 @@ impl SystemMenu {
     fn new(
         shell: Entity<ShellApp>,
         notifications: bool,
+        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -297,13 +339,14 @@ impl SystemMenu {
             shell,
             focus,
             showing_notifications: notifications,
+            motion: emerge::Emerge::new(origin),
             _observe_shell: observe_shell,
         }
     }
 
     fn close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
-        cx.defer(move |cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
+        cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_system_menu(false, cx)));
     }
 
     fn notifications(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -552,18 +595,32 @@ impl SystemMenu {
 }
 
 impl Render for SystemMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
         let tokens = shell.tokens().clone();
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let time = shell.time().to_owned();
         let unread = shell.notification_unread_count();
+        if self
+            .motion
+            .take_finished_retraction(tokens.preferences.reduced_motion)
+        {
+            let handle = window.window_handle();
+            let shell = self.shell.clone();
+            cx.defer(move |cx| {
+                shell.update(cx, |shell, cx| {
+                    if shell.system_menu_window == Some(handle) {
+                        shell.close_system_menu(cx);
+                    }
+                })
+            });
+        }
+        let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let showing_notifications = self.showing_notifications;
         let controls = [Control::Volume, Control::Brightness]
             .into_iter()
             .filter(|control| control.enabled(self.shell.read(cx)))
             .collect::<Vec<_>>();
-        div()
+        let content = div()
             .size_full()
             .p_4()
             .flex()
@@ -618,8 +675,9 @@ impl Render for SystemMenu {
                         } else {
                             format!("Notifications, {unread} unread")
                         })
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, _, cx| {
                             view.showing_notifications = !view.showing_notifications;
+                            view.motion = emerge::Emerge::new(Some(event.position()));
                             cx.notify();
                         }))
                         .child(icon(
@@ -668,7 +726,8 @@ impl Render for SystemMenu {
                         .text_size(px(12.))
                         .child("Scroll over a control to adjust it")
                 }))
-            })
+            });
+        self.motion.panel(window, &tokens, content)
     }
 }
 
