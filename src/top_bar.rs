@@ -447,24 +447,30 @@ fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 /// Render the system tray area.
 fn render_tray(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let entries: Vec<(String, Option<String>)> = shell
+    let entries: Vec<(
+        crate::services::tray_dock_state::TrayItemIdentity,
+        Option<String>,
+    )> = shell
         .tray_dock()
         .trays()
         .filter(|entry| entry.visible)
-        .map(|entry| (entry.app_id.clone(), entry.title.clone()))
+        .map(|entry| (entry.identity(), entry.title.clone()))
         .collect();
 
     let mut area = div().flex().items_center().gap_2();
-    for (app_id, title) in entries {
-        let label = title.unwrap_or_else(|| app_id.clone());
-        let target = app_id.clone();
+    for (identity, title) in entries {
+        let label = title.unwrap_or_else(|| identity.bus_name.clone());
+        let target = identity.clone();
         let on_click = cx.listener(move |shell, _, _, cx| {
             shell.activate_tray_item(target.clone());
             cx.notify();
         });
         area = area.child(
             div()
-                .id(format!("tray-item-{}", app_id))
+                .id(format!(
+                    "tray-item-{}-{}",
+                    identity.bus_name, identity.object_path
+                ))
                 .px_1()
                 .rounded(px(CHIP_RADIUS))
                 .text_color(secondary)

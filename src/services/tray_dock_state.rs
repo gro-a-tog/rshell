@@ -7,10 +7,27 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// Identifies one StatusNotifierItem on the session bus.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TrayItemIdentity {
+    pub bus_name: String,
+    pub object_path: String,
+}
+
+impl TrayItemIdentity {
+    pub fn new(bus_name: impl Into<String>, object_path: impl Into<String>) -> Self {
+        Self {
+            bus_name: bus_name.into(),
+            object_path: object_path.into(),
+        }
+    }
+}
+
 /// One system-tray entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrayEntry {
     pub app_id: String,
+    pub object_path: String,
     pub title: Option<String>,
     pub icon: Option<String>,
     pub tooltip: Option<String>,
@@ -22,12 +39,29 @@ impl TrayEntry {
     pub fn new(app_id: impl Into<String>) -> Self {
         Self {
             app_id: app_id.into(),
+            object_path: String::new(),
             title: None,
             icon: None,
             tooltip: None,
             menu: Vec::new(),
             visible: true,
         }
+    }
+
+    pub fn with_identity(identity: TrayItemIdentity) -> Self {
+        Self {
+            app_id: identity.bus_name,
+            object_path: identity.object_path,
+            title: None,
+            icon: None,
+            tooltip: None,
+            menu: Vec::new(),
+            visible: true,
+        }
+    }
+
+    pub fn identity(&self) -> TrayItemIdentity {
+        TrayItemIdentity::new(self.app_id.clone(), self.object_path.clone())
     }
 }
 
@@ -54,7 +88,7 @@ impl DockItem {
 /// Confirmed tray/dock state.
 #[derive(Clone, Debug, Default)]
 pub struct TrayDockState {
-    trays: BTreeMap<String, TrayEntry>,
+    trays: BTreeMap<TrayItemIdentity, TrayEntry>,
     docks: BTreeMap<String, DockItem>,
     running: HashMap<String, BTreeSet<String>>, // app_id -> window ids
 }
@@ -71,21 +105,38 @@ impl TrayDockState {
     }
 
     pub fn tray(&self, app_id: &str) -> Option<&TrayEntry> {
-        self.trays.get(app_id)
+        self.trays.values().find(|entry| entry.app_id == app_id)
+    }
+
+    pub fn tray_by_identity(&self, identity: &TrayItemIdentity) -> Option<&TrayEntry> {
+        self.trays.get(identity)
     }
 
     pub fn register_tray(&mut self, entry: TrayEntry) {
-        let app_id = entry.app_id.clone();
-        self.trays.insert(app_id, entry);
+        let identity = entry.identity();
+        self.trays.insert(identity, entry);
     }
 
     pub fn unregister_tray(&mut self, app_id: &str) -> Option<TrayEntry> {
-        self.trays.remove(app_id)
+        let identity = self
+            .trays
+            .keys()
+            .find(|identity| identity.bus_name == app_id)
+            .cloned()?;
+        self.trays.remove(&identity)
     }
 
     pub fn set_tray_visible(&mut self, app_id: &str, visible: bool) -> bool {
-        if let Some(e) = self.trays.get_mut(app_id) {
-            e.visible = visible;
+        let Some(identity) = self
+            .trays
+            .keys()
+            .find(|identity| identity.bus_name == app_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if let Some(entry) = self.trays.get_mut(&identity) {
+            entry.visible = visible;
             true
         } else {
             false
@@ -98,8 +149,16 @@ impl TrayDockState {
     }
 
     pub fn set_tray_menu(&mut self, app_id: &str, menu: Vec<String>) -> bool {
-        if let Some(e) = self.trays.get_mut(app_id) {
-            e.menu = menu;
+        let Some(identity) = self
+            .trays
+            .keys()
+            .find(|identity| identity.bus_name == app_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if let Some(entry) = self.trays.get_mut(&identity) {
+            entry.menu = menu;
             true
         } else {
             false
@@ -353,6 +412,25 @@ mod tests {
         assert_eq!(state.tray("nm-applet").unwrap().menu.len(), 2);
         assert!(state.unregister_tray("nm-applet").is_some());
         assert!(state.tray("nm-applet").is_none());
+    }
+
+    #[test]
+    fn tray_entries_with_the_same_service_keep_distinct_paths() {
+        let mut state = TrayDockState::new();
+        let first = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/First");
+        let second = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/Second");
+        state.register_tray(TrayEntry::with_identity(first.clone()));
+        state.register_tray(TrayEntry::with_identity(second.clone()));
+
+        assert_eq!(state.trays().count(), 2);
+        assert_eq!(
+            state.tray_by_identity(&first).unwrap().object_path,
+            "/First"
+        );
+        assert_eq!(
+            state.tray_by_identity(&second).unwrap().object_path,
+            "/Second"
+        );
     }
 
     #[test]

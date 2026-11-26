@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
+use crate::services::tray_dock_state::TrayItemIdentity;
+
 /// Bus name prefix used by StatusNotifierItem services.
 pub const ITEM_PREFIX: &str = "org.kde.StatusNotifierItem-";
 
@@ -38,10 +40,14 @@ impl NotifierItem {
     pub fn is_visible(&self) -> bool {
         !self.title.is_empty() && self.status != "Passive"
     }
+
+    pub fn identity(&self) -> TrayItemIdentity {
+        TrayItemIdentity::new(self.bus_name.clone(), self.object_path.clone())
+    }
 }
 
 /// Shared registry of confirmed tray entries.
-pub type Registry = Arc<Mutex<BTreeMap<String, NotifierItem>>>;
+pub type Registry = Arc<Mutex<BTreeMap<TrayItemIdentity, NotifierItem>>>;
 
 /// The watcher interface served at the StatusNotifierWatcher path.
 pub struct WatcherInterface {
@@ -52,7 +58,12 @@ pub struct WatcherInterface {
 impl WatcherInterface {
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
-        self.registry.lock().unwrap().keys().cloned().collect()
+        self.registry
+            .lock()
+            .unwrap()
+            .values()
+            .map(|item| item.bus_name.clone())
+            .collect()
     }
 
     #[zbus(property)]
@@ -77,10 +88,8 @@ impl WatcherInterface {
             service.to_owned()
         };
         if let Some(item) = read_item(&service) {
-            self.registry
-                .lock()
-                .unwrap()
-                .insert(item.bus_name.clone(), item);
+            let identity = item.identity();
+            self.registry.lock().unwrap().insert(identity, item);
         }
     }
 
@@ -182,10 +191,8 @@ impl StatusNotifier {
                 continue;
             }
             if let Some(item) = read_item_with(&self.conn, &name) {
-                self.registry
-                    .lock()
-                    .unwrap()
-                    .insert(item.bus_name.clone(), item);
+                let identity = item.identity();
+                self.registry.lock().unwrap().insert(identity, item);
             }
         }
     }
@@ -203,8 +210,8 @@ impl StatusNotifier {
     /// Activate one tray item.
     ///
     /// The item owns the activation, so the call goes to the item service.
-    pub fn activate(&self, bus_name: &str) -> Result<(), String> {
-        activate_item_with(&self.conn, bus_name)
+    pub fn activate(&self, identity: &TrayItemIdentity) -> Result<(), String> {
+        activate_item_with_identity(&self.conn, identity)
     }
 }
 
@@ -221,9 +228,22 @@ pub fn activate_item(bus_name: &str) -> Result<(), String> {
 /// old form when the item rejects it.
 pub fn activate_item_with(conn: &Connection, service: &str) -> Result<(), String> {
     let (bus_name, object_path) = parse_service_and_path(service);
-    let proxy =
-        zbus::blocking::Proxy::new(conn, bus_name, object_path, "org.kde.StatusNotifierItem")
-            .map_err(|error| error.to_string())?;
+    let identity = TrayItemIdentity::new(bus_name, object_path);
+    activate_item_with_identity(conn, &identity)
+}
+
+/// Activate one StatusNotifierItem using an explicit service and object path.
+pub fn activate_item_with_identity(
+    conn: &Connection,
+    identity: &TrayItemIdentity,
+) -> Result<(), String> {
+    let proxy = zbus::blocking::Proxy::new(
+        conn,
+        identity.bus_name.as_str(),
+        identity.object_path.as_str(),
+        "org.kde.StatusNotifierItem",
+    )
+    .map_err(|error| error.to_string())?;
     match proxy.call::<_, _, ()>("Activate", &()) {
         Ok(()) => Ok(()),
         Err(first) => proxy
@@ -234,7 +254,7 @@ pub fn activate_item_with(conn: &Connection, service: &str) -> Result<(), String
 
 /// Convert a notifier item into the shell tray entry shape.
 pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::TrayEntry {
-    let mut entry = crate::services::tray_dock_state::TrayEntry::new(item.bus_name.clone());
+    let mut entry = crate::services::tray_dock_state::TrayEntry::with_identity(item.identity());
     if !item.title.is_empty() {
         entry.title = Some(item.title.clone());
     }
@@ -307,8 +327,9 @@ mod tests {
 #[cfg(test)]
 mod dbus_tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::services::tray_worker::{TrayCommand, TrayResult, TrayWorker};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     /// A minimal StatusNotifierItem used as a private-bus fixture.
     struct FixtureItem {
@@ -400,7 +421,7 @@ mod dbus_tests {
 
         // The activation reaches the item service.
         watcher
-            .activate(&item_name)
+            .activate(&found.identity())
             .expect("activate the tray item");
         assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
 
@@ -446,11 +467,12 @@ mod dbus_tests {
         assert!(listed.contains(&item_name), "watcher list: {listed:?}");
 
         drop(item_conn);
-        let _ = HashMap::<String, String>::new();
     }
+
     #[test]
     #[ignore = "requires dbus-run-session"]
     fn private_bus_registers_custom_item_path_and_activates() {
+        let worker = TrayWorker::spawn().expect("spawn tray worker");
         let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
         let activate_calls = Arc::new(AtomicUsize::new(0));
         let item_conn = zbus::blocking::connection::Builder::session()
@@ -471,16 +493,61 @@ mod dbus_tests {
             .expect("serve fixture item")
             .build()
             .expect("build fixture item connection");
+        let sender = item_conn
+            .unique_name()
+            .expect("item unique name")
+            .as_str()
+            .to_owned();
 
-        let service_path = format!("{item_name}/CustomItem");
-        let item = read_item(&service_path).expect("read custom item");
-        assert_eq!(item.object_path, "/CustomItem");
-        let watcher = StatusNotifier::register().expect("register watcher");
-        watcher
-            .activate(&service_path)
-            .expect("activate custom item");
+        let watcher_proxy = zbus::blocking::Proxy::new(
+            &item_conn,
+            WATCHER_BUS_NAME,
+            WATCHER_PATH,
+            "org.kde.StatusNotifierWatcher",
+        )
+        .expect("watcher proxy");
+        watcher_proxy
+            .call::<_, _, ()>("RegisterStatusNotifierItem", &("/CustomItem",))
+            .expect("register custom item");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let identity = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for tray items");
+            match worker.result_rx.recv_timeout(remaining) {
+                Ok(TrayResult::Items(items)) => {
+                    if let Some(item) = items.iter().find(|item| item.object_path == "/CustomItem")
+                    {
+                        break to_tray_entry(item).identity();
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => panic!("waiting for tray items: {error}"),
+            }
+        };
+        assert_eq!(identity.bus_name, sender);
+        assert_eq!(identity.object_path, "/CustomItem");
+
+        worker
+            .cmd_tx
+            .send(TrayCommand::Activate(identity.clone()))
+            .expect("send tray activation");
+        let activated = loop {
+            match worker
+                .result_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("wait for tray activation")
+            {
+                TrayResult::Activated(identity) => break identity,
+                TrayResult::ActivateFailed(identity, error) => {
+                    panic!("activate {identity:?}: {error}");
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(activated, identity);
         assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+
         drop(item_conn);
-        let _ = watcher;
     }
 }

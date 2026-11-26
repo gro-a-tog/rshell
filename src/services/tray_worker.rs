@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use crate::services::status_notifier::{NotifierItem, StatusNotifier};
+use crate::services::tray_dock_state::TrayItemIdentity;
 
 /// How long the worker waits before it scans the bus again.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -17,8 +18,8 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// Command sent to the tray worker.
 #[derive(Clone, Debug)]
 pub enum TrayCommand {
-    /// Activate the item with this bus name.
-    Activate(String),
+    /// Activate the item at this service and object path.
+    Activate(TrayItemIdentity),
 }
 
 /// Result of one tray worker step.
@@ -29,9 +30,9 @@ pub enum TrayResult {
     /// The confirmed tray items after a scan.
     Items(Vec<NotifierItem>),
     /// The item service confirmed the activation.
-    Activated(String),
+    Activated(TrayItemIdentity),
     /// The activation failed.
-    ActivateFailed(String, String),
+    ActivateFailed(TrayItemIdentity, String),
 }
 
 /// Tray worker.
@@ -52,10 +53,10 @@ impl TrayWorker {
             });
             loop {
                 match cmd_rx.recv_timeout(SCAN_INTERVAL) {
-                    Ok(TrayCommand::Activate(bus_name)) => {
-                        let result = match notifier.activate(&bus_name) {
-                            Ok(()) => TrayResult::Activated(bus_name),
-                            Err(message) => TrayResult::ActivateFailed(bus_name, message),
+                    Ok(TrayCommand::Activate(identity)) => {
+                        let result = match notifier.activate(&identity) {
+                            Ok(()) => TrayResult::Activated(identity),
+                            Err(message) => TrayResult::ActivateFailed(identity, message),
                         };
                         if result_tx.send(result).is_err() {
                             break;
