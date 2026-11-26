@@ -24,6 +24,7 @@ pub const ITEM_PATH: &str = "/StatusNotifierItem";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NotifierItem {
     pub bus_name: String,
+    pub object_path: String,
     pub id: String,
     pub category: String,
     pub title: String,
@@ -76,17 +77,31 @@ impl WatcherInterface {
     fn register_status_notifier_host(&self, _service: &str) {}
 }
 
+fn parse_service_and_path(service: &str) -> (&str, &str) {
+    if let Some((bus, path)) = service.split_once('/')
+        && path.starts_with('/')
+    {
+        return (bus, path);
+    }
+    (service, ITEM_PATH)
+}
+
 /// Read one StatusNotifierItem from the session bus.
-pub fn read_item(bus_name: &str) -> Option<NotifierItem> {
+pub fn read_item(service: &str) -> Option<NotifierItem> {
     let conn = Connection::session().ok()?;
-    read_item_with(&conn, bus_name)
+    read_item_with(&conn, service)
 }
 
 /// Read one StatusNotifierItem using an existing connection.
-pub fn read_item_with(conn: &Connection, bus_name: &str) -> Option<NotifierItem> {
-    let proxy =
-        zbus::blocking::Proxy::new(conn, bus_name, ITEM_PATH, "org.freedesktop.DBus.Properties")
-            .ok()?;
+pub fn read_item_with(conn: &Connection, service: &str) -> Option<NotifierItem> {
+    let (bus_name, object_path) = parse_service_and_path(service);
+    let proxy = zbus::blocking::Proxy::new(
+        conn,
+        bus_name,
+        object_path,
+        "org.freedesktop.DBus.Properties",
+    )
+    .ok()?;
     let id = property_string(&proxy, "Id").unwrap_or_default();
     let category = property_string(&proxy, "Category").unwrap_or_default();
     let title = property_string(&proxy, "Title").unwrap_or_default();
@@ -95,6 +110,7 @@ pub fn read_item_with(conn: &Connection, bus_name: &str) -> Option<NotifierItem>
     let menu_path = property_string(&proxy, "Menu").filter(|path| !path.is_empty());
     Some(NotifierItem {
         bus_name: bus_name.to_owned(),
+        object_path: object_path.to_owned(),
         id,
         category,
         title,
@@ -192,9 +208,11 @@ pub fn activate_item(bus_name: &str) -> Result<(), String> {
 /// Newer items publish `Activate()` without arguments. Older items publish
 /// `Activate(x, y)`. The call tries the new form first and falls back to the
 /// old form when the item rejects it.
-pub fn activate_item_with(conn: &Connection, bus_name: &str) -> Result<(), String> {
-    let proxy = zbus::blocking::Proxy::new(conn, bus_name, ITEM_PATH, "org.kde.StatusNotifierItem")
-        .map_err(|error| error.to_string())?;
+pub fn activate_item_with(conn: &Connection, service: &str) -> Result<(), String> {
+    let (bus_name, object_path) = parse_service_and_path(service);
+    let proxy =
+        zbus::blocking::Proxy::new(conn, bus_name, object_path, "org.kde.StatusNotifierItem")
+            .map_err(|error| error.to_string())?;
     match proxy.call::<_, _, ()>("Activate", &()) {
         Ok(()) => Ok(()),
         Err(first) => proxy
@@ -232,6 +250,7 @@ mod tests {
     fn item_visibility_follows_status_and_title() {
         let item = NotifierItem {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
+            object_path: "/StatusNotifierItem".to_owned(),
             id: "fixture".to_owned(),
             category: "ApplicationStatus".to_owned(),
             title: "Fixture".to_owned(),
@@ -258,6 +277,7 @@ mod tests {
     fn item_maps_to_tray_entry() {
         let item = NotifierItem {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
+            object_path: "/StatusNotifierItem".to_owned(),
             id: "fixture".to_owned(),
             category: "ApplicationStatus".to_owned(),
             title: "Fixture".to_owned(),
