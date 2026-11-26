@@ -133,10 +133,10 @@ impl NotificationServerState {
     fn prune_history(&mut self) {
         while self.tracked.len() > MAX_HISTORY {
             if let Some(old) = self.order.pop_front() {
-                if let Some(t) = self.tracked.get(&old) {
-                    if t.unread {
-                        self.unread_count = self.unread_count.saturating_sub(1);
-                    }
+                if let Some(t) = self.tracked.get(&old)
+                    && t.unread
+                {
+                    self.unread_count = self.unread_count.saturating_sub(1);
                 }
                 self.tracked.remove(&old);
                 self.expiry_tokens.remove(&old.serial());

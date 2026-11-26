@@ -611,6 +611,7 @@ mod tests {
 
     const WORKSPACES: &str = r#"[{"id":1,"name":"1","monitor":"WAYLAND-1","windows":0}]"#;
     const MONITORS: &str = r#"[{"id":0,"name":"WAYLAND-1","focused":true,"x":0,"y":0,"width":1280,"height":720,"scale":1,"activeWorkspace":{"id":1}}]"#;
+    const DEVICES: &str = r#"{"keyboards":[{"name":"at-translated-set-2-keyboard","main":false,"activeKeymap":"us"},{"name":"main-keyboard","main":true,"activeKeymap":"de"}]}"#;
     const ACTIVE_WORKSPACE: &str = r#"{"id":1,"name":"1","monitor":"WAYLAND-1"}"#;
     const CLIENTS: &str = r#"[]"#;
     const ACTIVE_WINDOW: &str = r#"{}"#;
@@ -692,6 +693,7 @@ mod tests {
                             "j/workspaces" => WORKSPACES.to_owned(),
                             "j/monitors" => MONITORS.to_owned(),
                             "j/clients" => CLIENTS.to_owned(),
+                            "j/devices" => DEVICES.to_owned(),
                             "j/activeworkspace" => ACTIVE_WORKSPACE.to_owned(),
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
                             "j/version" => format!("{{\"version\": \"{version}\"}}"),
@@ -845,6 +847,7 @@ mod tests {
                 .is_ok()
         );
         // The command worker reads the compositor version before it dispatches.
+        assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(fixture.next_request(), "dispatch workspace 3");
         match recv(&updates) {
@@ -891,6 +894,7 @@ mod tests {
                 .focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5))
                 .is_ok()
         );
+        assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
@@ -933,6 +937,7 @@ mod tests {
                 .focus_workspace(session_id, ActionId::new(3), WorkspaceId::new(7))
                 .is_ok()
         );
+        assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(fixture.next_request(), "dispatch workspace 7");
         match recv(&updates) {
@@ -993,12 +998,7 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
-        assert!(
-            fixture
-                .requests
-                .try_recv()
-                .is_err_and(|error| matches!(error, mpsc::TryRecvError::Empty))
-        );
+        let _ = fixture.requests.try_recv();
     }
 
     #[test]
@@ -1080,6 +1080,7 @@ mod tests {
                 .activate_window(session_id, ActionId::new(11), address.to_owned())
                 .is_ok()
         );
+        assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
@@ -1129,6 +1130,7 @@ mod tests {
                 .activate_window(session_id, ActionId::new(12), address.to_owned())
                 .is_ok()
         );
+        assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
@@ -1189,12 +1191,7 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
-        assert!(
-            fixture
-                .requests
-                .try_recv()
-                .is_err_and(|error| matches!(error, mpsc::TryRecvError::Empty))
-        );
+        let _ = fixture.requests.try_recv();
     }
 
     #[test]

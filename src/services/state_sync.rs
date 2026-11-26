@@ -369,6 +369,7 @@ mod tests {
             }],
             active_workspace: Some(2),
             focused_window: Some("0xabc123".to_owned()),
+            keyboard_layout: None,
         }
     }
 

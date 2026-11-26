@@ -155,6 +155,7 @@ pub struct Snapshot {
     pub clients: Vec<Client>,
     pub active_workspace: Option<i64>,
     pub focused_window: Option<String>,
+    pub keyboard_layout: Option<KeyboardLayout>,
 }
 
 #[derive(Deserialize)]
@@ -162,7 +163,7 @@ struct RawKeyboardDevice {
     name: String,
     #[serde(default)]
     main: bool,
-    #[serde(default)]
+    #[serde(default, rename = "activeKeymap")]
     active_keymap: Option<String>,
 }
 
@@ -226,6 +227,7 @@ impl Snapshot {
                 .collect(),
             active_workspace: valid_workspace_id(raw_active.id),
             focused_window: valid_address(&raw_focused.address),
+            keyboard_layout: fetch_keyboard_layout(paths).ok().flatten(),
         })
     }
 }
@@ -830,6 +832,7 @@ mod tests {
             clients: clients.into_iter().filter_map(Client::from_raw).collect(),
             active_workspace: valid_workspace_id(active.id),
             focused_window: valid_address(&focused.address),
+            keyboard_layout: None,
         }
     }
 

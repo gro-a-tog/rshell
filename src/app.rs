@@ -2380,6 +2380,9 @@ impl ShellApp {
                     return;
                 }
                 apply_snapshot(self.coordinator.state_mut(), &snapshot);
+                if let Some(layout) = &snapshot.keyboard_layout {
+                    self.keyboard_layout = Some(layout.layout.clone());
+                }
                 self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
                 self.refresh_dock();
