@@ -88,9 +88,10 @@ impl WatcherInterface {
 }
 
 fn parse_service_and_path(service: &str) -> (&str, &str) {
-    if let Some((bus, path)) = service.split_once('/')
-        && path.starts_with('/')
+    if let Some(idx) = service.find('/')
+        && service[idx..].starts_with('/')
     {
+        let (bus, path) = service.split_at(idx);
         return (bus, path);
     }
     (service, ITEM_PATH)
