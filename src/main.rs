@@ -144,19 +144,19 @@ fn main() {
 
                 match mode {
                     RunMode::Normal => {
-                        // Bind command server off GPUI thread.
+                        // Own the shutdown sender and worker join handle before
+                        // asynchronous binding begins, so an immediate exit still
+                        // joins the worker.
                         let cmd_tx2 = cmd_tx.clone();
-                        std::thread::spawn(move || {
+                        let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+                        let handle = std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
-                                let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
-                                let handle = std::thread::spawn(move || {
-                                    let _ = server.serve(&cmd_tx2, shutdown_rx);
-                                });
-                                if let Ok(mut guard) = COMMAND_WORKER.lock() {
-                                    *guard = Some((shutdown_tx, handle));
-                                }
+                                let _ = server.serve(&cmd_tx2, shutdown_rx);
                             }
                         });
+                        if let Ok(mut guard) = COMMAND_WORKER.lock() {
+                            *guard = Some((shutdown_tx, handle));
+                        }
                         app::open_shell(cx);
                     }
                     RunMode::SmokeTest => {
