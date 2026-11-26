@@ -15,7 +15,7 @@ pub struct NotificationServer {
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl NotificationServer {
     fn get_capabilities(&self) -> Vec<String> {
-        vec!["body".to_string(), "actions".to_string()]
+        vec!["body".to_string()]
     }
 
     #[zbus(out_args("id"))]
@@ -52,16 +52,23 @@ impl NotificationServer {
             .state_mut()
             .set_actions(&id, actions.iter().map(|s| s.to_string()).collect());
         let serial = id.serial();
+        let token = coord.state_mut().register_expiry(serial);
         drop(coord);
 
-        // Expiry: one close signal after timeout.
+        // Expiry: one close signal after timeout, cancellable on replacement.
         if expire_timeout > 0 {
             let coordinator = self.coordinator.clone();
             let conn = self.conn.clone();
             let duration = std::time::Duration::from_millis(expire_timeout as u64);
             std::thread::spawn(move || {
                 std::thread::sleep(duration);
+                if token.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 let mut coord = coordinator.lock().unwrap();
+                if token.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 let found = coord.state().find_by_serial(serial);
                 if let Some(nid) = found
                     && coord.state_mut().close(

@@ -53,6 +53,7 @@ pub struct NotificationServerState {
     replacement_map: HashMap<NotificationId, NotificationId>,
     next_id: u32,
     revision: u64,
+    expiry_tokens: HashMap<u32, std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl NotificationServerState {
@@ -132,19 +133,33 @@ impl NotificationServerState {
     fn prune_history(&mut self) {
         while self.tracked.len() > MAX_HISTORY {
             if let Some(old) = self.order.pop_front() {
-                // Only evict closed notifications; otherwise keep.
-                if let Some(t) = self.tracked.get(&old)
-                    && t.close_reason.is_some()
-                {
-                    self.tracked.remove(&old);
-                    continue;
+                if let Some(t) = self.tracked.get(&old) {
+                    if t.unread {
+                        self.unread_count = self.unread_count.saturating_sub(1);
+                    }
                 }
-                // If not closed, push back and break to avoid unbounded? Remove oldest anyway.
                 self.tracked.remove(&old);
+                self.expiry_tokens.remove(&old.serial());
             } else {
                 break;
             }
         }
+    }
+
+    pub fn cancel_expiry(&mut self, serial: u32) {
+        if let Some(token) = self.expiry_tokens.get(&serial) {
+            token.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    pub fn register_expiry(
+        &mut self,
+        serial: u32,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancel_expiry(serial);
+        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.expiry_tokens.insert(serial, token.clone());
+        token
     }
 
     /// Find an outstanding notification id by serial.
