@@ -246,9 +246,9 @@ impl CommandServer {
         let cmd = String::from_utf8_lossy(&msg.payload).to_string();
         let response = match cmd.as_str() {
             "ping" => CommandMessage::new(1, b"pong"),
-            "settings" => {
+            "settings" | "launcher" => {
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
-                if tx.send(("settings".to_owned(), reply_tx)).is_err() {
+                if tx.send((cmd, reply_tx)).is_err() {
                     CommandMessage::new(1, b"error: dispatch failed")
                 } else {
                     // Wait for bounded reply from shell

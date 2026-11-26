@@ -105,11 +105,15 @@ fn main() {
 
     // CLI commands: exit before GPUI starts.
     let args_vec: Vec<String> = std::env::args().skip(1).collect();
-    if args_vec.len() == 1 && (args_vec[0] == "ping" || args_vec[0] == "settings") {
+    if args_vec.len() == 1 && matches!(args_vec[0].as_str(), "ping" | "settings" | "launcher") {
         let cmd = args_vec[0].as_str();
         let msg = services::command_server::CommandMessage::new(1, cmd.as_bytes());
         match services::command_server::connect_and_send(&msg) {
             Ok(resp) => {
+                if resp.payload.starts_with(b"error:") {
+                    eprintln!("rshell: {}", String::from_utf8_lossy(&resp.payload));
+                    std::process::exit(1);
+                }
                 print!("{}", String::from_utf8_lossy(&resp.payload));
                 if !resp.payload.ends_with(b"\n") {
                     println!();

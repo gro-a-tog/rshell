@@ -291,6 +291,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
     cx.update(gpui_kit::init);
     let config_path = scenario_path("child-windows");
     let shell = create_shell(cx, &config_path);
+    let (launcher_reply, launcher_result) = mpsc::channel();
 
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
@@ -298,10 +299,11 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
             shell.toggle_settings(cx);
             shell.toggle_notifications_panel(cx);
             shell.toggle_diagnostics(cx);
-            shell.toggle_launcher(cx);
+            shell.dispatch_command_request("launcher", launcher_reply, cx);
             shell.toggle_clipboard_history(cx);
         });
     });
+    assert_eq!(launcher_result.try_recv().unwrap(), "opened");
     cx.update(|cx| {
         let shell = shell.read(cx);
         assert!(shell.settings_window.is_some());

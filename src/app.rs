@@ -1846,23 +1846,38 @@ impl ShellApp {
 
     /// Toggle the application launcher window.
     pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
+        self.toggle_launcher_with_reply(cx, None);
+    }
+
+    fn toggle_launcher_with_reply(
+        &mut self,
+        cx: &mut Context<Self>,
+        reply: Option<std::sync::mpsc::Sender<String>>,
+    ) {
         if self.launcher_window.is_some() || self.launcher_window_request.is_some() {
             self.close_launcher(cx);
+            if let Some(reply) = reply {
+                let _ = reply.send("closed".to_owned());
+            }
         } else {
-            self.show_launcher(cx);
+            self.show_launcher(cx, reply);
         }
     }
 
     /// Show the application launcher window.
-    fn show_launcher(&mut self, cx: &mut Context<Self>) {
+    fn show_launcher(
+        &mut self,
+        cx: &mut Context<Self>,
+        reply: Option<std::sync::mpsc::Sender<String>>,
+    ) {
         self.close_launcher(cx);
         let request = DeferredWindowRequest::new();
         self.launcher_window_request = Some(request.clone());
         let shell_entity = cx.entity();
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(240.), px(160.)),
-                size(px(420.), px(360.)),
+                size(px(520.), px(440.)),
             ))),
             titlebar: Some(gpui_kit::TitlebarOptions {
                 title: Some("Apps".into()),
@@ -1871,10 +1886,24 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
+        if self.availability.command_session().is_some() {
+            options.display_id = self.focused_display_id(cx);
+            options.titlebar = None;
+            options.kind = gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
+                namespace: "rshell-launcher".to_owned(),
+                layer: layer_shell::Layer::Overlay,
+                anchor: layer_shell::Anchor::empty(),
+                exclusive_zone: None,
+                exclusive_edge: None,
+                margin: None,
+                keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
+            });
+        }
         let captured: Rc<RefCell<Option<Entity<LauncherView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
         let tokens_snapshot = self.tokens().clone();
+        let failure_reply = reply.clone();
         defer_window_open(
             cx,
             request,
@@ -1891,10 +1920,16 @@ impl ShellApp {
                 shell.launcher_window = Some(handle);
                 shell.launcher_entity = captured_for_result.borrow().clone();
                 shell.launcher_window_request = None;
+                if let Some(reply) = reply {
+                    let _ = reply.send("opened".to_owned());
+                }
             },
-            |shell| {
+            move |shell| {
                 shell.launcher_window_request = None;
                 shell.osd.set("Failed to open the launcher");
+                if let Some(reply) = failure_reply {
+                    let _ = reply.send("error: failed to open launcher".to_owned());
+                }
             },
         );
     }
@@ -2151,6 +2186,10 @@ impl ShellApp {
         reply_tx: std::sync::mpsc::Sender<String>,
         cx: &mut Context<Self>,
     ) {
+        if command == "launcher" {
+            self.toggle_launcher_with_reply(cx, Some(reply_tx));
+            return;
+        }
         let result = match command {
             "settings" => self.toggle_settings(cx),
             _ => "error: unknown command".to_owned(),
