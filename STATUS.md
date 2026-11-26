@@ -35,8 +35,8 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline`: 299 passed and 4 ignored
-- `dbus-run-session -- cargo test --locked --offline -- --ignored`: 4 passed
+- `cargo test --locked --offline`: 302 passed and 6 ignored
+- `dbus-run-session -- cargo test --locked --offline -- --ignored --test-threads=1`: 6 passed
 - `cargo build --locked --offline`
 
 The seven application scenarios in `src/app/scenario_tests.rs` cover:
@@ -57,11 +57,11 @@ Earlier nested Hyprland runs verified the bar namespace, exclusive zone, placeme
 
 The earlier runs left three caveats. The glass appearance needs a fresh visual check after the contrast repair. A fractional-scale fallback bar can start at the integer-scaled width until the compositor snapshot corrects it. Input-region, click-through, and focus-return checks were not completed.
 
-The current implementation was not rerun against a live compositor during the offline scenario slice. No new live acceptance is claimed from those earlier runs.
+On NixOS, Hyprland 0.57.1 ran as a nested Wayland compositor using Nix. The test used a private D-Bus session and temporary runtime and configuration directories. The short runtime directory path kept the Hyprland socket paths within the Unix socket length limit.
 
-## Runtime blocker
+The normal rshell binary opened the bar and wallpaper surfaces on `WAYLAND-1`. Screen captures showed the configured two-second slideshow alternating between red and blue fixture images. Creating and removing a headless output changed the number of wallpaper surfaces from one to two and back to one. The command client returned `pong`, `opened`, and `closed` when asked to ping and toggle Settings twice. Hyprland IPC confirmed that switching the nested keyboard changed its layout from English (US) to German. This check did not exercise the bar click.
 
-Nested Hyprland cannot be restarted on this host because its headless backend requires `seatd` and `logind`, which are unavailable. Owner-session acceptance also requires the separate owner desktop. The offline work did not touch that desktop or unrelated session state.
+The nested compositor advertised `hyprland_toplevel_mapping_manager_v1` and `ext_foreign_toplevel_image_capture_source_manager_v1`. rshell still needs to bind the mapping protocol and verify that it can capture the exact selected window. Owner-session acceptance remains pending.
 
 ## Pending live acceptance
 
