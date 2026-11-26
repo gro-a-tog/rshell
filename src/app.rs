@@ -40,6 +40,7 @@ use crate::theme::{ControlState, MaterialType, Tokens, materials};
 mod dock;
 mod settings;
 pub(crate) mod system_menu;
+mod toast;
 use crate::top_bar;
 use settings::SettingsPanel;
 
@@ -224,6 +225,10 @@ pub struct ShellApp {
     shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
+    last_notification_arrival: u64,
+    notification_toast: Option<toast::Toast>,
+    toast_window: Option<AnyWindowHandle>,
+    toast_request: Option<DeferredWindowRequest>,
     notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     notification_server_thread: Option<std::thread::JoinHandle<()>>,
     /// Runtime status of the notification service.
@@ -290,6 +295,12 @@ impl ShellApp {
                     .into_iter()
                     .flatten()
                     .find(|popup| popup.window_id() == id);
+                    if shell
+                        .toast_window
+                        .is_some_and(|window| window.window_id() == id)
+                    {
+                        shell.close_notification_toast(cx);
+                    }
                     if let Some(popup) = popup {
                         shell.dismiss_popup(popup, cx);
                     }
@@ -795,10 +806,7 @@ impl ShellApp {
                         .unwrap()
                         .state()
                         .revision();
-                    if current_rev != shell.last_notification_revision {
-                        shell.last_notification_revision = current_rev;
-                        cx.notify();
-                    }
+                    shell.sync_notification_toast(current_rev, cx);
                     let polled = shell.poll_wallpaper_results();
                     if polled.is_some() {
                         cx.notify();
@@ -1005,6 +1013,10 @@ impl ShellApp {
             shell_config_runtime,
             keyboard_name: None,
             last_notification_revision: 0,
+            last_notification_arrival: 0,
+            notification_toast: None,
+            toast_window: None,
+            toast_request: None,
             notification_shutdown_tx: None,
             notification_server_thread: None,
             notification_status: std::sync::Arc::new(std::sync::Mutex::new(
@@ -2622,6 +2634,7 @@ impl ShellApp {
                 self.keyboard_switch_pending = false;
                 self.close_launcher(cx);
                 self.close_clipboard_history(cx);
+                self.close_notification_toast(cx);
                 self.close_system_menu(cx);
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
@@ -2765,6 +2778,7 @@ impl ShellApp {
 
     /// Close the bar surface.
     fn close_bar_surface(&mut self, cx: &mut Context<Self>) {
+        self.close_notification_toast(cx);
         self.close_system_menu(cx);
         if let Some(window) = self.bar_window.take()
             && let Err(error) = window.update(cx, |_, window, _| window.remove_window())

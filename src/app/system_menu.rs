@@ -145,6 +145,16 @@ impl ShellApp {
             self.close_system_menu(cx);
             return;
         }
+        self.show_system_menu(false, cx);
+    }
+
+    pub(super) fn open_notification_history(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
+        self.show_system_menu(true, cx);
+    }
+
+    fn show_system_menu(&mut self, notifications: bool, cx: &mut Context<Self>) {
+        self.close_notification_toast(cx);
         self.close_clipboard_history(cx);
         self.close_launcher(cx);
         if self.overview_visible() || self.overview_window_request.is_some() {
@@ -188,7 +198,7 @@ impl ShellApp {
             request,
             "system menu",
             options,
-            move |window, cx| cx.new(|cx| SystemMenu::new(shell, window, cx)),
+            move |window, cx| cx.new(|cx| SystemMenu::new(shell, notifications, window, cx)),
             |shell, handle| {
                 shell.system_menu_request = None;
                 shell.system_menu_window = Some(handle);
@@ -274,14 +284,19 @@ struct SystemMenu {
 }
 
 impl SystemMenu {
-    fn new(shell: Entity<ShellApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        shell: Entity<ShellApp>,
+        notifications: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let observe_shell = cx.observe(&shell, |_, _, cx| cx.notify());
         Self {
             shell,
             focus,
-            showing_notifications: false,
+            showing_notifications: notifications,
             _observe_shell: observe_shell,
         }
     }

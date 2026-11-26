@@ -72,6 +72,7 @@ pub struct NotificationServerState {
     replacement_map: HashMap<NotificationId, NotificationId>,
     next_id: u32,
     revision: u64,
+    last_arrival: Option<(u64, NotificationId)>,
 }
 
 impl NotificationServerState {
@@ -98,6 +99,16 @@ impl NotificationServerState {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn latest_arrival(&self) -> Option<(u64, &TrackedNotification)> {
+        let (revision, id) = self.last_arrival.as_ref()?;
+        Some((*revision, self.tracked.get(id)?))
+    }
+
+    fn record_arrival(&mut self, id: &NotificationId) {
+        self.revision = self.revision.saturating_add(1);
+        self.last_arrival = Some((self.revision, id.clone()));
     }
 
     pub fn tracked(&self, id: &NotificationId) -> Option<&TrackedNotification> {
@@ -131,7 +142,7 @@ impl NotificationServerState {
                 if !was_unread {
                     self.unread_count = self.unread_count.saturating_add(1);
                 }
-                self.revision = self.revision.saturating_add(1);
+                self.record_arrival(&id);
             }
             return ReplacementResult::Inserted { id };
         }
@@ -147,7 +158,7 @@ impl NotificationServerState {
         self.tracked.insert(id.clone(), tracked);
         self.order.push_back(id.clone());
         self.unread_count = self.unread_count.saturating_add(1);
-        self.revision = self.revision.saturating_add(1);
+        self.record_arrival(&id);
         self.prune_history();
         ReplacementResult::Inserted { id }
     }
