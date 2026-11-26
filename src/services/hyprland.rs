@@ -157,6 +157,38 @@ pub struct Snapshot {
     pub focused_window: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RawKeyboardDevice {
+    name: String,
+    #[serde(default)]
+    active_keymap: Option<String>,
+}
+
+/// Query the main keyboard layout from `j/devices`.
+pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<String>, IpcError> {
+    let raw: serde_json::Value = query_json(paths, "devices")?;
+    // Devices JSON has a "keyboards" array.
+    if let Some(keyboards) = raw.get("keyboards").and_then(|v| v.as_array()) {
+        for kb in keyboards {
+            if let Ok(dev) = serde_json::from_value::<RawKeyboardDevice>(kb.clone())
+                && dev.name.contains("main") == false
+                && let Some(layout) = dev.active_keymap
+            {
+                // Prefer the first keyboard with a layout.
+                return Ok(Some(layout));
+            }
+        }
+        // Fallback: first keyboard.
+        if let Some(first) = keyboards.first()
+            && let Ok(dev) = serde_json::from_value::<RawKeyboardDevice>(first.clone())
+            && let Some(layout) = dev.active_keymap
+        {
+            return Ok(Some(layout));
+        }
+    }
+    Ok(None)
+}
+
 /// Query the current monitor geometry and focus state.
 pub fn fetch_monitors(paths: &SocketPaths) -> Result<Vec<Monitor>, IpcError> {
     let raw_monitors: Vec<RawMonitor> = query_json(paths, "monitors")?;
