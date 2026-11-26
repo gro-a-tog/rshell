@@ -191,7 +191,7 @@ impl CommandServer {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        listener.set_nonblocking(false)?;
+        listener.set_nonblocking(true)?;
         #[cfg(unix)]
         let (dev, ino) = {
             use std::os::unix::fs::MetadataExt;
@@ -215,7 +215,16 @@ impl CommandServer {
         &self,
         tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
     ) -> io::Result<()> {
-        let (mut stream, _) = self.listener.accept()?;
+        let (mut stream, _) = loop {
+            match self.listener.accept() {
+                Ok(pair) => break pair,
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        };
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
 
@@ -247,6 +256,20 @@ impl CommandServer {
         };
         let _ = write_message(&mut stream, &response);
         Ok(()) // Always Ok to keep listener alive
+    }
+
+    /// Serve until a shutdown signal is received.
+    pub fn serve(
+        &self,
+        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
+        shutdown: std::sync::mpsc::Receiver<()>,
+    ) -> io::Result<()> {
+        loop {
+            if shutdown.try_recv().is_ok() {
+                return Ok(());
+            }
+            let _ = self.accept_one_with_dispatch(tx);
+        }
     }
 
     /// Get the socket path.
