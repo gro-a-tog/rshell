@@ -731,7 +731,7 @@ mod tests {
                                 DEVICES.replace(r#""activeKeymap":"de""#, r#""activeKeymap":"us""#)
                             }
                             "j/devices" => DEVICES.to_owned(),
-                            "switchxkblayout main-keyboard next" => {
+                            "switchxkblayout all next" => {
                                 switched = true;
                                 "ok".to_owned()
                             }
@@ -833,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_switch_uses_main_device_and_confirms_readback() {
+    fn keyboard_switch_cycles_devices_and_confirms_main_layout() {
         let fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),

@@ -156,10 +156,6 @@ pub struct ShellApp {
     system_menu_window: Option<AnyWindowHandle>,
     system_menu_request: Option<DeferredWindowRequest>,
     system_scroll: system_menu::SystemScroll,
-    notifications_window: Option<AnyWindowHandle>,
-    notifications_entity: Option<Entity<NotificationsView>>,
-    /// The pending notifications window request, if any.
-    notifications_window_request: Option<DeferredWindowRequest>,
     /// The diagnostics window, when it is open.
     diagnostics_window: Option<AnyWindowHandle>,
     diagnostics_entity: Option<Entity<DiagnosticsView>>,
@@ -764,9 +760,6 @@ impl ShellApp {
                         .revision();
                     if current_rev != shell.last_notification_revision {
                         shell.last_notification_revision = current_rev;
-                        if let Some(entity) = shell.notifications_entity.clone() {
-                            entity.update(cx, |_v, cx| cx.notify());
-                        }
                         cx.notify();
                     }
                     let polled = shell.poll_wallpaper_results();
@@ -927,9 +920,6 @@ impl ShellApp {
             system_menu_window: None,
             system_menu_request: None,
             system_scroll: system_menu::SystemScroll::default(),
-            notifications_window: None,
-            notifications_entity: None,
-            notifications_window_request: None,
             diagnostics_window: None,
             diagnostics_entity: None,
             diagnostics_window_request: None,
@@ -1111,15 +1101,6 @@ impl ShellApp {
         }
     }
 
-    /// Toggle the notifications history window.
-    pub fn toggle_notifications_panel(&mut self, cx: &mut Context<Self>) {
-        if self.notifications_window.is_some() || self.notifications_window_request.is_some() {
-            self.close_notifications(cx);
-        } else {
-            self.show_notifications(cx);
-        }
-    }
-
     fn configure_frost_overlay(
         &self,
         options: &mut WindowOptions,
@@ -1147,75 +1128,6 @@ impl ShellApp {
             margin,
             keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
         });
-    }
-
-    fn show_notifications(&mut self, cx: &mut Context<Self>) {
-        self.close_system_menu(cx);
-        self.close_notifications(cx);
-        let request = DeferredWindowRequest::new();
-        self.notifications_window_request = Some(request.clone());
-        let shell_entity = cx.entity();
-        let mut options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                gpui_kit::point(px(300.), px(200.)),
-                size(px(384.), px(320.)),
-            ))),
-            titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some("Notifications".into()),
-                ..Default::default()
-            }),
-            focus: true,
-            ..Default::default()
-        };
-        if self.availability.command_session().is_some() {
-            self.configure_frost_overlay(
-                &mut options,
-                "rshell-notifications",
-                self.bar_target.as_ref().map(|target| target.display_id),
-                true,
-            );
-        }
-        let captured: Rc<RefCell<Option<Entity<NotificationsView>>>> = Rc::new(RefCell::new(None));
-        let captured_for_open = captured.clone();
-        let captured_for_result = captured.clone();
-        defer_window_open(
-            cx,
-            request,
-            "notifications",
-            options,
-            move |window, cx| {
-                let entity = cx.new(|cx| {
-                    let focus_handle = cx.focus_handle();
-                    focus_handle.focus(window, cx);
-                    NotificationsView {
-                        shell: shell_entity.clone(),
-                        focus_handle,
-                    }
-                });
-                *captured_for_open.borrow_mut() = Some(entity.clone());
-                entity
-            },
-            move |shell, handle| {
-                shell.notifications_window = Some(handle);
-                shell.notifications_entity = captured_for_result.borrow().clone();
-                shell.notifications_window_request = None;
-            },
-            |shell| {
-                shell.notifications_window_request = None;
-                shell.osd.set("Failed to open notifications");
-            },
-        );
-    }
-
-    fn close_notifications(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.notifications_window_request.take() {
-            request.cancel();
-        }
-        if let Some(window) = self.notifications_window.take() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
-        self.notifications_entity = None;
-        cx.notify();
     }
 
     /// The bounded in-memory clipboard history.
@@ -4046,167 +3958,6 @@ impl Render for ClipboardHistoryView {
 }
 
 /// Simple notifications history view.
-pub struct NotificationsView {
-    shell: Entity<ShellApp>,
-    focus_handle: FocusHandle,
-}
-
-impl Render for NotificationsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shell = self.shell.read(cx);
-        let tokens = shell.tokens().clone();
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
-        let count = shell.notification_unread_count();
-        let coord = shell.notification_coordinator.lock().unwrap();
-        let entries: Vec<_> = coord
-            .state()
-            .tracked_notifications()
-            .map(|tracked| {
-                let notice = &tracked.notification;
-                (
-                    notice.id().clone(),
-                    notice.app_name().to_owned(),
-                    notice.summary().to_owned(),
-                    notice.body().to_owned(),
-                )
-            })
-            .collect();
-        drop(coord);
-
-        let mut list = div()
-            .id("notifications-list")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2();
-        if entries.is_empty() {
-            list = list.child(div().p_3().text_color(secondary).child("No notifications"));
-        }
-        for (id, app, summary, body) in entries {
-            let serial = id.serial();
-            let shell = self.shell.clone();
-            let dismiss = cx.listener(move |_, _, _, cx| {
-                shell.update(cx, |shell, _| {
-                    shell
-                        .notification_coordinator
-                        .lock()
-                        .unwrap()
-                        .state_mut()
-                        .close(
-                            &id,
-                            crate::services::notification_state::CloseReason::DismissedByUser,
-                        );
-                });
-                cx.notify();
-            });
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
-                    .bg(materials::resolve_style(
-                        ControlState::Resting,
-                        MaterialType::Utility,
-                        &tokens,
-                    )
-                    .0)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_color(secondary).text_size(px(12.)).child(app))
-                            .child(
-                                materials::control(
-                                    ("dismiss", serial),
-                                    &tokens,
-                                    ControlState::Resting,
-                                )
-                                .on_click(dismiss)
-                                .child("Dismiss"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(summary),
-                    )
-                    .when(!body.is_empty(), |row| {
-                        row.child(div().text_size(px(13.)).child(body))
-                    }),
-            );
-        }
-        let shell = self.shell.clone();
-        let mark_read = cx.listener(move |_, _, _, cx| {
-            shell.update(cx, |shell, _| {
-                shell
-                    .notification_coordinator
-                    .lock()
-                    .unwrap()
-                    .state_mut()
-                    .mark_all_read();
-            });
-            cx.notify();
-        });
-        let shell = self.shell.clone();
-        let close = cx.listener(move |_, event: &gpui_kit::KeyDownEvent, _, cx| {
-            if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                let shell = shell.clone();
-                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.close_notifications(cx)));
-            }
-        });
-        div()
-            .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .bg(tint)
-            .text_color(ink)
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
-            .track_focus(&self.focus_handle)
-            .on_key_down(close)
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("Notifications"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(secondary)
-                                    .child(format!("{count} unread")),
-                            ),
-                    )
-                    .child(
-                        materials::control("mark-all-read", &tokens, ControlState::Resting)
-                            .on_click(mark_read)
-                            .child("Mark all read"),
-                    ),
-            )
-            .child(list)
-    }
-}
-
 /// Application launcher window.
 ///
 /// The launcher lists the XDG desktop entries that the shell can launch. The

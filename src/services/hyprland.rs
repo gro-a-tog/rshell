@@ -608,7 +608,7 @@ pub fn switch_keyboard_layout(paths: &SocketPaths) -> Result<KeyboardLayout, Ipc
         ));
     }
 
-    let reply = request(paths, &format!("switchxkblayout {} next", current.name))?;
+    let reply = request(paths, "switchxkblayout all next")?;
     if reply.trim() != "ok" {
         return Err(IpcError::Protocol(reply.trim().to_owned()));
     }

@@ -104,12 +104,11 @@ impl ShellApp {
         control.adjust(self, steps);
     }
 
-    fn toggle_system_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_system_menu(&mut self, cx: &mut Context<Self>) {
         if self.system_menu_window.is_some() || self.system_menu_request.is_some() {
             self.close_system_menu(cx);
             return;
         }
-        self.close_notifications(cx);
         self.close_clipboard_history(cx);
         self.close_launcher(cx);
         if self.overview_visible() || self.overview_window_request.is_some() {
@@ -121,7 +120,7 @@ impl ShellApp {
         let shell = cx.entity();
         let show_keyboard = self.shell_config.shell.show_keyboard_layout;
         let show_battery = self.shell_config.shell.show_battery;
-        let height = 124.
+        let height = 124_f32
             + 66.
                 * [Control::Volume, Control::Brightness]
                     .into_iter()
@@ -135,7 +134,7 @@ impl ShellApp {
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(0.), px(0.)),
-                size(px(352.), px(height)),
+                size(px(352.), px(height.max(306.))),
             ))),
             focus: true,
             ..Default::default()
@@ -234,6 +233,7 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
 struct SystemMenu {
     shell: Entity<ShellApp>,
     focus: FocusHandle,
+    showing_notifications: bool,
     _observe_shell: Subscription,
 }
 
@@ -245,6 +245,7 @@ impl SystemMenu {
         Self {
             shell,
             focus,
+            showing_notifications: false,
             _observe_shell: observe_shell,
         }
     }
@@ -252,6 +253,128 @@ impl SystemMenu {
     fn close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
+    }
+
+    fn notifications(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shell = self.shell.read(cx);
+        let (_, _, secondary) = materials::frost_palette(tokens);
+        let count = shell.notification_unread_count();
+        let coord = shell.notification_coordinator.lock().unwrap();
+        let entries: Vec<_> = coord
+            .state()
+            .tracked_notifications()
+            .map(|tracked| {
+                let notice = &tracked.notification;
+                (
+                    notice.id().clone(),
+                    notice.app_name().to_owned(),
+                    notice.summary().to_owned(),
+                    notice.body().to_owned(),
+                )
+            })
+            .collect();
+        drop(coord);
+
+        let mut list = div()
+            .id("notifications-list")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if entries.is_empty() {
+            list = list.child(div().p_3().text_color(secondary).child("No notifications"));
+        }
+        for (id, app, summary, body) in entries {
+            let serial = id.serial();
+            let shell = self.shell.clone();
+            let dismiss = cx.listener(move |_, _, _, cx| {
+                shell.update(cx, |shell, _| {
+                    shell
+                        .notification_coordinator
+                        .lock()
+                        .unwrap()
+                        .state_mut()
+                        .close(
+                            &id,
+                            crate::services::notification_state::CloseReason::DismissedByUser,
+                        );
+                });
+                cx.notify();
+            });
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+                    .bg(materials::resolve_style(
+                        ControlState::Resting,
+                        MaterialType::Utility,
+                        tokens,
+                    )
+                    .0)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_color(secondary).text_size(px(12.)).child(app))
+                            .child(
+                                materials::control(
+                                    ("dismiss", serial),
+                                    tokens,
+                                    ControlState::Resting,
+                                )
+                                .on_click(dismiss)
+                                .child("Dismiss"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(summary),
+                    )
+                    .when(!body.is_empty(), |row| {
+                        row.child(div().text_size(px(13.)).child(body))
+                    }),
+            );
+        }
+        let shell = self.shell.clone();
+        let mark_read = cx.listener(move |_, _, _, cx| {
+            shell.update(cx, |shell, _| {
+                shell
+                    .notification_coordinator
+                    .lock()
+                    .unwrap()
+                    .state_mut()
+                    .mark_all_read();
+            });
+            cx.notify();
+        });
+        div()
+            .min_h(px(0.))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(secondary).child(format!("{count} unread")))
+                    .children((count > 0).then(|| {
+                        materials::control("mark-all-read", tokens, ControlState::Resting)
+                            .on_click(mark_read)
+                            .child("Mark all read")
+                    })),
+            )
+            .child(list)
     }
 
     fn system_status(&self, tokens: &Tokens, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
@@ -402,6 +525,8 @@ impl Render for SystemMenu {
         let tokens = shell.tokens().clone();
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let time = shell.time().to_owned();
+        let unread = shell.notification_unread_count();
+        let showing_notifications = self.showing_notifications;
         let controls = [Control::Volume, Control::Brightness]
             .into_iter()
             .filter(|control| control.enabled(self.shell.read(cx)))
@@ -430,13 +555,52 @@ impl Render for SystemMenu {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(icon(IconName::Clock, ink))
+                    .child(icon(
+                        if showing_notifications {
+                            IconName::Bell
+                        } else {
+                            IconName::Clock
+                        },
+                        ink,
+                    ))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(22.))
+                            .text_size(px(if showing_notifications { 17. } else { 22. }))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(time),
+                            .child(if showing_notifications {
+                                "Notifications".to_owned()
+                            } else {
+                                time
+                            }),
+                    )
+                    .child(
+                        materials::control(
+                            "toggle-system-notifications",
+                            &tokens,
+                            ControlState::Resting,
+                        )
+                        .gap_1()
+                        .aria_label(if showing_notifications {
+                            "Back to system controls".to_owned()
+                        } else {
+                            format!("Notifications, {unread} unread")
+                        })
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.showing_notifications = !view.showing_notifications;
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            if showing_notifications {
+                                IconName::ArrowLeft
+                            } else {
+                                IconName::Bell
+                            },
+                            ink,
+                        ))
+                        .children(
+                            (!showing_notifications && unread > 0).then(|| unread.to_string()),
+                        ),
                     )
                     .child(
                         materials::control("close-system-menu", &tokens, ControlState::Resting)
@@ -445,29 +609,34 @@ impl Render for SystemMenu {
                             .child(icon(IconName::X, ink)),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(secondary)
-                    .child(icon(IconName::Calendar, secondary))
-                    .children(top_bar::current_date(
-                        crate::services::shell_config::DateDisplay::Long,
-                    )),
-            )
-            .children(
-                controls
-                    .iter()
-                    .map(|control| self.row(*control, &tokens, cx)),
-            )
-            .children(self.system_status(&tokens, cx))
-            .children((!controls.is_empty()).then(|| {
-                div()
-                    .text_color(secondary)
-                    .text_size(px(12.))
-                    .child("Scroll over a control to adjust it")
-            }))
+            .when(showing_notifications, |menu| {
+                menu.child(self.notifications(&tokens, cx))
+            })
+            .when(!showing_notifications, |menu| {
+                menu.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(secondary)
+                        .child(icon(IconName::Calendar, secondary))
+                        .children(top_bar::current_date(
+                            crate::services::shell_config::DateDisplay::Long,
+                        )),
+                )
+                .children(
+                    controls
+                        .iter()
+                        .map(|control| self.row(*control, &tokens, cx)),
+                )
+                .children(self.system_status(&tokens, cx))
+                .children((!controls.is_empty()).then(|| {
+                    div()
+                        .text_color(secondary)
+                        .text_size(px(12.))
+                        .child("Scroll over a control to adjust it")
+                }))
+            })
     }
 }
 

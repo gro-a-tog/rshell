@@ -94,7 +94,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                         .then(|| render_launcher_button(shell, cx)),
                 )
                 .children(settings.show_tray.then(|| render_tray(shell, cx)))
-                .child(render_notification_badge(shell, cx))
                 .children(
                     settings
                         .clipboard_history
@@ -360,26 +359,6 @@ fn render_tray(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement
         );
     }
     area
-}
-
-/// Render the notification badge button.
-fn render_notification_badge(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let count = shell.notification_unread_count();
-
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_notifications_panel(cx);
-        cx.notify();
-    });
-
-    materials::control("notification-badge", shell.tokens(), ControlState::Resting)
-        .on_click(on_click)
-        .gap_1()
-        .aria_label(format!("Notifications, {count} unread"))
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Notifications").build(window, cx)
-        })
-        .child(icon(IconName::Bell, materials::bar_inks(shell.tokens()).0))
-        .children((count > 0).then(|| count.to_string()))
 }
 
 /// Render the clipboard history button.
