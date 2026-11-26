@@ -205,8 +205,8 @@ pub struct ShellApp {
     keyboard_name: Option<String>,
     keyboard_action_counter: u64,
     last_notification_revision: u64,
-    _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
-    _notification_server_thread: Option<std::thread::JoinHandle<()>>,
+    notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
+    notification_server_thread: Option<std::thread::JoinHandle<()>>,
     /// Runtime status of the notification service.
     notification_status:
         std::sync::Arc<std::sync::Mutex<crate::services::diagnostics::RuntimeStatus>>,
@@ -303,6 +303,26 @@ impl ShellApp {
         })
         .detach();
 
+        cx.on_app_quit(|shell, cx| {
+            if let Some(sender) = shell.notification_shutdown_tx.take() {
+                let _ = sender.send(());
+            }
+            let worker = shell.notification_server_thread.take();
+            let executor = cx.background_executor().clone();
+            async move {
+                if let Some(worker) = worker {
+                    executor
+                        .spawn(async move {
+                            if worker.join().is_err() {
+                                eprintln!("rshell: notification worker panicked");
+                            }
+                        })
+                        .await;
+                }
+            }
+        })
+        .detach();
+
         // Wallpaper completion loop: handles startup load and Apply results.
         // Replaces per-click detached pollers with one ShellApp-owned path.
         cx.spawn(async move |weak, cx| {
@@ -315,10 +335,12 @@ impl ShellApp {
                     match crate::services::dbus_notification::NotificationServer::with_coordinator(
                         coord,
                     ) {
-                        Ok(_server) => {
+                        Ok(server) => {
                             *status.lock().unwrap() =
                                 crate::services::diagnostics::RuntimeStatus::Ready;
-                            let _ = rx.recv();
+                            if let Err(error) = server.run_scheduler(rx) {
+                                eprintln!("rshell: notification scheduler failed: {error}");
+                            }
                         }
                         Err(e) => {
                             *status.lock().unwrap() =
@@ -327,8 +349,8 @@ impl ShellApp {
                         }
                     }
                 });
-                shell._notification_shutdown_tx = Some(tx);
-                shell._notification_server_thread = Some(handle);
+                shell.notification_shutdown_tx = Some(tx);
+                shell.notification_server_thread = Some(handle);
             });
 
             // Startup: spawn tray worker.
@@ -925,8 +947,8 @@ impl ShellApp {
             keyboard_name: None,
             keyboard_action_counter: 0,
             last_notification_revision: 0,
-            _notification_shutdown_tx: None,
-            _notification_server_thread: None,
+            notification_shutdown_tx: None,
+            notification_server_thread: None,
             notification_status: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::diagnostics::RuntimeStatus::Pending,
             )),

@@ -19,6 +19,13 @@ pub enum CloseReason {
     Undefined,
 }
 
+/// Deadline for one notification version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotificationExpiry {
+    pub deadline: std::time::Instant,
+    pub version: u64,
+}
+
 /// One tracked notification with server-side metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackedNotification {
@@ -27,6 +34,10 @@ pub struct TrackedNotification {
     pub actions: Vec<String>,
     pub close_reason: Option<CloseReason>,
     pub replaced_by: Option<NotificationId>,
+    /// Version changes whenever the notification is replaced.
+    pub version: u64,
+    /// Optional expiry deadline for this version.
+    pub expiry: Option<NotificationExpiry>,
 }
 
 /// Result of replacing a notification by ID.
@@ -41,6 +52,14 @@ pub enum ReplacementResult {
     },
 }
 
+/// One notification version closed by the expiry scheduler.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExpiredNotification {
+    pub id: NotificationId,
+    pub serial: u32,
+    pub version: u64,
+}
+
 const MAX_HISTORY: usize = 256;
 
 /// Confirmed notification server state.
@@ -53,7 +72,6 @@ pub struct NotificationServerState {
     replacement_map: HashMap<NotificationId, NotificationId>,
     next_id: u32,
     revision: u64,
-    expiry_tokens: HashMap<u32, std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl NotificationServerState {
@@ -108,6 +126,8 @@ impl NotificationServerState {
                 tracked.unread = true;
                 tracked.close_reason = None;
                 tracked.replaced_by = None;
+                tracked.version = tracked.version.wrapping_add(1);
+                tracked.expiry = None;
                 if !was_unread {
                     self.unread_count = self.unread_count.saturating_add(1);
                 }
@@ -121,6 +141,8 @@ impl NotificationServerState {
             actions: Vec::new(),
             close_reason: None,
             replaced_by: None,
+            version: 1,
+            expiry: None,
         };
         self.tracked.insert(id.clone(), tracked);
         self.order.push_back(id.clone());
@@ -139,27 +161,79 @@ impl NotificationServerState {
                     self.unread_count = self.unread_count.saturating_sub(1);
                 }
                 self.tracked.remove(&old);
-                self.expiry_tokens.remove(&old.serial());
             } else {
                 break;
             }
         }
     }
 
-    pub fn cancel_expiry(&mut self, serial: u32) {
-        if let Some(token) = self.expiry_tokens.get(&serial) {
-            token.store(true, std::sync::atomic::Ordering::SeqCst);
+    /// Attach an expiry deadline to the current notification version.
+    pub fn set_expiry(&mut self, id: &NotificationId, deadline: std::time::Instant) -> bool {
+        let Some(tracked) = self.tracked.get_mut(id) else {
+            return false;
+        };
+        tracked.expiry = Some(NotificationExpiry {
+            deadline,
+            version: tracked.version,
+        });
+        true
+    }
+
+    /// Remove the expiry deadline for one notification.
+    pub fn clear_expiry(&mut self, id: &NotificationId) {
+        if let Some(tracked) = self.tracked.get_mut(id) {
+            tracked.expiry = None;
         }
     }
 
-    pub fn register_expiry(
-        &mut self,
-        serial: u32,
-    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        self.cancel_expiry(serial);
-        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.expiry_tokens.insert(serial, token.clone());
-        token
+    /// The earliest active expiry deadline.
+    pub fn next_expiry(&self) -> Option<std::time::Instant> {
+        self.tracked
+            .values()
+            .filter_map(|tracked| tracked.expiry.map(|expiry| expiry.deadline))
+            .min()
+    }
+
+    /// Close notifications whose current version deadline has passed.
+    pub fn expire_due(&mut self, now: std::time::Instant) -> Vec<ExpiredNotification> {
+        let due: Vec<(NotificationId, u64)> = self
+            .tracked
+            .iter()
+            .filter_map(|(id, tracked)| {
+                tracked
+                    .expiry
+                    .filter(|expiry| expiry.deadline <= now)
+                    .map(|expiry| (id.clone(), expiry.version))
+            })
+            .collect();
+        let mut expired = Vec::new();
+        for (id, version) in due {
+            let Some(tracked) = self.tracked.get_mut(&id) else {
+                continue;
+            };
+            if tracked.version != version
+                || tracked.close_reason.is_some()
+                || tracked
+                    .expiry
+                    .is_none_or(|expiry| expiry.version != version || expiry.deadline > now)
+            {
+                continue;
+            }
+            tracked.expiry = None;
+            tracked.close_reason = Some(CloseReason::Expired);
+            if tracked.unread {
+                tracked.unread = false;
+                self.unread_count = self.unread_count.saturating_sub(1);
+            }
+            self.revision = self.revision.saturating_add(1);
+            let serial = id.serial();
+            expired.push(ExpiredNotification {
+                id,
+                serial,
+                version,
+            });
+        }
+        expired
     }
 
     /// Find an outstanding notification id by serial.
@@ -218,6 +292,7 @@ impl NotificationServerState {
     /// Close a notification with a reason.
     pub fn close(&mut self, id: &NotificationId, reason: CloseReason) -> bool {
         if let Some(tracked) = self.tracked.get_mut(id) {
+            tracked.expiry = None;
             tracked.close_reason = Some(reason);
             if tracked.unread {
                 tracked.unread = false;
@@ -234,6 +309,7 @@ impl NotificationServerState {
     pub fn close_all(&mut self, reason: CloseReason) -> usize {
         let mut count = 0;
         for tracked in self.tracked.values_mut() {
+            tracked.expiry = None;
             if tracked.close_reason.is_none() {
                 tracked.close_reason = Some(reason);
                 if tracked.unread {

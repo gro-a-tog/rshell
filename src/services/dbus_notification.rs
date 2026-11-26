@@ -2,18 +2,34 @@
 //!
 #![allow(dead_code)]
 
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
 use zbus::blocking::Connection;
+use zbus::object_server::SignalEmitter;
+
+/// Bus name of the notification service.
+pub const NOTIFICATION_BUS_NAME: &str = "org.freedesktop.Notifications";
+
+/// Object path of the notification service.
+pub const NOTIFICATION_PATH: &str = "/org/freedesktop/Notifications";
+
+/// Maximum time the scheduler waits before it checks for state changes.
+const SCHEDULER_MAX_WAIT: Duration = Duration::from_millis(50);
 
 /// Notification server implementing org.freedesktop.Notifications.
 pub struct NotificationServer {
     conn: Connection,
-    coordinator: std::sync::Arc<
-        std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
-    >,
+    coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
+}
+
+/// D-Bus interface state. It does not own the connection.
+struct NotificationInterface {
+    coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
-impl NotificationServer {
+impl NotificationInterface {
     fn get_capabilities(&self) -> Vec<String> {
         vec!["body".to_string()]
     }
@@ -32,6 +48,9 @@ impl NotificationServer {
         expire_timeout: i32,
     ) -> u32 {
         use crate::domain::{Notification, NotificationId, Urgency};
+
+        let deadline = (expire_timeout > 0)
+            .then(|| Instant::now() + Duration::from_millis(expire_timeout as u64));
         let mut coord = self.coordinator.lock().unwrap();
         let id = if replaces_id != 0 {
             // Replace only valid outstanding IDs.
@@ -51,60 +70,32 @@ impl NotificationServer {
         let _ = coord
             .state_mut()
             .set_actions(&id, actions.iter().map(|s| s.to_string()).collect());
-        let serial = id.serial();
-        let token = coord.state_mut().register_expiry(serial);
-        drop(coord);
-
-        // Expiry: one close signal after timeout, cancellable on replacement.
-        if expire_timeout > 0 {
-            let coordinator = self.coordinator.clone();
-            let conn = self.conn.clone();
-            let duration = std::time::Duration::from_millis(expire_timeout as u64);
-            std::thread::spawn(move || {
-                std::thread::sleep(duration);
-                if token.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
-                let mut coord = coordinator.lock().unwrap();
-                if token.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
-                let found = coord.state().find_by_serial(serial);
-                if let Some(nid) = found
-                    && coord.state_mut().close(
-                        &nid,
-                        crate::services::notification_state::CloseReason::Expired,
-                    )
-                {
-                    let _ = conn.emit_signal(
-                        None::<()>,
-                        "/org/freedesktop/Notifications",
-                        "org.freedesktop.Notifications",
-                        "NotificationClosed",
-                        &(serial, 1u32),
-                    );
-                }
-            });
+        if let Some(deadline) = deadline {
+            coord.state_mut().set_expiry(&id, deadline);
         }
-        serial
+        id.serial()
     }
 
-    fn close_notification(&self, id: u32) {
-        let mut coord = self.coordinator.lock().unwrap();
-        if let Some(nid) = coord.state().find_by_serial(id) {
-            let closed = coord.state_mut().close(
-                &nid,
-                crate::services::notification_state::CloseReason::DismissedByUser,
-            );
-            if closed {
-                let _ = self.conn.emit_signal(
-                    None::<()>,
-                    "/org/freedesktop/Notifications",
-                    "org.freedesktop.Notifications",
-                    "NotificationClosed",
-                    &(id, 2u32),
-                );
-            }
+    async fn close_notification(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        id: u32,
+    ) {
+        let closed = {
+            let mut coord = self.coordinator.lock().unwrap();
+            coord
+                .state()
+                .find_by_serial(id)
+                .map(|nid| {
+                    coord.state_mut().close(
+                        &nid,
+                        crate::services::notification_state::CloseReason::DismissedByServer,
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if closed {
+            let _ = emitter.notification_closed(id, 3).await;
         }
     }
 
@@ -116,29 +107,32 @@ impl NotificationServer {
             "1.2".to_string(),
         )
     }
+
+    #[zbus(signal)]
+    async fn notification_closed(
+        emitter: SignalEmitter<'_>,
+        id: u32,
+        reason: u32,
+    ) -> zbus::Result<()>;
 }
 
 impl NotificationServer {
     /// Create a new notification server sharing an existing coordinator.
     pub fn with_coordinator(
-        coordinator: std::sync::Arc<
-            std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
-        >,
+        coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
     ) -> zbus::Result<Self> {
         let conn = Connection::session()?;
-        let server = NotificationServer {
-            conn: conn.clone(),
+        let interface = NotificationInterface {
             coordinator: coordinator.clone(),
         };
-        conn.object_server()
-            .at("/org/freedesktop/Notifications", server)?;
-        conn.request_name("org.freedesktop.Notifications")?;
-        Ok(NotificationServer { conn, coordinator })
+        conn.object_server().at(NOTIFICATION_PATH, interface)?;
+        conn.request_name(NOTIFICATION_BUS_NAME)?;
+        Ok(Self { conn, coordinator })
     }
 
     /// Create a new notification server on the session bus.
     pub fn new() -> zbus::Result<Self> {
-        Self::with_coordinator(std::sync::Arc::new(std::sync::Mutex::new(
+        Self::with_coordinator(Arc::new(Mutex::new(
             crate::services::notification_state::NotificationCoordinator::new(),
         )))
     }
@@ -150,22 +144,80 @@ impl NotificationServer {
     {
         self.coordinator.lock().unwrap()
     }
+
+    /// The earliest active expiry deadline.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.coordinator.lock().unwrap().state().next_expiry()
+    }
+
+    /// Expire due notifications and emit their close signals.
+    pub fn expire_due(&self, now: Instant) -> Vec<u32> {
+        let expired = {
+            let mut coord = self.coordinator.lock().unwrap();
+            coord.state_mut().expire_due(now)
+        };
+        let mut serials = Vec::with_capacity(expired.len());
+        for notification in expired {
+            let _ = self.conn.emit_signal(
+                None::<()>,
+                NOTIFICATION_PATH,
+                "org.freedesktop.Notifications",
+                "NotificationClosed",
+                &(notification.serial, 1u32),
+            );
+            serials.push(notification.serial);
+        }
+        serials
+    }
+
+    /// Run the single expiry scheduler until shutdown is requested.
+    pub fn run_scheduler(self, shutdown: mpsc::Receiver<()>) -> zbus::Result<()> {
+        let server = self;
+        loop {
+            let now = Instant::now();
+            let timeout = server
+                .next_expiry()
+                .map(|deadline| deadline.saturating_duration_since(now))
+                .unwrap_or(SCHEDULER_MAX_WAIT)
+                .min(SCHEDULER_MAX_WAIT);
+            match shutdown.recv_timeout(timeout) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    server.expire_due(Instant::now());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NotificationServer {
+    fn drop(&mut self) {
+        let _ = self.conn.release_name(NOTIFICATION_BUS_NAME);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::NotificationId;
+    use crate::services::notification_state::{
+        CloseReason, NotificationCoordinator, NotificationServerState,
+    };
+
+    static NOTIFICATION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     #[ignore = "requires dbus-run-session"]
     fn notify_round_trip_private_bus() {
+        let _guard = NOTIFICATION_TEST_LOCK.lock().unwrap();
         let server = NotificationServer::new().expect("server");
         let conn = Connection::session().expect("client conn");
         // Call Notify via proxy
         let proxy = zbus::blocking::Proxy::new(
             &conn,
-            "org.freedesktop.Notifications",
-            "/org/freedesktop/Notifications",
+            NOTIFICATION_BUS_NAME,
+            NOTIFICATION_PATH,
             "org.freedesktop.Notifications",
         )
         .expect("proxy");
@@ -206,13 +258,191 @@ mod tests {
         let _: () = proxy.call("CloseNotification", &(id,)).expect("close");
         // Verify coordinator state
         let coord = server.coordinator();
-        let tracked = coord
-            .state()
-            .tracked(&crate::domain::NotificationId::new("app", id));
+        let tracked = coord.state().tracked(&NotificationId::new("app", id));
         assert!(tracked.is_some());
         assert_eq!(
             tracked.unwrap().close_reason,
-            Some(crate::services::notification_state::CloseReason::DismissedByUser)
+            Some(CloseReason::DismissedByServer)
         );
+    }
+
+    #[test]
+    fn replacing_a_notification_resets_its_expiry_deadline() {
+        let mut state = NotificationServerState::new();
+        let id = NotificationId::new("app", 1);
+        state.upsert(
+            id.clone(),
+            crate::domain::Notification::new(
+                id.clone(),
+                "App",
+                "First",
+                "",
+                crate::domain::Urgency::Normal,
+            ),
+        );
+        let first_version = state.tracked(&id).expect("tracked").version;
+        let first_deadline = Instant::now() + Duration::from_secs(1);
+        assert!(state.set_expiry(&id, first_deadline));
+        assert_eq!(state.next_expiry(), Some(first_deadline));
+
+        state.upsert(
+            id.clone(),
+            crate::domain::Notification::new(
+                id.clone(),
+                "App",
+                "Second",
+                "",
+                crate::domain::Urgency::Normal,
+            ),
+        );
+        let replaced = state.tracked(&id).expect("tracked");
+        assert_ne!(replaced.version, first_version);
+        assert_eq!(replaced.expiry, None);
+        assert_eq!(state.next_expiry(), None);
+
+        let second_deadline = Instant::now() + Duration::from_secs(2);
+        assert!(state.set_expiry(&id, second_deadline));
+        assert_eq!(state.next_expiry(), Some(second_deadline));
+        assert!(state.expire_due(first_deadline).is_empty());
+        assert_eq!(state.tracked(&id).expect("tracked").close_reason, None);
+
+        let expired = state.expire_due(second_deadline);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].id, id);
+        assert_eq!(
+            expired[0].version,
+            state.tracked(&id).expect("tracked").version
+        );
+        assert_eq!(
+            state.tracked(&id).expect("tracked").close_reason,
+            Some(CloseReason::Expired)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn private_bus_replacement_expiry_and_shutdown_release_the_name() {
+        let _guard = NOTIFICATION_TEST_LOCK.lock().unwrap();
+        let coordinator = Arc::new(Mutex::new(NotificationCoordinator::new()));
+        let worker_coordinator = coordinator.clone();
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let server = NotificationServer::with_coordinator(worker_coordinator)
+                .expect("create notification server");
+            server.run_scheduler(shutdown_rx)
+        });
+
+        let client = Connection::session().expect("client connection");
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .expect("bus proxy");
+        let name_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let has_owner: bool = bus
+                .call("NameHasOwner", &(NOTIFICATION_BUS_NAME,))
+                .expect("check notification name");
+            if has_owner {
+                break;
+            }
+            assert!(
+                Instant::now() < name_deadline,
+                "notification service did not claim its bus name"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let proxy = zbus::blocking::Proxy::new(
+            &client,
+            NOTIFICATION_BUS_NAME,
+            NOTIFICATION_PATH,
+            "org.freedesktop.Notifications",
+        )
+        .expect("notification proxy");
+        let mut signals = proxy
+            .receive_signal("NotificationClosed")
+            .expect("subscribe to notification close signals");
+        let (signal_tx, signal_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(u32, u32), String> {
+                let message = signals
+                    .next()
+                    .ok_or_else(|| "notification close signal stream ended".to_owned())?;
+                message
+                    .body()
+                    .deserialize::<(u32, u32)>()
+                    .map_err(|error| error.to_string())
+            })();
+            let _ = signal_tx.send(result);
+        });
+
+        let id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "app",
+                    0u32,
+                    "",
+                    "First",
+                    "Body",
+                    Vec::<&str>::new(),
+                    std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                    200i32,
+                ),
+            )
+            .expect("notify");
+        assert!(id > 0);
+        std::thread::sleep(Duration::from_millis(50));
+        let replacement_at = Instant::now();
+        let replaced_id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "app",
+                    id,
+                    "",
+                    "Second",
+                    "Body",
+                    Vec::<&str>::new(),
+                    std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                    600i32,
+                ),
+            )
+            .expect("replace notification");
+        assert_eq!(replaced_id, id);
+
+        let (closed_id, reason) = signal_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("notification close signal")
+            .expect("decode notification close signal");
+        assert_eq!(closed_id, id);
+        assert_eq!(reason, 1);
+        assert!(
+            replacement_at.elapsed() >= Duration::from_millis(400),
+            "the replacement deadline did not replace the original deadline"
+        );
+
+        {
+            let coord = coordinator.lock().unwrap();
+            let tracked = coord
+                .state()
+                .tracked(&NotificationId::new("app", id))
+                .expect("tracked notification");
+            assert_eq!(tracked.close_reason, Some(CloseReason::Expired));
+            assert_eq!(tracked.version, 2);
+        }
+
+        shutdown_tx.send(()).expect("request notification shutdown");
+        handle
+            .join()
+            .expect("join notification worker")
+            .expect("notification worker");
+        let has_owner: bool = bus
+            .call("NameHasOwner", &(NOTIFICATION_BUS_NAME,))
+            .expect("check released notification name");
+        assert!(!has_owner, "notification bus name was not released");
     }
 }
