@@ -4,6 +4,10 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+
+/// Root of the backlight sysfs tree.
+pub const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
 /// One backlight device discovered on the system.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,56 +28,70 @@ impl BacklightDevice {
     }
 }
 
-/// Discover backlight devices under /sys/class/backlight.
-pub fn discover() -> Vec<BacklightDevice> {
-    let dir = Path::new("/sys/class/backlight");
-    let mut out = Vec::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = match entry.file_name().into_string() {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
-            let max = read_u32(&path.join("max_brightness")).unwrap_or(0);
-            let cur = read_u32(&path.join("brightness")).unwrap_or(0);
-            if max > 0 {
-                out.push(BacklightDevice {
-                    name,
-                    max_brightness: max,
-                    current: cur,
-                });
+/// Backend for backlight reads and writes. Tests use a fake backend.
+pub trait BacklightBackend: Send + Sync {
+    /// List devices as (name, max_brightness, current).
+    fn devices(&self) -> Vec<(String, u32, u32)>;
+    /// Write a raw level to a device.
+    fn write_level(&self, device: &str, level: u32) -> Result<(), String>;
+}
+
+/// Real sysfs backend.
+pub struct SysfsBackend;
+
+impl BacklightBackend for SysfsBackend {
+    fn devices(&self) -> Vec<(String, u32, u32)> {
+        let dir = Path::new(BACKLIGHT_ROOT);
+        let mut out = Vec::new();
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let max = read_u32(&path.join("max_brightness")).unwrap_or(0);
+                let cur = read_u32(&path.join("brightness")).unwrap_or(0);
+                if max > 0 {
+                    out.push((name, max, cur));
+                }
             }
         }
+        out
     }
-    out
+
+    fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
+        let path = Path::new(BACKLIGHT_ROOT).join(device).join("brightness");
+        fs::write(&path, level.to_string()).map_err(|e| e.to_string())
+    }
 }
 
-/// Read current brightness for a device.
-pub fn read_level(device: &str) -> Option<u32> {
-    let path = Path::new("/sys/class/backlight")
-        .join(device)
-        .join("brightness");
-    read_u32(&path)
+/// Shared backend handle.
+pub type SharedBackend = Arc<dyn BacklightBackend>;
+
+/// Discover backlight devices.
+pub fn discover() -> Vec<BacklightDevice> {
+    discover_with(&SysfsBackend)
 }
 
-/// Write brightness level for a device. Returns Ok(()) on success.
-pub fn write_level(device: &str, level: u32) -> Result<(), String> {
-    let path = Path::new("/sys/class/backlight")
-        .join(device)
-        .join("brightness");
-    fs::write(&path, level.to_string()).map_err(|e| e.to_string())
+/// Discover backlight devices using the given backend.
+pub fn discover_with(backend: &dyn BacklightBackend) -> Vec<BacklightDevice> {
+    backend
+        .devices()
+        .into_iter()
+        .map(|(name, max_brightness, current)| BacklightDevice {
+            name,
+            max_brightness,
+            current,
+        })
+        .collect()
 }
 
-/// Convert a percentage (0..=100) to a raw level for a device.
-pub fn percentage_to_level(device: &str, pct: u8) -> Option<u32> {
-    let max = read_u32(
-        &Path::new("/sys/class/backlight")
-            .join(device)
-            .join("max_brightness"),
-    )?;
-    let level = (pct as u32 * max) / 100;
-    Some(level.min(max))
+/// Convert a percentage to a raw level for a device.
+pub fn percentage_to_level(device: &BacklightDevice, pct: u8) -> u32 {
+    if device.max_brightness == 0 {
+        return 0;
+    }
+    ((pct as u32 * device.max_brightness) / 100).min(device.max_brightness)
 }
 
 fn read_u32(path: &Path) -> Option<u32> {
@@ -83,6 +101,36 @@ fn read_u32(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    struct FakeBackend {
+        devices: Vec<(String, u32, u32)>,
+        writes: Mutex<Vec<(String, u32)>>,
+        fail_write: bool,
+    }
+
+    impl FakeBackend {
+        fn new(devices: Vec<(String, u32, u32)>) -> Arc<Self> {
+            Arc::new(Self {
+                devices,
+                writes: Mutex::new(Vec::new()),
+                fail_write: false,
+            })
+        }
+    }
+
+    impl BacklightBackend for FakeBackend {
+        fn devices(&self) -> Vec<(String, u32, u32)> {
+            self.devices.clone()
+        }
+        fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
+            if self.fail_write {
+                return Err("permission denied".to_owned());
+            }
+            self.writes.lock().unwrap().push((device.to_owned(), level));
+            Ok(())
+        }
+    }
 
     #[test]
     fn percentage_conversion_rounds() {
@@ -121,15 +169,30 @@ mod tests {
     }
 
     #[test]
-    fn percentage_to_level_clamps() {
-        // Can't test actual write without device, but test the math
-        // by checking the function returns None for missing device
-        assert!(percentage_to_level("nonexistent_device_xyz", 50).is_none());
+    fn percentage_to_level_clamps_to_max() {
+        let dev = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 960,
+            current: 0,
+        };
+        assert_eq!(percentage_to_level(&dev, 50), 480);
+        assert_eq!(percentage_to_level(&dev, 100), 960);
+        assert_eq!(percentage_to_level(&dev, 0), 0);
     }
 
     #[test]
-    fn unavailable_when_no_device() {
-        // discover may return empty on CI; just ensure no panic
-        let _ = discover();
+    fn no_device_reports_empty_list() {
+        let backend = FakeBackend::new(Vec::new());
+        assert!(discover_with(&*backend).is_empty());
+    }
+
+    #[test]
+    fn write_error_is_reported() {
+        let backend = FakeBackend {
+            devices: vec![("test".to_owned(), 100, 50)],
+            writes: Mutex::new(Vec::new()),
+            fail_write: true,
+        };
+        assert!(backend.write_level("test", 10).is_err());
     }
 }

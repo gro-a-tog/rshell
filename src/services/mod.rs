@@ -1,6 +1,7 @@
 //! Protocol adapters for compositor and local command interfaces.
 
 pub mod backlight;
+pub mod backlight_worker;
 pub mod command_server;
 pub mod control_state;
 pub mod dbus_adapter;

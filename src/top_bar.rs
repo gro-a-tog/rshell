@@ -283,16 +283,10 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 /// Render the brightness control button.
 fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let devices = crate::services::backlight::discover();
-    let label = if devices.is_empty() {
-        "Bright N/A".to_owned()
-    } else if let Some(err) = shell.brightness_error() {
-        format!("Bright err: {}", err)
-    } else {
-        let pct = shell
-            .brightness_level()
-            .unwrap_or_else(|| devices.first().map(|d| d.percentage()).unwrap_or(50));
-        format!("Bright {}%", pct)
+    let label = match (shell.brightness_level(), shell.brightness_error()) {
+        (Some(pct), _) => format!("Bright {}%", pct),
+        (None, Some(err)) => format!("Bright err: {}", err),
+        (None, None) => "Bright N/A".to_owned(),
     };
 
     let on_up = cx.listener(move |shell, _, _, cx| {

@@ -85,6 +85,7 @@ pub struct ShellApp {
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd_message: Option<String>,
     osd_tick: u32,
+    backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -194,6 +195,15 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
+            // Startup: spawn backlight worker.
+            let _ = weak.update(cx, |shell, _cx| {
+                let worker = crate::services::backlight_worker::BacklightWorker::spawn();
+                let _ = worker
+                    .cmd_tx
+                    .send(crate::services::backlight_worker::BacklightCommand::Read);
+                shell.backlight_worker = Some(worker);
+            });
+
             // Startup: spawn serialized volume worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::volume_worker::VolumeWorker::spawn();
@@ -259,6 +269,38 @@ impl ShellApp {
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
                                     shell.osd_message = Some(format!("Volume error: {}", e));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    }
+                    // Poll backlight worker (non-blocking).
+                    if let Some(worker) = &shell.backlight_worker {
+                        while let Ok(result) = worker.result_rx.try_recv() {
+                            let is_adjusted = matches!(
+                                result,
+                                crate::services::backlight_worker::BacklightResult::Adjusted(_)
+                            );
+                            match result {
+                                crate::services::backlight_worker::BacklightResult::Reading(d)
+                                | crate::services::backlight_worker::BacklightResult::Adjusted(d) =>
+                                {
+                                    let pct = d.percentage();
+                                    shell.brightness_level = Some(pct);
+                                    shell.brightness_error = None;
+                                    if is_adjusted {
+                                        shell.osd_message = Some(format!("Brightness {}%", pct));
+                                    }
+                                    cx.notify();
+                                }
+                                crate::services::backlight_worker::BacklightResult::Unavailable => {
+                                    shell.brightness_level = None;
+                                    shell.brightness_error = Some("no backlight device".to_owned());
+                                    cx.notify();
+                                }
+                                crate::services::backlight_worker::BacklightResult::Error(e) => {
+                                    shell.brightness_error = Some(e.clone());
+                                    shell.osd_message = Some(format!("Brightness error: {}", e));
                                     cx.notify();
                                 }
                             }
@@ -388,6 +430,7 @@ impl ShellApp {
             volume_worker: None,
             osd_message: None,
             osd_tick: 0,
+            backlight_worker: None,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -551,24 +594,13 @@ impl ShellApp {
 
     /// Adjust brightness by delta (positive = up, negative = down).
     pub fn adjust_brightness(&mut self, delta: i8) {
-        let devices = crate::services::backlight::discover();
-        if let Some(dev) = devices.first() {
-            let current = self.brightness_level.unwrap_or(dev.percentage());
-            let new_pct = (current as i16 + delta as i16).clamp(0, 100) as u8;
-            if let Some(level) = crate::services::backlight::percentage_to_level(&dev.name, new_pct)
-            {
-                match crate::services::backlight::write_level(&dev.name, level) {
-                    Ok(()) => {
-                        self.brightness_level = Some(new_pct);
-                        self.brightness_error = None;
-                    }
-                    Err(e) => {
-                        self.brightness_error = Some(e);
-                    }
-                }
-            }
-        } else {
-            self.brightness_error = Some("no backlight device".to_owned());
+        if let Some(worker) = &self.backlight_worker {
+            let _ =
+                worker
+                    .cmd_tx
+                    .send(crate::services::backlight_worker::BacklightCommand::Adjust(
+                        delta,
+                    ));
         }
     }
 
