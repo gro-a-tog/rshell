@@ -590,6 +590,21 @@ pub fn dispatch_workspace(
     }
 }
 
+/// Ask the compositor to switch the keyboard layout.
+pub fn switch_keyboard_layout(
+    paths: &SocketPaths,
+    keyboard: &str,
+    layout: &str,
+) -> Result<(), IpcError> {
+    let reply = request(paths, &format!("switchxkbmap {keyboard} {layout}"))?;
+    let reply = reply.trim();
+    if reply == "ok" {
+        Ok(())
+    } else {
+        Err(IpcError::Protocol(reply.to_owned()))
+    }
+}
+
 /// The request text that asks the compositor to focus a workspace.
 fn workspace_dispatch_request(id: u64, syntax: DispatchSyntax) -> String {
     match syntax {
