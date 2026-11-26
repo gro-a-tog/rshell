@@ -151,7 +151,7 @@ fn main() {
 
     gpui_kit::application()
         .with_quit_mode(QuitMode::Explicit)
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run({
             let layer_shell_failed = layer_shell_failed.clone();
             let capture_failed = Arc::clone(&capture_failed);

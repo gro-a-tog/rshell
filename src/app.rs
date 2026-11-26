@@ -38,6 +38,7 @@ use crate::services::state_sync::{
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
 mod settings;
+pub(crate) mod system_menu;
 use crate::top_bar;
 use settings::SettingsPanel;
 
@@ -151,6 +152,9 @@ pub struct ShellApp {
     settings_entity: Option<Entity<SettingsPanel>>,
     /// The pending Settings window request, if any.
     settings_window_request: Option<DeferredWindowRequest>,
+    system_menu_window: Option<AnyWindowHandle>,
+    system_menu_request: Option<DeferredWindowRequest>,
+    system_scroll: system_menu::SystemScroll,
     notifications_window: Option<AnyWindowHandle>,
     notifications_entity: Option<Entity<NotificationsView>>,
     /// The pending notifications window request, if any.
@@ -896,6 +900,9 @@ impl ShellApp {
             settings_window: None,
             settings_entity: None,
             settings_window_request: None,
+            system_menu_window: None,
+            system_menu_request: None,
+            system_scroll: system_menu::SystemScroll::default(),
             notifications_window: None,
             notifications_entity: None,
             notifications_window_request: None,
@@ -1116,6 +1123,7 @@ impl ShellApp {
     }
 
     fn show_notifications(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
         self.close_notifications(cx);
         let request = DeferredWindowRequest::new();
         self.notifications_window_request = Some(request.clone());
@@ -1230,6 +1238,7 @@ impl ShellApp {
 
     /// Show the clipboard history window.
     fn show_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
         self.close_clipboard_history(cx);
         let request = DeferredWindowRequest::new();
         self.clipboard_window_request = Some(request.clone());
@@ -1912,6 +1921,7 @@ impl ShellApp {
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
     ) {
+        self.close_system_menu(cx);
         self.close_launcher(cx);
         let request = DeferredWindowRequest::new();
         self.launcher_window_request = Some(request.clone());
@@ -2004,6 +2014,7 @@ impl ShellApp {
 
     /// Show the diagnostics window.
     fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
         self.close_diagnostics(cx);
         let request = DeferredWindowRequest::new();
         self.diagnostics_window_request = Some(request.clone());
@@ -2072,6 +2083,7 @@ impl ShellApp {
 
     /// Show the settings window.
     fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
         self.close_settings(cx);
         let request = DeferredWindowRequest::new();
         self.settings_window_request = Some(request.clone());
@@ -2322,6 +2334,7 @@ impl ShellApp {
     /// Open the overview panel surface on the focused output.
     ///
     fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) {
+        self.close_system_menu(cx);
         let request = DeferredWindowRequest::new();
         self.overview_window_request = Some(request.clone());
         let shell_entity = cx.entity();
@@ -2584,6 +2597,7 @@ impl ShellApp {
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
+                self.close_system_menu(cx);
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
                 self.dock_apps.clear();
@@ -2725,6 +2739,7 @@ impl ShellApp {
 
     /// Close the bar surface.
     fn close_bar_surface(&mut self, cx: &mut Context<Self>) {
+        self.close_system_menu(cx);
         if let Some(window) = self.bar_window.take()
             && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
         {

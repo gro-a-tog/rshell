@@ -12,12 +12,14 @@
 
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px, rgba};
 
-use crate::app::ShellApp;
+use crate::app::{ShellApp, system_menu};
 use crate::domain::WorkspaceId;
 use crate::services::state_sync::ConnectionStatus;
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
+use system_menu::icon;
 
 /// Height of the bar in logical pixels.
 pub const BAR_HEIGHT: f32 = 36.0;
@@ -51,8 +53,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
     let (title, app_id) = focused_window(shell);
     let status = shell.status().clone();
     let command_error = shell.command_error().map(str::to_owned);
-    let time = shell.time().to_owned();
-    let date = current_date(settings.date_display);
     let layout = settings
         .show_keyboard_layout
         .then(|| shell.keyboard_layout().unwrap_or("Layout").to_owned());
@@ -98,11 +98,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 .child(render_overview_toggle(shell, cx))
                 .children(
                     settings
-                        .show_brightness
-                        .then(|| render_brightness_control(shell, cx)),
-                )
-                .children(
-                    settings
                         .show_dock
                         .then(|| render_dock(shell, cx, settings.dock_max_items)),
                 )
@@ -112,11 +107,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                         .then(|| render_launcher_button(shell, cx)),
                 )
                 .children(settings.show_tray.then(|| render_tray(shell, cx)))
-                .children(
-                    settings
-                        .show_volume
-                        .then(|| render_volume_control(shell, cx)),
-                )
                 .children(layout.map(|layout| render_keyboard_layout(layout, &tokens, cx)))
                 .child(render_notification_badge(shell, cx))
                 .children(
@@ -129,14 +119,13 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 .child(render_status(
                     status,
                     command_error,
-                    time,
-                    date,
                     osd,
                     battery,
                     media,
                     &tokens,
                     cx,
-                )),
+                ))
+                .child(system_menu::render_trigger(shell, cx)),
         )
 }
 
@@ -329,53 +318,6 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         .child(label)
 }
 
-#[allow(unused_variables)]
-/// Render the brightness control button.
-fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let label = match (shell.brightness_level(), shell.brightness_error()) {
-        (Some(pct), _) => format!("Bright {}%", pct),
-        (None, Some(err)) => format!("Bright err: {}", err),
-        (None, None) => "Bright N/A".to_owned(),
-    };
-
-    let on_up = cx.listener(move |shell, _, _, cx| {
-        shell.adjust_brightness(10);
-        cx.notify();
-    });
-    let on_down = cx.listener(move |shell, _, _, cx| {
-        shell.adjust_brightness(-10);
-        cx.notify();
-    });
-
-    div()
-        .id("brightness-control")
-        .h(px(CHIP_HEIGHT))
-        .px_2()
-        .rounded(px(CHIP_RADIUS))
-        .flex()
-        .items_center()
-        .gap_1()
-        .bg(rgba(0x00000000))
-        .text_color(secondary)
-        .text_size(px(BODY_SIZE))
-        .child(
-            div()
-                .id("bright-down")
-                .cursor_pointer()
-                .on_click(on_down)
-                .child("-"),
-        )
-        .child(label)
-        .child(
-            div()
-                .id("bright-up")
-                .cursor_pointer()
-                .on_click(on_up)
-                .child("+"),
-        )
-}
-
 /// Render the dock area with the running applications.
 fn render_dock(shell: &ShellApp, cx: &mut Context<ShellApp>, max_items: u32) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
@@ -422,7 +364,12 @@ fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
 
     materials::control("launcher-button", shell.tokens(), ControlState::Resting)
         .on_click(on_click)
-        .child("Apps")
+        .aria_label("Apps")
+        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx))
+        .child(icon(
+            IconName::Grid2x2,
+            materials::bar_inks(shell.tokens()).0,
+        ))
 }
 
 /// Render the system tray area.
@@ -464,62 +411,9 @@ fn render_tray(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement
     area
 }
 
-/// Render volume control buttons.
-fn render_volume_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let vol = shell
-        .device_state()
-        .volumes()
-        .next()
-        .map(|v| v.effective_volume())
-        .unwrap_or(0);
-
-    let on_up = cx.listener(move |shell, _, _, cx| {
-        shell.adjust_volume(5);
-        cx.notify();
-    });
-    let on_down = cx.listener(move |shell, _, _, cx| {
-        shell.adjust_volume(-5);
-        cx.notify();
-    });
-
-    div()
-        .id("volume-control")
-        .h(px(CHIP_HEIGHT))
-        .px_2()
-        .rounded(px(CHIP_RADIUS))
-        .flex()
-        .items_center()
-        .gap_1()
-        .bg(rgba(0x00000000))
-        .text_color(secondary)
-        .text_size(px(BODY_SIZE))
-        .child(
-            div()
-                .id("vol-down")
-                .cursor_pointer()
-                .on_click(on_down)
-                .child("-"),
-        )
-        .child(format!("Vol {}%", vol))
-        .child(
-            div()
-                .id("vol-up")
-                .cursor_pointer()
-                .on_click(on_up)
-                .child("+"),
-        )
-}
-
 /// Render the notification badge button.
 fn render_notification_badge(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let count = shell.notification_unread_count();
-
-    let label = if count > 0 {
-        format!("{} unread", count)
-    } else {
-        "Notifications".to_owned()
-    };
 
     let on_click = cx.listener(move |shell, _, _, cx| {
         shell.toggle_notifications_panel(cx);
@@ -528,7 +422,13 @@ fn render_notification_badge(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
 
     materials::control("notification-badge", shell.tokens(), ControlState::Resting)
         .on_click(on_click)
-        .child(label)
+        .gap_1()
+        .aria_label(format!("Notifications, {count} unread"))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Notifications").build(window, cx)
+        })
+        .child(icon(IconName::Bell, materials::bar_inks(shell.tokens()).0))
+        .children((count > 0).then(|| count.to_string()))
 }
 
 /// Render the clipboard history button.
@@ -552,7 +452,13 @@ fn render_clipboard_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl
 
     materials::control("clipboard-button", shell.tokens(), ControlState::Resting)
         .on_click(on_click)
-        .child(label)
+        .gap_1()
+        .aria_label(label)
+        .child(icon(
+            IconName::Clipboard,
+            materials::bar_inks(shell.tokens()).0,
+        ))
+        .children((count > 0).then(|| count.to_string()))
 }
 
 /// Render the diagnostics button.
@@ -565,12 +471,10 @@ fn render_diagnostics_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
     materials::control("diagnostics-button", shell.tokens(), ControlState::Resting)
         .on_click(on_click)
         .aria_label("Diagnostics")
-        .child(
-            gpui_kit::svg()
-                .path("icons/info.svg")
-                .size(px(15.))
-                .text_color(materials::bar_inks(shell.tokens()).0),
-        )
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Diagnostics").build(window, cx)
+        })
+        .child(icon(IconName::Info, materials::bar_inks(shell.tokens()).0))
 }
 
 /// Render the settings button.
@@ -583,12 +487,13 @@ fn render_settings_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
     materials::control("settings-button", shell.tokens(), ControlState::Resting)
         .on_click(on_click)
         .aria_label("Settings")
-        .child(
-            gpui_kit::svg()
-                .path("icons/settings.svg")
-                .size(px(15.))
-                .text_color(materials::bar_inks(shell.tokens()).0),
-        )
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Settings").build(window, cx)
+        })
+        .child(icon(
+            IconName::Settings,
+            materials::bar_inks(shell.tokens()).0,
+        ))
 }
 
 fn render_keyboard_layout(
@@ -602,16 +507,16 @@ fn render_keyboard_layout(
     });
     materials::control("keyboard-layout", tokens, ControlState::Resting)
         .on_click(on_click)
+        .gap_1()
+        .aria_label(format!("Keyboard layout: {layout}"))
+        .child(icon(IconName::Keyboard, materials::bar_inks(tokens).0))
         .child(layout)
 }
 
 /// Render the status cluster.
-#[allow(clippy::too_many_arguments)]
 fn render_status(
     status: ConnectionStatus,
     command_error: Option<String>,
-    time: String,
-    date: Option<String>,
     osd: Option<String>,
     battery: Option<(u8, bool, Option<u64>)>,
     media: Option<(String, String, String, bool)>,
@@ -620,7 +525,12 @@ fn render_status(
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
 
-    let mut cluster = div().flex().items_center().gap_2();
+    let mut cluster = div()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap_2();
     if let Some(label) = status.label() {
         cluster = cluster.child(
             div()
@@ -638,17 +548,30 @@ fn render_status(
         );
     }
     if let Some((percentage, charging, remaining)) = battery {
-        let mut label = format!("{}%", percentage);
-        if charging {
-            label.push_str(" charging");
+        let symbol = match (charging, percentage) {
+            (true, _) => IconName::BatteryCharging,
+            (false, 0..=25) => IconName::BatteryLow,
+            (false, 26..=70) => IconName::BatteryMedium,
+            (false, _) => IconName::BatteryFull,
+        };
+        let label = if charging {
+            format!("Battery {percentage}%, charging")
         } else if let Some(seconds) = remaining {
-            label.push_str(&format!(" {}m", seconds / 60));
-        }
+            format!("Battery {percentage}%, {} minutes remaining", seconds / 60)
+        } else {
+            format!("Battery {percentage}%")
+        };
         cluster = cluster.child(
             div()
+                .id("battery-status")
+                .flex()
+                .items_center()
+                .gap_1()
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
-                .child(label),
+                .aria_label(label)
+                .child(icon(symbol, ink))
+                .child(format!("{percentage}%")),
         );
     }
     if let Some((player, title, artist, playing)) = media {
@@ -681,7 +604,15 @@ fn render_status(
                         .id("media-playpause")
                         .cursor_pointer()
                         .on_click(on_click)
-                        .child(action_label),
+                        .aria_label(action_label)
+                        .child(icon(
+                            if playing {
+                                IconName::Pause
+                            } else {
+                                IconName::Play
+                            },
+                            ink,
+                        )),
                 )
                 .child(label),
         );
@@ -693,25 +624,6 @@ fn render_status(
                 .text_size(px(BODY_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(osd),
-        );
-    }
-    cluster = cluster.child(
-        div()
-            .text_color(ink)
-            .text_size(px(BODY_SIZE))
-            .font_family(
-                gpui_kit::component::Theme::global(cx)
-                    .mono_font_family
-                    .clone(),
-            )
-            .child(time),
-    );
-    if let Some(date) = date {
-        cluster = cluster.child(
-            div()
-                .text_color(secondary)
-                .text_size(px(BODY_SIZE))
-                .child(date),
         );
     }
     cluster
