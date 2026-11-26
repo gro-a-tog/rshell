@@ -86,6 +86,7 @@ pub struct ShellApp {
     osd: OsdState,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
+    media_worker: Option<crate::services::mpris_worker::MediaWorker>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -195,6 +196,15 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
+            // Startup: spawn media worker.
+            let _ = weak.update(cx, |shell, _cx| {
+                let worker = crate::services::mpris_worker::MediaWorker::spawn();
+                let _ = worker
+                    .cmd_tx
+                    .send(crate::services::mpris_worker::MediaCommand::Refresh);
+                shell.media_worker = Some(worker);
+            });
+
             // Startup: spawn battery worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::battery_worker::BatteryWorker::spawn();
@@ -278,6 +288,49 @@ impl ShellApp {
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
                                     shell.osd.set(format!("Volume error: {}", e));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    }
+                    // Poll media worker (non-blocking).
+                    if let Some(worker) = &shell.media_worker {
+                        while let Ok(result) = worker.result_rx.try_recv() {
+                            match result {
+                                crate::services::mpris_worker::MediaResult::Players(infos) => {
+                                    shell.device_state.clear_media_players();
+                                    for info in infos {
+                                        shell.device_state.set_media_player(
+                                            crate::services::device_state::MediaPlayerState {
+                                                player: info.player,
+                                                status: match info.status {
+                                                    crate::services::mpris::MediaStatus::Playing => {
+                                                        crate::services::device_state::PlaybackStatus::Playing
+                                                    }
+                                                    crate::services::mpris::MediaStatus::Paused => {
+                                                        crate::services::device_state::PlaybackStatus::Paused
+                                                    }
+                                                    crate::services::mpris::MediaStatus::Stopped => {
+                                                        crate::services::device_state::PlaybackStatus::Stopped
+                                                    }
+                                                },
+                                                title: info.title,
+                                                artist: info.artist,
+                                                album: info.album,
+                                            },
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                                crate::services::mpris_worker::MediaResult::ActionConfirmed(_, _) => {
+                                    cx.notify();
+                                }
+                                crate::services::mpris_worker::MediaResult::ActionFailed(
+                                    _,
+                                    _,
+                                    error,
+                                ) => {
+                                    shell.osd.set(format!("Media error: {}", error));
                                     cx.notify();
                                 }
                             }
@@ -461,6 +514,7 @@ impl ShellApp {
             osd: OsdState::default(),
             backlight_worker: None,
             battery_worker: None,
+            media_worker: None,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -647,6 +701,17 @@ impl ShellApp {
             let _ = worker
                 .cmd_tx
                 .send(crate::services::volume_worker::VolumeCommand::Adjust(delta));
+        }
+    }
+
+    /// Request a confirmed media action for one player.
+    pub fn media_action(&mut self, player: String, action: crate::services::mpris::MediaAction) {
+        if let Some(worker) = &self.media_worker {
+            let _ = worker
+                .cmd_tx
+                .send(crate::services::mpris_worker::MediaCommand::Action(
+                    player, action,
+                ));
         }
     }
 

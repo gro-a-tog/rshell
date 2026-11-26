@@ -10,6 +10,8 @@ pub mod dbus_adapter;
 pub mod dbus_notification;
 pub mod device_state;
 pub mod hyprland;
+pub mod mpris;
+pub mod mpris_worker;
 pub mod notification_state;
 pub mod output_router;
 pub mod overview_state;

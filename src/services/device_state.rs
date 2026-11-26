@@ -419,6 +419,11 @@ impl DeviceServiceState {
         self.media.remove(player);
     }
 
+    /// Remove every media player. Used when a refresh finds no player.
+    pub fn clear_media_players(&mut self) {
+        self.media.clear();
+    }
+
     // --- Weather ---
 
     pub fn weather(&self, location: &str) -> Option<&WeatherState> {

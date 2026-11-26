@@ -59,6 +59,17 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
         .next()
         .map(|v| v.effective_volume());
     let osd = shell.osd_message().map(str::to_owned);
+    let media = shell.device_state().media_players().next().map(|player| {
+        (
+            player.player.clone(),
+            player.title.clone(),
+            player.artist.clone(),
+            matches!(
+                player.status,
+                crate::services::device_state::PlaybackStatus::Playing
+            ),
+        )
+    });
     let battery = shell
         .device_state()
         .battery()
@@ -91,7 +102,9 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 volume,
                 osd,
                 battery,
+                media,
                 &tokens,
+                cx,
             )),
     )
 }
@@ -444,7 +457,9 @@ fn render_status(
     volume: Option<u8>,
     osd: Option<String>,
     battery: Option<(u8, bool, Option<u64>)>,
+    media: Option<(String, String, String, bool)>,
     tokens: &Tokens,
+    cx: &mut Context<ShellApp>,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
 
@@ -498,6 +513,41 @@ fn render_status(
             div()
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
+                .child(label),
+        );
+    }
+    if let Some((player, title, artist, playing)) = media {
+        let label = if title.is_empty() {
+            player.clone()
+        } else if artist.is_empty() {
+            title.clone()
+        } else {
+            format!("{} - {}", title, artist)
+        };
+        let action_label = if playing { "Pause" } else { "Play" };
+        let player_name = player.clone();
+        let on_click = cx.listener(move |shell, _, _, cx| {
+            shell.media_action(
+                player_name.clone(),
+                crate::services::mpris::MediaAction::PlayPause,
+            );
+            cx.notify();
+        });
+        cluster = cluster.child(
+            div()
+                .id("media-control")
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(
+                    div()
+                        .id("media-playpause")
+                        .cursor_pointer()
+                        .on_click(on_click)
+                        .child(action_label),
+                )
                 .child(label),
         );
     }
