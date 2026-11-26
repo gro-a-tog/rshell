@@ -106,12 +106,17 @@ mod tests {
             name: name.to_owned(),
             exec: format!("/usr/bin/{id}"),
             icon: None,
+            icon_path: None,
+            desktop_file: None,
             terminal: false,
             no_display: false,
             hidden: false,
             categories: Vec::new(),
             startup_wm_class: class.map(str::to_owned),
             keywords: Vec::new(),
+            only_show_in: Vec::new(),
+            not_show_in: Vec::new(),
+            try_exec: None,
         }
     }
 

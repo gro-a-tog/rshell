@@ -16,22 +16,34 @@ use crate::services::desktop_entry::{self, DesktopEntry};
 #[derive(Clone, Debug, Default)]
 pub struct AppCatalog {
     entries: BTreeMap<String, DesktopEntry>,
+    current_desktop: Option<String>,
 }
 
 impl AppCatalog {
     /// Build a catalog from parsed entries. A later entry replaces an earlier
     /// entry with the same id.
     pub fn from_entries(entries: impl IntoIterator<Item = DesktopEntry>) -> Self {
+        Self::from_entries_for_desktop(entries, desktop_entry::current_desktop())
+    }
+
+    /// Build a catalog for an explicit desktop environment.
+    pub fn from_entries_for_desktop(
+        entries: impl IntoIterator<Item = DesktopEntry>,
+        current_desktop: Option<String>,
+    ) -> Self {
         let mut map = BTreeMap::new();
         for entry in entries {
             map.insert(entry.id.clone(), entry);
         }
-        Self { entries: map }
+        Self {
+            entries: map,
+            current_desktop,
+        }
     }
 
     /// Discover entries in the standard XDG application directories.
     pub fn discover() -> Self {
-        Self::from_entries(desktop_entry::discover())
+        Self::from_entries_for_desktop(desktop_entry::discover(), desktop_entry::current_desktop())
     }
 
     /// Every catalog entry, ordered by id.
@@ -56,23 +68,33 @@ impl AppCatalog {
 
     /// Launchable entries that match the query.
     ///
-    /// The query matches the name, the id, and the keywords. A hidden or
-    /// `NoDisplay` entry never appears.
+    /// The query matches the name, the id, and the keywords. Exact and prefix
+    /// matches rank before broader matches. Desktop visibility rules are
+    /// applied before an entry enters the result list.
     pub fn search(&self, query: &str) -> Vec<&DesktopEntry> {
         let needle = query.trim().to_lowercase();
-        self.entries
+        let mut matches: Vec<(u8, String, String, &DesktopEntry)> = self
+            .entries
             .values()
-            .filter(|entry| entry.is_launchable())
-            .filter(|entry| {
-                needle.is_empty()
-                    || entry.name.to_lowercase().contains(&needle)
-                    || entry.id.to_lowercase().contains(&needle)
-                    || entry
-                        .keywords
-                        .iter()
-                        .any(|keyword| keyword.to_lowercase().contains(&needle))
+            .filter(|entry| entry.is_launchable_for_desktop(self.current_desktop.as_deref()))
+            .filter_map(|entry| {
+                search_rank(entry, &needle).map(|rank| {
+                    (
+                        rank,
+                        entry.name.to_lowercase(),
+                        entry.id.to_lowercase(),
+                        entry,
+                    )
+                })
             })
-            .collect()
+            .collect();
+        matches.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        matches.into_iter().map(|(_, _, _, entry)| entry).collect()
     }
 
     /// The entry that owns a window class.
@@ -93,6 +115,44 @@ impl AppCatalog {
             })
             .or_else(|| self.entries.get(class))
     }
+}
+
+fn search_rank(entry: &DesktopEntry, needle: &str) -> Option<u8> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let name = entry.name.to_lowercase();
+    if name == needle {
+        return Some(0);
+    }
+    if name.starts_with(needle) {
+        return Some(1);
+    }
+    let id = entry.id.to_lowercase();
+    if id == needle {
+        return Some(2);
+    }
+    if id.starts_with(needle) {
+        return Some(3);
+    }
+    if name.contains(needle) {
+        return Some(4);
+    }
+    if id.contains(needle) {
+        return Some(5);
+    }
+    entry.keywords.iter().find_map(|keyword| {
+        let keyword = keyword.to_lowercase();
+        if keyword == needle {
+            Some(6)
+        } else if keyword.starts_with(needle) {
+            Some(7)
+        } else if keyword.contains(needle) {
+            Some(8)
+        } else {
+            None
+        }
+    })
 }
 
 /// Backend that starts one application.
@@ -217,12 +277,17 @@ mod tests {
             name: name.to_owned(),
             exec: format!("/usr/bin/{id}"),
             icon: None,
+            icon_path: None,
+            desktop_file: None,
             terminal: false,
             no_display: false,
             hidden: false,
             categories: Vec::new(),
             startup_wm_class: class.map(str::to_owned),
             keywords: Vec::new(),
+            only_show_in: Vec::new(),
+            not_show_in: Vec::new(),
+            try_exec: None,
         }
     }
 
@@ -274,6 +339,42 @@ mod tests {
         assert_eq!(catalog.search("code").len(), 1);
         assert_eq!(catalog.search("web").len(), 1);
         assert_eq!(catalog.search("").len(), 3);
+    }
+
+    #[test]
+    fn search_ranks_exact_and_prefix_matches_first() {
+        let catalog = AppCatalog::from_entries_for_desktop(
+            [
+                entry("tools", "Firefox Tools", None),
+                entry("firefox", "Firefox", None),
+                entry("firefox-nightly", "Firefox Nightly", None),
+            ],
+            Some("Hyprland".to_owned()),
+        );
+        let ids: Vec<_> = catalog
+            .search("fire")
+            .into_iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["firefox", "firefox-nightly", "tools"]);
+    }
+
+    #[test]
+    fn desktop_visibility_is_applied_to_catalog_search() {
+        let mut gnome_only = entry("gnome-only", "GNOME Only", None);
+        gnome_only.only_show_in = vec!["GNOME".to_owned()];
+        let mut not_hyprland = entry("not-hyprland", "Not Hyprland", None);
+        not_hyprland.not_show_in = vec!["Hyprland".to_owned()];
+        let catalog = AppCatalog::from_entries_for_desktop(
+            [gnome_only, not_hyprland, entry("shown", "Shown", None)],
+            Some("Hyprland".to_owned()),
+        );
+        let ids: Vec<_> = catalog
+            .search("")
+            .into_iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["shown"]);
     }
 
     #[test]

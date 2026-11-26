@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
-    IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window,
+    Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell, prelude::*, px,
     rgba, size,
 };
@@ -34,7 +34,7 @@ use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
 };
-use crate::theme::{Tokens, materials};
+use crate::theme::{ControlState, MaterialType, Tokens, materials};
 use crate::top_bar;
 
 /// Namespace of the bar's layer-shell surface.
@@ -402,6 +402,9 @@ impl ShellApp {
                             crate::services::app_launcher::LauncherResult::Catalog(catalog) => {
                                 shell.app_catalog = catalog;
                                 shell.refresh_dock();
+                                if let Some(launcher) = &shell.launcher_entity {
+                                    launcher.update(cx, |_launcher, cx| cx.notify());
+                                }
                                 cx.notify();
                             }
                             crate::services::app_launcher::LauncherResult::Started { id, .. } => {
@@ -3383,17 +3386,67 @@ impl gpui_kit::Render for NotificationsView {
 /// Application launcher window.
 ///
 /// The launcher lists the XDG desktop entries that the shell can launch. The
-/// search field filters the list, and a click starts the entry through the
-/// launcher worker.
+/// search field filters the list. Arrow keys move the selection, Enter starts
+/// the selected entry, and Escape closes the window.
 pub struct LauncherView {
     shell: Entity<ShellApp>,
     tokens: crate::theme::Tokens,
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
+    selected_index: usize,
+    /// Intercepts launcher keys before the text input consumes them.
+    _key_subscription: Subscription,
 }
 
 /// The number of launcher rows that the window shows at once.
 const LAUNCHER_ROWS: usize = 12;
+
+/// One launcher row prepared for rendering.
+#[derive(Clone, Debug)]
+struct LauncherItem {
+    id: String,
+    name: String,
+    icon_path: Option<std::path::PathBuf>,
+}
+
+/// Keyboard actions owned by the launcher window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LauncherKey {
+    Down,
+    Up,
+    Enter,
+    Escape,
+}
+
+impl LauncherKey {
+    fn from_key(key: &str) -> Option<Self> {
+        match key.to_ascii_lowercase().as_str() {
+            "down" | "arrowdown" => Some(Self::Down),
+            "up" | "arrowup" => Some(Self::Up),
+            "enter" | "return" => Some(Self::Enter),
+            "escape" | "esc" => Some(Self::Escape),
+            _ => None,
+        }
+    }
+}
+
+/// Move a launcher selection with wrapping at both ends.
+fn next_selection_index(current: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (current as isize + delta).rem_euclid(len as isize) as usize
+}
+
+/// Keep the selected launcher row inside the visible result window.
+fn launcher_window_start(selected: usize, total: usize, rows: usize) -> usize {
+    if total <= rows || rows == 0 {
+        return 0;
+    }
+    selected
+        .saturating_sub(rows / 2)
+        .min(total.saturating_sub(rows))
+}
 
 impl LauncherView {
     pub fn new(
@@ -3403,20 +3456,97 @@ impl LauncherView {
         tokens: crate::theme::Tokens,
     ) -> Self {
         let search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+        search.update(cx, |state, cx| {
+            state.set_placeholder("Search applications", window, cx);
+            state.focus(window, cx);
+        });
         cx.subscribe(
             &search,
             |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
                 view.query = state.read(cx).value().to_string();
+                view.selected_index = 0;
                 cx.notify();
             },
         )
         .detach();
+
+        let key_subscription = {
+            let weak_view = cx.weak_entity();
+            let search_focus = search.read(cx).focus_handle(cx);
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if !search_focus.is_focused(window) {
+                    return;
+                }
+                let Some(key) = LauncherKey::from_key(&event.keystroke.key) else {
+                    return;
+                };
+                let handled = weak_view
+                    .update(cx, |view, cx| view.handle_key(key, cx))
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            })
+        };
+
         Self {
             shell,
             tokens,
             search,
             query: String::new(),
+            selected_index: 0,
+            _key_subscription: key_subscription,
         }
+    }
+
+    fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
+        self.shell
+            .read(cx)
+            .app_catalog()
+            .search(&self.query)
+            .into_iter()
+            .map(|entry| LauncherItem {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                icon_path: entry.icon_path.clone(),
+            })
+            .collect()
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.matching_items(cx).len();
+        self.selected_index = next_selection_index(self.selected_index, len, delta);
+    }
+
+    fn launch_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .matching_items(cx)
+            .get(self.selected_index)
+            .map(|item| item.id.clone())
+        else {
+            return;
+        };
+        self.shell.update(cx, |shell, _cx| {
+            shell.launch_desktop_entry(id);
+        });
+    }
+
+    fn request_close(&self, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell.update(cx, |shell, cx| shell.close_launcher(cx));
+        });
+    }
+
+    fn handle_key(&mut self, key: LauncherKey, cx: &mut Context<Self>) -> bool {
+        match key {
+            LauncherKey::Down => self.move_selection(1, cx),
+            LauncherKey::Up => self.move_selection(-1, cx),
+            LauncherKey::Enter => self.launch_selected(cx),
+            LauncherKey::Escape => self.request_close(cx),
+        }
+        cx.notify();
+        true
     }
 }
 
@@ -3428,19 +3558,22 @@ impl gpui_kit::Render for LauncherView {
     ) -> impl gpui_kit::IntoElement {
         let tokens = self.tokens.clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
-        let matches: Vec<(String, String)> = self
-            .shell
-            .read(cx)
-            .app_catalog()
-            .search(&self.query)
-            .into_iter()
-            .take(LAUNCHER_ROWS)
-            .map(|entry| (entry.id.clone(), entry.name.clone()))
-            .collect();
-        let total = self.shell.read(cx).app_catalog().search(&self.query).len();
+        let items = self.matching_items(cx);
+        if self.selected_index >= items.len() {
+            self.selected_index = items.len().saturating_sub(1);
+        }
+        let total = items.len();
+        let window_start = launcher_window_start(self.selected_index, total, LAUNCHER_ROWS);
 
-        let mut list = div().flex().flex_col().gap_1();
-        if matches.is_empty() {
+        let mut list = div()
+            .id("launcher-list")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        if items.is_empty() {
             list = list.child(
                 div()
                     .text_color(secondary)
@@ -3448,27 +3581,76 @@ impl gpui_kit::Render for LauncherView {
                     .child("No matching application"),
             );
         }
-        for (id, name) in matches {
+        for (index, item) in items
+            .into_iter()
+            .enumerate()
+            .skip(window_start)
+            .take(LAUNCHER_ROWS)
+        {
+            let selected = index == self.selected_index;
+            let state = if selected {
+                ControlState::Focused
+            } else {
+                ControlState::Resting
+            };
+            let (background, border, text) =
+                materials::resolve_style(state, MaterialType::Utility, &tokens);
+            let (hover_background, _, _) =
+                materials::resolve_style(ControlState::Hovered, MaterialType::Utility, &tokens);
             let shell_entity = self.shell.clone();
-            let entry_id = id.clone();
+            let entry_id = item.id.clone();
             let on_launch = cx.listener(move |_view, _, _, cx| {
                 shell_entity.update(cx, |shell, _cx| {
                     shell.launch_desktop_entry(entry_id.clone());
                 });
                 cx.notify();
             });
-            list = list.child(
+
+            let icon: gpui_kit::AnyElement = if let Some(path) = item.icon_path {
+                gpui_kit::img(gpui_kit::ImageSource::from(path))
+                    .size(px(28.0))
+                    .object_fit(gpui_kit::ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                let initial = item
+                    .name
+                    .chars()
+                    .next()
+                    .map(|character| character.to_ascii_uppercase())
+                    .unwrap_or('?');
                 div()
-                    .id(format!("launch-{id}"))
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .text_color(ink)
-                    .text_size(px(13.0))
-                    .cursor_pointer()
-                    .on_click(on_launch)
-                    .child(name),
-            );
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x00000018))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child(initial.to_string())
+                    .into_any_element()
+            };
+
+            let mut row = div()
+                .id(format!("launch-{}", item.id))
+                .px_2()
+                .py_1()
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(background)
+                .text_color(text)
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_background))
+                .on_click(on_launch)
+                .child(icon)
+                .child(item.name);
+            if let Some(border) = border {
+                row = row.border_1().border_color(border);
+            }
+            list = list.child(row);
         }
 
         div()
@@ -3490,15 +3672,51 @@ impl gpui_kit::Render for LauncherView {
                 div()
                     .text_color(secondary)
                     .text_size(px(11.0))
-                    .child(format!("{total} applications")),
+                    .child(if total == 1 {
+                        "1 application".to_owned()
+                    } else {
+                        format!("{total} applications")
+                    }),
             )
             .child(list)
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(11.0))
+                    .child("Up/Down select • Enter launch • Escape close"),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_selection_wraps_at_both_ends() {
+        assert_eq!(next_selection_index(0, 3, 1), 1);
+        assert_eq!(next_selection_index(2, 3, 1), 0);
+        assert_eq!(next_selection_index(0, 3, -1), 2);
+        assert_eq!(next_selection_index(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn launcher_window_keeps_the_selection_visible() {
+        assert_eq!(launcher_window_start(0, 30, 12), 0);
+        assert_eq!(launcher_window_start(6, 30, 12), 0);
+        assert_eq!(launcher_window_start(7, 30, 12), 1);
+        assert_eq!(launcher_window_start(29, 30, 12), 18);
+        assert_eq!(launcher_window_start(4, 8, 12), 0);
+    }
+
+    #[test]
+    fn launcher_keys_are_normalized() {
+        assert_eq!(LauncherKey::from_key("Down"), Some(LauncherKey::Down));
+        assert_eq!(LauncherKey::from_key("arrowup"), Some(LauncherKey::Up));
+        assert_eq!(LauncherKey::from_key("ENTER"), Some(LauncherKey::Enter));
+        assert_eq!(LauncherKey::from_key("Escape"), Some(LauncherKey::Escape));
+        assert_eq!(LauncherKey::from_key("a"), None);
+    }
 
     #[test]
     fn osd_message_has_its_own_deadline() {
