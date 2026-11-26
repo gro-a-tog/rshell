@@ -65,8 +65,17 @@ impl WatcherInterface {
         0
     }
 
-    fn register_status_notifier_item(&self, service: &str) {
-        if let Some(item) = read_item(service) {
+    fn register_status_notifier_item(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        service: &str,
+    ) {
+        let service = if service.is_empty() {
+            header.sender().map(|s| s.to_string()).unwrap_or_default()
+        } else {
+            service.to_owned()
+        };
+        if let Some(item) = read_item(&service) {
             self.registry
                 .lock()
                 .unwrap()
