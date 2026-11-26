@@ -143,8 +143,11 @@ fn main() {
                         let cmd_tx2 = cmd_tx.clone();
                         std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
-                                let (_tx, rx) = std::sync::mpsc::channel::<()>();
-                                let _ = server.serve(&cmd_tx2, rx);
+                                let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+                                // Keep the sender alive for the process lifetime so shutdown can be
+                                // triggered; dropping it (or sending) stops the worker.
+                                std::mem::forget(shutdown_tx);
+                                let _ = server.serve(&cmd_tx2, shutdown_rx);
                             }
                         });
                         app::open_shell(cx);
