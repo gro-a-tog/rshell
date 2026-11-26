@@ -448,4 +448,39 @@ mod dbus_tests {
         drop(item_conn);
         let _ = HashMap::<String, String>::new();
     }
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn private_bus_registers_custom_item_path_and_activates() {
+        let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
+        let activate_calls = Arc::new(AtomicUsize::new(0));
+        let item_conn = zbus::blocking::connection::Builder::session()
+            .expect("session bus")
+            .name(item_name.clone())
+            .expect("request item name")
+            .serve_at(
+                "/CustomItem",
+                FixtureItem {
+                    id: "custom".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "Custom Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: "custom-icon".to_owned(),
+                    activate_calls: activate_calls.clone(),
+                },
+            )
+            .expect("serve fixture item")
+            .build()
+            .expect("build fixture item connection");
+
+        let service_path = format!("{item_name}/CustomItem");
+        let item = read_item(&service_path).expect("read custom item");
+        assert_eq!(item.object_path, "/CustomItem");
+        let watcher = StatusNotifier::register().expect("register watcher");
+        watcher
+            .activate(&service_path)
+            .expect("activate custom item");
+        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+        drop(item_conn);
+        let _ = watcher;
+    }
 }
