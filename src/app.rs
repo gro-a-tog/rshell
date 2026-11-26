@@ -73,6 +73,9 @@ pub struct ShellApp {
     settings_entity: Option<Entity<SettingsPanel>>,
     notifications_window: Option<AnyWindowHandle>,
     notifications_entity: Option<Entity<NotificationsView>>,
+    /// The diagnostics window, when it is open.
+    diagnostics_window: Option<AnyWindowHandle>,
+    diagnostics_entity: Option<Entity<DiagnosticsView>>,
     /// The optional Wayland clipboard selection worker.
     clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
     /// Bounded clipboard entries kept only in memory.
@@ -99,9 +102,13 @@ pub struct ShellApp {
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
     tray_worker: Option<crate::services::tray_worker::TrayWorker>,
+    /// Runtime status of the StatusNotifierWatcher registration.
+    tray_status: crate::services::diagnostics::RuntimeStatus,
     tray_dock: crate::services::tray_dock_state::TrayDockState,
     /// The desktop entries that the shell can launch.
     app_catalog: crate::services::app_launcher::AppCatalog,
+    /// Whether the launcher worker has published its desktop-entry catalog.
+    launcher_catalog_loaded: bool,
     /// The serialized launcher worker. It owns the catalog and starts apps.
     launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
     /// The launcher window, when it is open.
@@ -118,6 +125,15 @@ pub struct ShellApp {
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     _notification_server_thread: Option<std::thread::JoinHandle<()>>,
+    /// Runtime status of the notification service.
+    notification_status:
+        std::sync::Arc<std::sync::Mutex<crate::services::diagnostics::RuntimeStatus>>,
+    /// The last volume service error.
+    volume_error: Option<String>,
+    /// Whether the battery service confirmed that no battery is available.
+    battery_unavailable: bool,
+    /// Bounded history of failed user actions.
+    failure_history: crate::services::diagnostics::FailureHistory,
     #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
@@ -210,15 +226,20 @@ impl ShellApp {
             // Startup: start notification D-Bus server on a private thread.
             let _ = weak.update(cx, |shell, _cx| {
                 let coord = shell.notification_coordinator.clone();
+                let status = shell.notification_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 let handle = std::thread::spawn(move || {
                     match crate::services::dbus_notification::NotificationServer::with_coordinator(
                         coord,
                     ) {
                         Ok(_server) => {
+                            *status.lock().unwrap() =
+                                crate::services::diagnostics::RuntimeStatus::Ready;
                             let _ = rx.recv();
                         }
                         Err(e) => {
+                            *status.lock().unwrap() =
+                                crate::services::diagnostics::RuntimeStatus::Unavailable(e.to_string());
                             eprintln!("rshell: notification server failed: {e}");
                         }
                     }
@@ -229,7 +250,18 @@ impl ShellApp {
 
             // Startup: spawn tray worker.
             let _ = weak.update(cx, |shell, _cx| {
-                shell.tray_worker = crate::services::tray_worker::TrayWorker::spawn();
+                match crate::services::tray_worker::TrayWorker::spawn() {
+                    Ok(worker) => {
+                        shell.tray_worker = Some(worker);
+                        shell.tray_status = crate::services::diagnostics::RuntimeStatus::Pending;
+                    }
+                    Err(error) => {
+                        shell.tray_status =
+                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.clone());
+                        shell.failure_history
+                            .record("Register system tray", error);
+                    }
+                }
             });
 
             // Startup: spawn the launcher worker. It discovers the desktop
@@ -342,6 +374,8 @@ impl ShellApp {
                                 cx.notify();
                             }
                             crate::services::shell_config::ConfigResult::Rejected(message) => {
+                                shell.failure_history
+                                    .record("Apply shell settings", message.clone());
                                 shell.osd.set(format!("Settings error: {message}"));
                                 if let Some(entity) = &shell.settings_entity {
                                     entity.update(cx, |panel, cx| {
@@ -372,6 +406,7 @@ impl ShellApp {
                                         .device_state
                                         .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
                                     shell.last_volume = Some(pct);
+                                    shell.volume_error = None;
                                     if is_adjusted {
                                         shell.osd.set(format!("Volume {}%", pct));
                                     }
@@ -379,6 +414,9 @@ impl ShellApp {
                                 }
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
+                                    shell.volume_error = Some(e.clone());
+                                    shell.failure_history
+                                        .record("Read or adjust volume", e.clone());
                                     shell.osd.set(format!("Volume error: {}", e));
                                     cx.notify();
                                 }
@@ -389,6 +427,18 @@ impl ShellApp {
                     if let Some(worker) = &shell.tray_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
                             match result {
+                                crate::services::tray_worker::TrayResult::Registered {
+                                    owns_service,
+                                } => {
+                                    shell.tray_status = if owns_service {
+                                        crate::services::diagnostics::RuntimeStatus::Ready
+                                    } else {
+                                        crate::services::diagnostics::RuntimeStatus::Unavailable(
+                                            "another StatusNotifierWatcher owns the bus name"
+                                                .to_owned(),
+                                        )
+                                    };
+                                }
                                 crate::services::tray_worker::TrayResult::Items(items) => {
                                     shell.tray_dock.clear_trays();
                                     for item in &items {
@@ -405,6 +455,8 @@ impl ShellApp {
                                     _,
                                     error,
                                 ) => {
+                                    shell.failure_history
+                                        .record("Activate system tray item", error.clone());
                                     shell.osd.set(format!("Tray action failed: {error}"));
                                     cx.notify();
                                 }
@@ -427,6 +479,7 @@ impl ShellApp {
                         match result {
                             crate::services::app_launcher::LauncherResult::Catalog(catalog) => {
                                 shell.app_catalog = catalog;
+                                shell.launcher_catalog_loaded = true;
                                 shell.refresh_dock();
                                 if let Some(launcher) = &shell.launcher_entity {
                                     launcher.update(cx, |_launcher, cx| cx.notify());
@@ -444,6 +497,8 @@ impl ShellApp {
                                 cx.notify();
                             }
                             crate::services::app_launcher::LauncherResult::Failed { id, message } => {
+                                shell.failure_history
+                                    .record("Launch application", message.clone());
                                 let name = shell
                                     .app_catalog
                                     .get(&id)
@@ -488,6 +543,8 @@ impl ShellApp {
                             crate::services::clipboard_worker::ClipboardWorkerResult::TransferFailed(
                                 error,
                             ) => {
+                                shell.failure_history
+                                    .record("Read clipboard selection", error.clone());
                                 shell.clipboard_status =
                                     crate::services::clipboard_history::ClipboardStatus::TransferFailed(error);
                             }
@@ -541,6 +598,8 @@ impl ShellApp {
                                     _,
                                     error,
                                 ) => {
+                                    shell.failure_history
+                                        .record("Control media playback", error.clone());
                                     shell.osd.set(format!("Media error: {}", error));
                                     cx.notify();
                                 }
@@ -560,10 +619,12 @@ impl ShellApp {
                                             time_remaining: r.time_remaining,
                                         },
                                     );
+                                    shell.battery_unavailable = false;
                                     cx.notify();
                                 }
                                 crate::services::battery_worker::BatteryResult::Unavailable => {
                                     shell.device_state.remove_battery();
+                                    shell.battery_unavailable = true;
                                     cx.notify();
                                 }
                             }
@@ -594,6 +655,8 @@ impl ShellApp {
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
+                                    shell.failure_history
+                                        .record("Adjust screen brightness", e.clone());
                                     shell.brightness_error = Some(e.clone());
                                     shell.osd.set(format!("Brightness error: {}", e));
                                     cx.notify();
@@ -651,6 +714,12 @@ impl ShellApp {
                                 .unwrap_or(Err("entity gone".to_owned()));
                             // Update settings panel if open.
                             let _ = weak.update(cx, |shell, cx| {
+                                if let Err(error) = &save_result {
+                                    shell.failure_history.record(
+                                        "Persist wallpaper settings",
+                                        error.clone(),
+                                    );
+                                }
                                 if let Some(entity) = &shell.settings_entity {
                                     let msg = match save_result {
                                         Ok(()) => "Applied wallpaper".to_owned(),
@@ -669,6 +738,8 @@ impl ShellApp {
                         eprintln!("rshell: wallpaper apply failed: {msg}");
                         let _ = weak.update(cx, |shell, cx| {
                             shell.wallpaper_user_apply_pending = false;
+                            shell.failure_history
+                                .record("Apply wallpaper", msg.clone());
                             if let Some(entity) = &shell.settings_entity {
                                 let msg = format!("Error: {msg}");
                                 entity.update(cx, |panel, cx| {
@@ -714,6 +785,8 @@ impl ShellApp {
             settings_entity: None,
             notifications_window: None,
             notifications_entity: None,
+            diagnostics_window: None,
+            diagnostics_entity: None,
             clipboard_worker: None,
             clipboard_history: crate::services::clipboard_history::ClipboardHistory::default(),
             clipboard_status: if shell_config.shell.clipboard_history {
@@ -739,8 +812,10 @@ impl ShellApp {
             battery_worker: None,
             media_worker: None,
             tray_worker: None,
+            tray_status: crate::services::diagnostics::RuntimeStatus::Pending,
             tray_dock: crate::services::tray_dock_state::TrayDockState::new(),
             app_catalog: crate::services::app_launcher::AppCatalog::default(),
+            launcher_catalog_loaded: false,
             launcher_worker: None,
             launcher_window: None,
             launcher_entity: None,
@@ -753,6 +828,12 @@ impl ShellApp {
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
             _notification_server_thread: None,
+            notification_status: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::services::diagnostics::RuntimeStatus::Pending,
+            )),
+            volume_error: None,
+            battery_unavailable: false,
+            failure_history: crate::services::diagnostics::FailureHistory::new(),
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
@@ -799,6 +880,23 @@ impl ShellApp {
         }
     }
 
+    /// Record the coordinator's latest failed action in the diagnostics history.
+    fn record_last_coordinator_failure(&mut self) {
+        let failure = self
+            .coordinator
+            .last_failed_action()
+            .zip(self.coordinator.last_error())
+            .map(|(action, message)| {
+                (
+                    crate::services::diagnostics::action_label(action),
+                    message.to_owned(),
+                )
+            });
+        if let Some((action, message)) = failure {
+            self.failure_history.record(action, message);
+        }
+    }
+
     /// The local wall-clock time as `HH:MM`.
     pub fn time(&self) -> &str {
         &self.time
@@ -820,6 +918,7 @@ impl ShellApp {
                 Action::ActivateWindow(id.clone()),
                 "the compositor snapshot is not live",
             );
+            self.record_last_coordinator_failure();
             return false;
         };
 
@@ -828,7 +927,10 @@ impl ShellApp {
             .begin_action(Action::ActivateWindow(id.clone()))
         {
             Ok(request) => request,
-            Err(_) => return false,
+            Err(_) => {
+                self.record_last_coordinator_failure();
+                return false;
+            }
         };
 
         match self
@@ -842,6 +944,7 @@ impl ShellApp {
                     generation: request.generation,
                     message: error.to_string(),
                 });
+                self.record_last_coordinator_failure();
                 false
             }
         }
@@ -1010,12 +1113,18 @@ impl ShellApp {
     /// Clear every in-memory clipboard entry.
     pub fn clear_clipboard_history(&mut self, cx: &mut Context<Self>) {
         self.clipboard_history.clear();
-        self.clipboard_clear_pending = self.clipboard_worker.as_ref().is_some_and(|worker| {
-            worker
+        self.clipboard_clear_pending = false;
+        if let Some(worker) = &self.clipboard_worker {
+            match worker
                 .cmd_tx
                 .send(crate::services::clipboard_worker::ClipboardWorkerCommand::Clear)
-                .is_ok()
-        });
+            {
+                Ok(()) => self.clipboard_clear_pending = true,
+                Err(error) => self
+                    .failure_history
+                    .record("Clear clipboard history", error.to_string()),
+            }
+        }
         if let Some(entity) = &self.clipboard_entity {
             entity.update(cx, |_view, cx| cx.notify());
         }
@@ -1042,12 +1151,21 @@ impl ShellApp {
     /// Adjust brightness by delta (positive = up, negative = down).
     pub fn adjust_brightness(&mut self, delta: i8) {
         if let Some(worker) = &self.backlight_worker {
-            let _ =
+            if let Err(error) =
                 worker
                     .cmd_tx
                     .send(crate::services::backlight_worker::BacklightCommand::Adjust(
                         delta,
-                    ));
+                    ))
+            {
+                self.failure_history
+                    .record("Adjust screen brightness", error.to_string());
+            }
+        } else {
+            self.failure_history.record(
+                "Adjust screen brightness",
+                "the brightness worker is not running",
+            );
         }
     }
 
@@ -1061,20 +1179,35 @@ impl ShellApp {
 
     pub fn adjust_volume(&mut self, delta: i8) {
         if let Some(worker) = &self.volume_worker {
-            let _ = worker
+            if let Err(error) = worker
                 .cmd_tx
-                .send(crate::services::volume_worker::VolumeCommand::Adjust(delta));
+                .send(crate::services::volume_worker::VolumeCommand::Adjust(delta))
+            {
+                self.failure_history
+                    .record("Adjust volume", error.to_string());
+            }
+        } else {
+            self.failure_history
+                .record("Adjust volume", "the volume worker is not running");
         }
     }
 
     /// Request a confirmed media action for one player.
     pub fn media_action(&mut self, player: String, action: crate::services::mpris::MediaAction) {
         if let Some(worker) = &self.media_worker {
-            let _ = worker
-                .cmd_tx
-                .send(crate::services::mpris_worker::MediaCommand::Action(
-                    player, action,
-                ));
+            if let Err(error) =
+                worker
+                    .cmd_tx
+                    .send(crate::services::mpris_worker::MediaCommand::Action(
+                        player, action,
+                    ))
+            {
+                self.failure_history
+                    .record("Control media playback", error.to_string());
+            }
+        } else {
+            self.failure_history
+                .record("Control media playback", "the media worker is not running");
         }
     }
 
@@ -1153,12 +1286,20 @@ impl ShellApp {
     /// Start one desktop entry through the launcher worker.
     pub fn launch_desktop_entry(&mut self, id: String) {
         if let Some(worker) = &self.launcher_worker {
-            let _ = worker
-                .cmd_tx
-                .send(crate::services::app_launcher::LauncherCommand::Launch {
-                    id,
-                    args: Vec::new(),
-                });
+            if let Err(error) =
+                worker
+                    .cmd_tx
+                    .send(crate::services::app_launcher::LauncherCommand::Launch {
+                        id,
+                        args: Vec::new(),
+                    })
+            {
+                self.failure_history
+                    .record("Launch application", error.to_string());
+            }
+        } else {
+            self.failure_history
+                .record("Launch application", "the launcher worker is not running");
         }
     }
 
@@ -1166,9 +1307,18 @@ impl ShellApp {
     /// runs on the tray worker.
     pub fn activate_tray_item(&mut self, app_id: String) {
         if let Some(worker) = &self.tray_worker {
-            let _ = worker
+            if let Err(error) = worker
                 .cmd_tx
-                .send(crate::services::tray_worker::TrayCommand::Activate(app_id));
+                .send(crate::services::tray_worker::TrayCommand::Activate(app_id))
+            {
+                self.failure_history
+                    .record("Activate system tray item", error.to_string());
+            }
+        } else {
+            self.failure_history.record(
+                "Activate system tray item",
+                "the system tray worker is not running",
+            );
         }
     }
 
@@ -1192,6 +1342,288 @@ impl ShellApp {
             .and_then(|target| target.monitor_name.clone())
     }
 
+    /// Build a diagnostics report from confirmed runtime state.
+    pub fn diagnostics_report(&self) -> crate::services::diagnostics::DiagnosticsReport {
+        use crate::services::diagnostics::{
+            Availability, ConnectionReport, DiagnosticsReport, FeatureReport, OutputReport,
+        };
+
+        let connection = ConnectionReport::from_status(&self.status);
+        let bar_output = self.current_bar_output();
+        let outputs_stale = !matches!(
+            self.status,
+            crate::services::state_sync::ConnectionStatus::Connected
+        );
+        let outputs = self
+            .output_router
+            .outputs()
+            .map(|route| OutputReport {
+                name: route.name().to_owned(),
+                focused: route.focused(),
+                carries_bar: bar_output.as_deref() == Some(route.name()),
+                logical_width: route.logical_width().map(|width| width.round() as u32),
+                stale: outputs_stale,
+            })
+            .collect();
+
+        let mut features = Vec::new();
+        let clipboard = match &self.clipboard_status {
+            crate::services::clipboard_history::ClipboardStatus::Disabled => FeatureReport::new(
+                "Clipboard history",
+                Availability::Disabled,
+                "Enable it in Settings > Shell; entries stay in memory",
+            ),
+            crate::services::clipboard_history::ClipboardStatus::Starting => FeatureReport::new(
+                "Clipboard history",
+                Availability::Pending,
+                "Waiting for the compositor selection protocol",
+            ),
+            crate::services::clipboard_history::ClipboardStatus::Ready => FeatureReport::new(
+                "Clipboard history",
+                Availability::Ready,
+                format!(
+                    "{} entries; stored only in memory",
+                    self.clipboard_history.len()
+                ),
+            ),
+            crate::services::clipboard_history::ClipboardStatus::Unavailable(reason) => {
+                FeatureReport::new(
+                    "Clipboard history",
+                    Availability::Unavailable,
+                    reason.clone(),
+                )
+            }
+            crate::services::clipboard_history::ClipboardStatus::TransferFailed(reason) => {
+                FeatureReport::new("Clipboard history", Availability::Degraded, reason.clone())
+            }
+        };
+        features.push(clipboard);
+
+        let (tracked, unread) = {
+            let coordinator = self.notification_coordinator.lock().unwrap();
+            let state = coordinator.state();
+            (state.tracked_count(), state.unread_count())
+        };
+        let notification_status = self.notification_status.lock().unwrap().clone();
+        let notification_feature = match notification_status {
+            crate::services::diagnostics::RuntimeStatus::Pending => FeatureReport::new(
+                "Notifications",
+                Availability::Pending,
+                format!("Starting; {tracked} tracked, {unread} unread"),
+            ),
+            crate::services::diagnostics::RuntimeStatus::Ready => FeatureReport::new(
+                "Notifications",
+                Availability::Ready,
+                format!("{tracked} tracked, {unread} unread"),
+            ),
+            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
+                FeatureReport::new("Notifications", Availability::Unavailable, reason)
+            }
+        };
+        features.push(notification_feature);
+
+        if self.shell_config.shell.show_tray {
+            let visible_trays = self.tray_dock.trays().filter(|entry| entry.visible).count();
+            let tray_feature = match &self.tray_status {
+                crate::services::diagnostics::RuntimeStatus::Pending => FeatureReport::new(
+                    "System tray",
+                    Availability::Pending,
+                    "Registering the StatusNotifierWatcher",
+                ),
+                crate::services::diagnostics::RuntimeStatus::Ready => FeatureReport::new(
+                    "System tray",
+                    Availability::Ready,
+                    format!("{visible_trays} visible items"),
+                ),
+                crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
+                    FeatureReport::new("System tray", Availability::Unavailable, reason.clone())
+                }
+            };
+            features.push(tray_feature);
+        } else {
+            features.push(FeatureReport::new(
+                "System tray",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_launcher {
+            if self.launcher_catalog_loaded {
+                features.push(FeatureReport::new(
+                    "Application launcher",
+                    Availability::Ready,
+                    format!("{} desktop entries", self.app_catalog.len()),
+                ));
+            } else {
+                features.push(FeatureReport::new(
+                    "Application launcher",
+                    Availability::Pending,
+                    "Discovering XDG desktop entries",
+                ));
+            }
+        } else {
+            features.push(FeatureReport::new(
+                "Application launcher",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_dock {
+            features.push(FeatureReport::new(
+                "Dock",
+                Availability::Ready,
+                format!("{} running applications", self.dock_apps.len()),
+            ));
+        } else {
+            features.push(FeatureReport::new(
+                "Dock",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_media {
+            features.push(FeatureReport::new(
+                "Media playback",
+                Availability::Ready,
+                format!(
+                    "{} active MPRIS players",
+                    self.device_state.media_players().count()
+                ),
+            ));
+        } else {
+            features.push(FeatureReport::new(
+                "Media playback",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_volume {
+            if let Some(volume) = self.device_state.volumes().next() {
+                features.push(FeatureReport::new(
+                    "Volume",
+                    Availability::Ready,
+                    format!("{}% effective volume", volume.effective_volume()),
+                ));
+            } else if let Some(error) = &self.volume_error {
+                features.push(FeatureReport::new(
+                    "Volume",
+                    Availability::Unavailable,
+                    error.clone(),
+                ));
+            } else {
+                features.push(FeatureReport::new(
+                    "Volume",
+                    Availability::Pending,
+                    "Waiting for the default audio sink",
+                ));
+            }
+        } else {
+            features.push(FeatureReport::new(
+                "Volume",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_brightness {
+            if let Some(level) = self.brightness_level {
+                features.push(FeatureReport::new(
+                    "Screen brightness",
+                    Availability::Ready,
+                    format!("{level}%"),
+                ));
+            } else if let Some(error) = &self.brightness_error {
+                features.push(FeatureReport::new(
+                    "Screen brightness",
+                    Availability::Unavailable,
+                    error.clone(),
+                ));
+            } else {
+                features.push(FeatureReport::new(
+                    "Screen brightness",
+                    Availability::Pending,
+                    "Waiting for a backlight device",
+                ));
+            }
+        } else {
+            features.push(FeatureReport::new(
+                "Screen brightness",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        if self.shell_config.shell.show_battery {
+            if let Some(battery) = self.device_state.battery() {
+                let mut detail = format!("{}%", battery.percentage);
+                if battery.charging {
+                    detail.push_str(" charging");
+                }
+                features.push(FeatureReport::new("Battery", Availability::Ready, detail));
+            } else if self.battery_unavailable {
+                features.push(FeatureReport::new(
+                    "Battery",
+                    Availability::Unavailable,
+                    "No battery device is available",
+                ));
+            } else {
+                features.push(FeatureReport::new(
+                    "Battery",
+                    Availability::Pending,
+                    "Waiting for a battery reading",
+                ));
+            }
+        } else {
+            features.push(FeatureReport::new(
+                "Battery",
+                Availability::Disabled,
+                "Hidden by the Shell settings",
+            ));
+        }
+
+        let wallpaper_settings = &self.wallpaper_runtime.accepted.settings;
+        let wallpaper_configured = wallpaper_settings.static_path.is_some()
+            || wallpaper_settings.slideshow_folder.is_some();
+        let (wallpaper_availability, wallpaper_detail) = if self.background_image.is_some() {
+            (
+                Availability::Ready,
+                format!("Image loaded on {} outputs", self.background_surfaces.len()),
+            )
+        } else if self.wallpaper_slideshow_active() {
+            (Availability::Ready, "Slideshow is active".to_owned())
+        } else if wallpaper_configured {
+            (
+                Availability::Pending,
+                "Waiting for the configured wallpaper image".to_owned(),
+            )
+        } else {
+            (Availability::Ready, "No wallpaper is selected".to_owned())
+        };
+        features.push(FeatureReport::new(
+            "Wallpaper",
+            wallpaper_availability,
+            wallpaper_detail,
+        ));
+        features.push(FeatureReport::new(
+            "Overview capture",
+            Availability::Unavailable,
+            "Per-window capture stays disabled until compositor identity binding is available",
+        ));
+
+        let failures = self.failure_history.entries().cloned().collect();
+
+        DiagnosticsReport {
+            connection,
+            outputs,
+            features,
+            failures,
+        }
+    }
+
     /// Request a new shell configuration.
     ///
     /// The settings are validated before the request is sent. The accepted
@@ -1200,7 +1632,14 @@ impl ShellApp {
         &mut self,
         config: crate::services::shell_config::ShellConfig,
     ) -> Result<u64, String> {
-        self.shell_config_runtime.apply(config)
+        match self.shell_config_runtime.apply(config) {
+            Ok(generation) => Ok(generation),
+            Err(error) => {
+                self.failure_history
+                    .record("Apply shell settings", error.clone());
+                Err(error)
+            }
+        }
     }
 
     /// Toggle the application launcher window.
@@ -1257,6 +1696,63 @@ impl ShellApp {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         self.launcher_entity = None;
+    }
+
+    /// Toggle the diagnostics window.
+    pub fn toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if self.diagnostics_window.is_some() {
+            self.close_diagnostics(cx);
+        } else {
+            self.show_diagnostics(cx);
+        }
+    }
+
+    /// Show the diagnostics window.
+    fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.close_diagnostics(cx);
+        let shell_entity = cx.entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(240.), px(160.)),
+                size(px(640.), px(520.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some("rshell Diagnostics".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<DiagnosticsView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured2 = captured.clone();
+        let shell_for_open = shell_entity.clone();
+        let tokens_snapshot = self.tokens().clone();
+        match cx.open_window(options, move |window, cx| {
+            let entity = cx.new(|cx| {
+                DiagnosticsView::new(shell_for_open.clone(), window, cx, tokens_snapshot.clone())
+            });
+            *captured2.borrow_mut() = Some(entity.clone());
+            entity
+        }) {
+            Ok(handle) => {
+                self.diagnostics_window = Some(handle.into());
+                self.diagnostics_entity = captured.borrow().clone();
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open diagnostics window: {error:#}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Close the diagnostics window.
+    fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.diagnostics_window.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        self.diagnostics_entity = None;
+        cx.notify();
     }
 
     /// Toggle the settings window. Returns the result.
@@ -1369,7 +1865,11 @@ impl ShellApp {
                 self.wallpaper_user_apply_pending = true;
                 Ok(generation)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.failure_history
+                    .record("Apply wallpaper slideshow", error.clone());
+                Err(error)
+            }
         }
     }
 
@@ -1629,12 +2129,16 @@ impl ShellApp {
                 Action::FocusWorkspace(id),
                 "the compositor snapshot is not live",
             );
+            self.record_last_coordinator_failure();
             return false;
         };
 
         let request = match self.coordinator.begin_action(Action::FocusWorkspace(id)) {
             Ok(request) => request,
-            Err(_) => return false,
+            Err(_) => {
+                self.record_last_coordinator_failure();
+                return false;
+            }
         };
 
         match self
@@ -1648,6 +2152,7 @@ impl ShellApp {
                     generation: request.generation,
                     message: error.to_string(),
                 });
+                self.record_last_coordinator_failure();
                 false
             }
         }
@@ -1735,8 +2240,15 @@ impl ShellApp {
                 // Keep the last visible snapshot, but mark it stale and stop
                 // accepting commands until a new snapshot arrives.
                 self.status = ConnectionStatus::Unavailable { reason, retrying };
-                self.coordinator
+                let failed_requests = self
+                    .coordinator
                     .fail_pending("the compositor connection ended");
+                for request in failed_requests {
+                    self.failure_history.record(
+                        crate::services::diagnostics::action_label(&request.action),
+                        "the compositor connection ended",
+                    );
+                }
                 self.monitor_refresh_in_flight = false;
                 self.monitor_refresh_needed = false;
                 // Teardown the overview panel and capture on disconnect.
@@ -1763,6 +2275,7 @@ impl ShellApp {
                     return;
                 }
                 let generation = self.generation;
+                let failed = result.is_err();
                 let outcome = match result {
                     Ok(()) => ActionResult::Completed { action, generation },
                     Err(message) => ActionResult::Failed {
@@ -1771,7 +2284,10 @@ impl ShellApp {
                         message,
                     },
                 };
-                self.coordinator.apply_result(outcome);
+                let applied = self.coordinator.apply_result(outcome);
+                if failed && applied {
+                    self.record_last_coordinator_failure();
+                }
                 cx.notify();
             }
             SessionUpdate::MonitorSnapshot { session, monitors } => {
@@ -1788,6 +2304,8 @@ impl ShellApp {
                             self.reconcile_background_surfaces(cx);
                         }
                         Err(error) => {
+                            self.failure_history
+                                .record("Refresh compositor outputs", error.clone());
                             eprintln!("rshell: failed to refresh compositor monitors: {error}");
                         }
                     }
@@ -1818,6 +2336,8 @@ impl ShellApp {
         self.monitor_refresh_in_flight = true;
         if let Err(error) = self.session.refresh_monitors(runtime_session) {
             self.monitor_refresh_in_flight = false;
+            self.failure_history
+                .record("Refresh compositor outputs", error.to_string());
             eprintln!("rshell: failed to queue a compositor monitor refresh: {error}");
         }
     }
@@ -3509,6 +4029,341 @@ impl OsdState {
     pub fn clear(&mut self) {
         self.message = None;
         self.expires_at = None;
+    }
+}
+
+/// Runtime diagnostics window.
+///
+/// The view reads the shell's confirmed state on a short timer. It does not
+/// probe the compositor or start any service. This keeps the report honest
+/// and avoids extra I/O from a diagnostic window.
+pub struct DiagnosticsView {
+    shell: Entity<ShellApp>,
+    tokens: crate::theme::Tokens,
+    focus_handle: FocusHandle,
+    /// Keeps the keyboard interception alive while the window is open.
+    _key_subscription: Subscription,
+}
+
+impl DiagnosticsView {
+    fn new(
+        shell: Entity<ShellApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tokens: crate::theme::Tokens,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let weak_view = cx.weak_entity();
+        let focused = focus_handle.clone();
+        let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            if !focused.is_focused(window) {
+                return;
+            }
+            if !event.keystroke.key.eq_ignore_ascii_case("escape")
+                && !event.keystroke.key.eq_ignore_ascii_case("esc")
+            {
+                return;
+            }
+            let closed = weak_view
+                .update(cx, |view, cx| view.request_close(cx))
+                .unwrap_or(false);
+            if closed {
+                cx.stop_propagation();
+            }
+        });
+
+        let weak_view = cx.weak_entity();
+        cx.spawn(async move |_weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                if weak_view.update(cx, |_view, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            shell,
+            tokens,
+            focus_handle,
+            _key_subscription: key_subscription,
+        }
+    }
+
+    fn request_close(&self, cx: &mut Context<Self>) -> bool {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell.update(cx, |shell, cx| shell.close_diagnostics(cx));
+        });
+        true
+    }
+}
+
+impl Focusable for DiagnosticsView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DiagnosticsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.tokens.clone();
+        let (ink, secondary) = materials::bar_inks(&tokens);
+        let report = self.shell.read(cx).diagnostics_report();
+        let accent = materials::to_rgba(tokens.accent_ink);
+
+        let connection_color = match report.connection.availability {
+            crate::services::diagnostics::Availability::Ready => ink,
+            crate::services::diagnostics::Availability::Degraded
+            | crate::services::diagnostics::Availability::Unavailable => accent,
+            crate::services::diagnostics::Availability::Pending
+            | crate::services::diagnostics::Availability::Disabled => secondary,
+        };
+
+        let mut outputs = div().flex().flex_col().gap_1();
+        if report.outputs.is_empty() {
+            outputs = outputs.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child("No confirmed outputs"),
+            );
+        } else {
+            for output in &report.outputs {
+                let mut flags = Vec::new();
+                if output.focused {
+                    flags.push("focused");
+                }
+                if output.carries_bar {
+                    flags.push("bar");
+                }
+                if output.stale {
+                    flags.push("stale");
+                }
+                let width = output
+                    .logical_width
+                    .map(|width| format!("{width} logical px"))
+                    .unwrap_or_else(|| "logical width pending".to_owned());
+                outputs = outputs.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgba(0x22222222))
+                        .child(
+                            div()
+                                .text_color(ink)
+                                .text_size(px(12.0))
+                                .child(output.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(secondary)
+                                .text_size(px(11.0))
+                                .child(format!("{width} • {}", flags.join(", "))),
+                        ),
+                );
+            }
+        }
+
+        let mut features = div().flex().flex_col().gap_1();
+        for feature in &report.features {
+            let status_color = match feature.availability {
+                crate::services::diagnostics::Availability::Ready => ink,
+                crate::services::diagnostics::Availability::Degraded
+                | crate::services::diagnostics::Availability::Unavailable => accent,
+                crate::services::diagnostics::Availability::Pending
+                | crate::services::diagnostics::Availability::Disabled => secondary,
+            };
+            features = features.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgba(0x22222222))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child(feature.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(status_color)
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(feature.availability.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(secondary)
+                                    .text_size(px(11.0))
+                                    .child(feature.detail.clone()),
+                            ),
+                    ),
+            );
+        }
+
+        let mut failures = div().flex().flex_col().gap_1();
+        if report.failures.is_empty() {
+            failures = failures.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child("No failed actions recorded"),
+            );
+        } else {
+            for failure in &report.failures {
+                failures = failures.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgba(0x22222222))
+                        .child(
+                            div()
+                                .text_color(ink)
+                                .text_size(px(12.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(failure.action.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(accent)
+                                .text_size(px(11.0))
+                                .child(failure.message.clone()),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .size_full()
+            .bg(materials::bar_background(&tokens))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(18.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Diagnostics"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgba(0x22222222))
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child("Compositor connection"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(connection_color)
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(report.connection.availability.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(secondary)
+                                    .text_size(px(11.0))
+                                    .child(report.connection.detail.clone()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("diagnostics-body")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(secondary)
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("Outputs"),
+                            )
+                            .child(outputs),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(secondary)
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("Features"),
+                            )
+                            .child(features),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(secondary)
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("Recent failed actions"),
+                            )
+                            .child(failures),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(11.0))
+                    .child("The report refreshes from confirmed runtime state • Escape closes"),
+            )
     }
 }
 

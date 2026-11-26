@@ -131,6 +131,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             } else {
                 div().into_any_element()
             })
+            .child(render_diagnostics_button(shell, cx))
             .child(render_settings_button(shell, cx))
             .child(render_status(
                 status,
@@ -587,6 +588,29 @@ fn render_clipboard_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl
         .cursor_pointer()
         .on_click(on_click)
         .child(label)
+}
+
+/// Render the diagnostics button.
+fn render_diagnostics_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.toggle_diagnostics(cx);
+        cx.notify();
+    });
+
+    div()
+        .id("diagnostics-button")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child("Diagnostics")
 }
 
 /// Render the settings button.

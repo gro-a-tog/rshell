@@ -1,0 +1,246 @@
+//! Runtime diagnostics data and bounded failure history.
+//!
+//! The diagnostics view reads confirmed shell state and service results. This
+//! module contains no GPUI or socket code, so its report rules can be tested
+//! without a compositor.
+
+use std::collections::VecDeque;
+
+use crate::domain::Action;
+use crate::services::state_sync::ConnectionStatus;
+
+/// Maximum number of failed actions kept for the diagnostics view.
+pub const MAX_RECENT_FAILURES: usize = 20;
+
+/// Availability of one shell feature or service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Availability {
+    /// The service is starting or has not produced a result yet.
+    Pending,
+    /// The service is available.
+    Ready,
+    /// The user disabled the feature.
+    Disabled,
+    /// The service works with a reduced capability or a failed transfer.
+    Degraded,
+    /// The service cannot run in the current environment.
+    Unavailable,
+}
+
+impl Availability {
+    /// Short label shown in the diagnostics view.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Ready => "Ready",
+            Self::Disabled => "Disabled",
+            Self::Degraded => "Degraded",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+/// Runtime status shared by services that start on background threads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeStatus {
+    /// The service is starting.
+    Pending,
+    /// The service started and is usable.
+    Ready,
+    /// The service could not start.
+    Unavailable(String),
+}
+
+/// One confirmed compositor output.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutputReport {
+    pub name: String,
+    pub focused: bool,
+    pub carries_bar: bool,
+    pub logical_width: Option<u32>,
+    /// The output belongs to an older or incomplete compositor session.
+    pub stale: bool,
+}
+
+/// One feature row in the diagnostics view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeatureReport {
+    pub name: String,
+    pub availability: Availability,
+    pub detail: String,
+}
+
+impl FeatureReport {
+    pub fn new(
+        name: impl Into<String>,
+        availability: Availability,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            availability,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// One failed user action.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailureReport {
+    pub action: String,
+    pub message: String,
+}
+
+/// Bounded history of failed actions.
+///
+/// New entries are kept at the front. Repeating the same action and message
+/// does not fill the history with duplicate polling failures.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FailureHistory {
+    entries: VecDeque<FailureReport>,
+}
+
+impl FailureHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a failed action.
+    pub fn record(&mut self, action: impl Into<String>, message: impl Into<String>) {
+        let action = action.into();
+        let message = message.into();
+        if self
+            .entries
+            .front()
+            .is_some_and(|entry| entry.action == action && entry.message == message)
+        {
+            return;
+        }
+        self.entries.push_front(FailureReport { action, message });
+        while self.entries.len() > MAX_RECENT_FAILURES {
+            self.entries.pop_back();
+        }
+    }
+
+    /// Failed actions, newest first.
+    pub fn entries(&self) -> impl Iterator<Item = &FailureReport> {
+        self.entries.iter()
+    }
+}
+
+/// The compositor connection row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectionReport {
+    pub availability: Availability,
+    pub detail: String,
+}
+
+impl ConnectionReport {
+    pub fn from_status(status: &ConnectionStatus) -> Self {
+        match status {
+            ConnectionStatus::Connecting => Self {
+                availability: Availability::Pending,
+                detail: "Waiting for a confirmed compositor snapshot".to_owned(),
+            },
+            ConnectionStatus::Connected => Self {
+                availability: Availability::Ready,
+                detail: "Snapshot and event stream are live".to_owned(),
+            },
+            ConnectionStatus::Unavailable {
+                reason,
+                retrying: true,
+            } => Self {
+                availability: Availability::Degraded,
+                detail: format!("{reason}; retrying"),
+            },
+            ConnectionStatus::Unavailable {
+                reason,
+                retrying: false,
+            } => Self {
+                availability: Availability::Unavailable,
+                detail: reason.clone(),
+            },
+        }
+    }
+}
+
+/// The complete diagnostics report shown by the shell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagnosticsReport {
+    pub connection: ConnectionReport,
+    pub outputs: Vec<OutputReport>,
+    pub features: Vec<FeatureReport>,
+    pub failures: Vec<FailureReport>,
+}
+
+/// A short label for a typed compositor action.
+pub fn action_label(action: &Action) -> String {
+    match action {
+        Action::FocusWorkspace(id) => format!("Focus workspace {id}"),
+        Action::ActivateWindow(id) => format!("Activate window {}", id.as_str()),
+        Action::ToggleFloat(id) => format!("Toggle floating mode for workspace {id}"),
+        Action::ActivateNotification(id) => format!("Activate notification {id}"),
+        Action::DismissNotification(id) => format!("Dismiss notification {id}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::WorkspaceId;
+
+    #[test]
+    fn failure_history_keeps_the_newest_entries_first() {
+        let mut history = FailureHistory::new();
+        history.record("First", "one");
+        history.record("Second", "two");
+
+        let entries: Vec<_> = history.entries().collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "Second");
+        assert_eq!(entries[1].action, "First");
+    }
+
+    #[test]
+    fn failure_history_is_bounded() {
+        let mut history = FailureHistory::new();
+        for index in 0..(MAX_RECENT_FAILURES + 5) {
+            history.record(format!("Action {index}"), "failed");
+        }
+
+        let entries: Vec<_> = history.entries().collect();
+        assert_eq!(entries.len(), MAX_RECENT_FAILURES);
+        assert_eq!(entries[0].action, "Action 24");
+        assert_eq!(entries[MAX_RECENT_FAILURES - 1].action, "Action 5");
+    }
+
+    #[test]
+    fn repeated_failures_do_not_fill_the_history() {
+        let mut history = FailureHistory::new();
+        history.record("Read volume", "no sink");
+        history.record("Read volume", "no sink");
+        history.record("Read volume", "no sink");
+
+        assert_eq!(history.entries().count(), 1);
+    }
+
+    #[test]
+    fn connection_status_is_reported_without_hiding_the_reason() {
+        let report = ConnectionReport::from_status(&ConnectionStatus::Unavailable {
+            reason: "socket closed".to_owned(),
+            retrying: true,
+        });
+        assert_eq!(report.availability, Availability::Degraded);
+        assert!(report.detail.contains("socket closed"));
+        assert!(report.detail.contains("retrying"));
+    }
+
+    #[test]
+    fn action_labels_include_the_action_identity() {
+        let workspace = WorkspaceId::new(3);
+        assert_eq!(
+            action_label(&Action::FocusWorkspace(workspace)),
+            "Focus workspace 3"
+        );
+    }
+}

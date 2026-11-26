@@ -13,6 +13,7 @@ pub mod dbus_adapter;
 pub mod dbus_notification;
 pub mod desktop_entry;
 pub mod device_state;
+pub mod diagnostics;
 pub mod dock;
 pub mod hyprland;
 pub mod mpris;

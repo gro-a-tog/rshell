@@ -24,6 +24,8 @@ pub enum TrayCommand {
 /// Result of one tray worker step.
 #[derive(Clone, Debug)]
 pub enum TrayResult {
+    /// The watcher registration result.
+    Registered { owns_service: bool },
     /// The confirmed tray items after a scan.
     Items(Vec<NotifierItem>),
     /// The item service confirmed the activation.
@@ -39,19 +41,15 @@ pub struct TrayWorker {
 }
 
 impl TrayWorker {
-    /// Spawn the worker. Registration fails when another host owns the bus
-    /// name, and the worker reports that state as an empty tray.
-    pub fn spawn() -> Option<Self> {
-        let notifier = match StatusNotifier::register() {
-            Ok(notifier) => notifier,
-            Err(error) => {
-                eprintln!("rshell: status notifier registration failed: {error}");
-                return None;
-            }
-        };
+    /// Spawn the worker and report watcher registration failures.
+    pub fn spawn() -> Result<Self, String> {
+        let notifier = StatusNotifier::register().map_err(|error| error.to_string())?;
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();
         let (result_tx, result_rx) = mpsc::channel::<TrayResult>();
         std::thread::spawn(move || {
+            let _ = result_tx.send(TrayResult::Registered {
+                owns_service: notifier.owns_service(),
+            });
             loop {
                 match cmd_rx.recv_timeout(SCAN_INTERVAL) {
                     Ok(TrayCommand::Activate(bus_name)) => {
@@ -73,6 +71,6 @@ impl TrayWorker {
                 }
             }
         });
-        Some(Self { cmd_tx, result_rx })
+        Ok(Self { cmd_tx, result_rx })
     }
 }
