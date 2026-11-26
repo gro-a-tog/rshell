@@ -98,6 +98,11 @@ pub struct ShellApp {
     launcher_entity: Option<Entity<LauncherView>>,
     /// The running applications, grouped for the dock.
     dock_apps: Vec<crate::services::dock::DockApp>,
+    /// The accepted shell configuration. It owns the appearance preferences and
+    /// the bar layout choices.
+    shell_config: crate::services::shell_config::ShellConfig,
+    /// The runtime that persists configuration updates off the UI thread.
+    shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -130,10 +135,13 @@ pub struct ShellApp {
 impl ShellApp {
     /// Build the application state and start the background runtime.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let tokens = Tokens::from_environment();
+        let mut tokens = Tokens::from_environment();
+        let shell_config = crate::services::shell_config::load();
+        // The saved appearance settings win over the environment defaults.
+        tokens.preferences = shell_config.appearance.to_preferences();
         let session = Session::start(SessionConfig::from_env());
         let updates = session.receiver();
-        let time = top_bar::current_time();
+        let time = top_bar::current_time_with(shell_config.shell.clock_format);
 
         // The runtime sends typed updates. The view applies them on the GPUI
         // thread and ignores anything from an obsolete session.
@@ -158,7 +166,8 @@ impl ShellApp {
                     .await;
                 if weak
                     .update(cx, |shell, cx| {
-                        shell.time = top_bar::current_time();
+                        shell.time =
+                            top_bar::current_time_with(shell.shell_config.shell.clock_format);
                         cx.notify();
                     })
                     .is_err()
@@ -285,6 +294,36 @@ impl ShellApp {
                     }
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
+                    // Poll the shell configuration runtime (non-blocking).
+                    if let Some(result) = shell.shell_config_runtime.poll_results() {
+                        match result {
+                            crate::services::shell_config::ConfigResult::Accepted(config) => {
+                                shell.shell_config = config;
+                                shell.tokens.preferences = config.appearance.to_preferences();
+                                shell.time =
+                                    top_bar::current_time_with(config.shell.clock_format);
+                                if let Some(entity) = &shell.settings_entity {
+                                    entity.update(cx, |panel, cx| {
+                                        panel.pending = false;
+                                        panel.status = Some("Applied".to_owned());
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            }
+                            crate::services::shell_config::ConfigResult::Rejected(message) => {
+                                shell.osd.set(format!("Settings error: {message}"));
+                                if let Some(entity) = &shell.settings_entity {
+                                    entity.update(cx, |panel, cx| {
+                                        panel.pending = false;
+                                        panel.status = Some(format!("Error: {message}"));
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }
                     // Poll volume worker (non-blocking).
                     if let Some(worker) = &shell.volume_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
@@ -611,6 +650,10 @@ impl ShellApp {
             launcher_window: None,
             launcher_entity: None,
             dock_apps: Vec::new(),
+            shell_config,
+            shell_config_runtime: crate::services::shell_config::ShellConfigRuntime::new(
+                shell_config,
+            ),
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -905,6 +948,22 @@ impl ShellApp {
         }
     }
 
+    /// The accepted shell configuration.
+    pub fn shell_config(&self) -> &crate::services::shell_config::ShellConfig {
+        &self.shell_config
+    }
+
+    /// Request a new shell configuration.
+    ///
+    /// The settings are validated before the request is sent. The accepted
+    /// configuration changes only after the settings are saved.
+    pub fn apply_shell_config(
+        &mut self,
+        config: crate::services::shell_config::ShellConfig,
+    ) -> Result<u64, String> {
+        self.shell_config_runtime.apply(config)
+    }
+
     /// Toggle the application launcher window.
     pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
         if self.launcher_window.is_some() {
@@ -997,6 +1056,7 @@ impl ShellApp {
         let shell_for_open = shell_entity.clone();
         // Snapshot settings before opening to avoid reading ShellApp during update.
         let settings_snapshot = self.wallpaper_runtime.settings().clone();
+        let config_snapshot = self.shell_config;
         let tokens_snapshot = self.tokens().clone();
         match cx.open_window(options, move |window, cx| {
             let entity = cx.new(|cx| {
@@ -1005,6 +1065,7 @@ impl ShellApp {
                     window,
                     cx,
                     settings_snapshot.clone(),
+                    config_snapshot,
                     tokens_snapshot.clone(),
                 )
             });
@@ -1994,6 +2055,11 @@ pub struct SettingsPanel {
     static_path_state: Entity<gpui_kit::component::input::InputState>,
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
     interval_state: Entity<gpui_kit::component::input::InputState>,
+    dock_limit_state: Entity<gpui_kit::component::input::InputState>,
+    /// The pending appearance settings.
+    appearance: crate::services::shell_config::AppearanceSettings,
+    /// The pending shell settings.
+    shell_settings: crate::services::shell_config::ShellSettings,
     status: Option<String>,
     pending: bool,
     pending_browse_path: Option<String>,
@@ -2005,6 +2071,7 @@ impl SettingsPanel {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
         settings: crate::services::wallpaper::WallpaperSettings,
+        config: crate::services::shell_config::ShellConfig,
         tokens: crate::theme::Tokens,
     ) -> Self {
         let static_path_state = cx.new(|cx| {
@@ -2019,17 +2086,48 @@ impl SettingsPanel {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(settings.interval_seconds.to_string())
         });
+        let dock_limit_state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .default_value(config.shell.dock_max_items.to_string())
+        });
         Self {
             shell,
             tokens,
             static_path_state,
             slideshow_folder_state,
             interval_state,
+            dock_limit_state,
+            appearance: config.appearance,
+            shell_settings: config.shell,
             status: None,
             pending: false,
             pending_browse_path: None,
             page: SettingsPage::Wallpaper,
         }
+    }
+
+    /// The pending configuration that the panel would apply.
+    fn pending_config(&self) -> crate::services::shell_config::ShellConfig {
+        crate::services::shell_config::ShellConfig {
+            appearance: self.appearance,
+            shell: self.shell_settings,
+        }
+    }
+
+    /// Apply the pending configuration to the shell.
+    fn apply_pending_config(&mut self, cx: &mut Context<Self>) {
+        let config = self.pending_config();
+        let shell = self.shell.clone();
+        match shell.update(cx, |app, _| app.apply_shell_config(config)) {
+            Ok(_) => {
+                self.pending = true;
+                self.status = Some("Applying...".to_owned());
+            }
+            Err(error) => {
+                self.status = Some(format!("Error: {error}"));
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -2043,75 +2141,26 @@ impl Render for SettingsPanel {
         let tokens = self.tokens.clone();
         let (ink, secondary) = materials::bar_inks(&tokens);
 
-        let on_browse = {
-            cx.listener(move |_, _, _, cx| {
-                let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Select slideshow folder".into()),
-                });
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(Ok(Some(paths))) = rx.await
-                        && let Some(path) = paths.first()
-                    {
-                        let _ = weak.update(cx, |panel, cx| {
-                            panel.pending_browse_path = Some(path.to_string_lossy().to_string());
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            })
-        };
-
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
+            panel.status = None;
             cx.notify();
         });
         let on_page_appearance = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Appearance;
+            panel.status = None;
             cx.notify();
         });
         let on_page_shell = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Shell;
+            panel.status = None;
             cx.notify();
         });
 
-        let on_apply_static = {
-            let shell = self.shell.clone();
-            let state = self.static_path_state.clone();
-            cx.listener(move |panel, _, _, cx| {
-                let path = state.read(cx).value().to_string();
-                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path));
-                panel.pending = true;
-                panel.status = Some("Applying...".to_owned());
-                cx.notify();
-            })
-        };
-
-        let on_apply_slideshow = {
-            let shell = self.shell.clone();
-            let folder_state = self.slideshow_folder_state.clone();
-            let interval_state = self.interval_state.clone();
-            cx.listener(move |panel, _, _, cx| {
-                let folder = folder_state.read(cx).value().to_string();
-                let interval_str = interval_state.read(cx).value().to_string();
-                let interval: u64 = interval_str.parse().unwrap_or(0);
-                match shell.update(cx, |app, _| {
-                    app.apply_wallpaper_slideshow_user(folder.clone(), interval)
-                }) {
-                    Ok(_) => {
-                        panel.pending = true;
-                        panel.status = Some("Applying...".to_owned());
-                        cx.notify();
-                    }
-                    Err(e) => {
-                        panel.status = Some(format!("Error: {e}"));
-                        cx.notify();
-                    }
-                }
-            })
+        let body: gpui_kit::AnyElement = match self.page {
+            SettingsPage::Wallpaper => self.wallpaper_page(&tokens, cx).into_any_element(),
+            SettingsPage::Appearance => self.appearance_page(&tokens, cx).into_any_element(),
+            SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
         };
 
         div()
@@ -2184,6 +2233,91 @@ impl Render for SettingsPanel {
                             .child("Shell"),
                     ),
             )
+            .child(body)
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child(if self.pending {
+                        "Applying...".to_owned()
+                    } else {
+                        self.status.clone().unwrap_or_else(|| "Ready".to_owned())
+                    }),
+            )
+    }
+}
+
+impl SettingsPanel {
+    /// The Wallpaper page. It owns the wallpaper path, folder, and interval.
+    fn wallpaper_page(
+        &mut self,
+        tokens: &crate::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (ink, secondary) = materials::bar_inks(tokens);
+
+        let on_browse = {
+            cx.listener(move |_, _, _, cx| {
+                let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Select slideshow folder".into()),
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await
+                        && let Some(path) = paths.first()
+                    {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.pending_browse_path = Some(path.to_string_lossy().to_string());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            })
+        };
+
+        let on_apply_static = {
+            let shell = self.shell.clone();
+            let state = self.static_path_state.clone();
+            cx.listener(move |panel, _, _, cx| {
+                let path = state.read(cx).value().to_string();
+                let _gen = shell.update(cx, |app, _| app.apply_wallpaper_static_user(path));
+                panel.pending = true;
+                panel.status = Some("Applying...".to_owned());
+                cx.notify();
+            })
+        };
+
+        let on_apply_slideshow = {
+            let shell = self.shell.clone();
+            let folder_state = self.slideshow_folder_state.clone();
+            let interval_state = self.interval_state.clone();
+            cx.listener(move |panel, _, _, cx| {
+                let folder = folder_state.read(cx).value().to_string();
+                let interval_str = interval_state.read(cx).value().to_string();
+                let interval: u64 = interval_str.parse().unwrap_or(0);
+                match shell.update(cx, |app, _| {
+                    app.apply_wallpaper_slideshow_user(folder.clone(), interval)
+                }) {
+                    Ok(_) => {
+                        panel.pending = true;
+                        panel.status = Some("Applying...".to_owned());
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        panel.status = Some(format!("Error: {e}"));
+                        cx.notify();
+                    }
+                }
+            })
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
                     .text_color(secondary)
@@ -2209,7 +2343,7 @@ impl Render for SettingsPanel {
                             .h(px(28.0))
                             .px_3()
                             .rounded(px(6.0))
-                            .bg(materials::focus_color(&tokens))
+                            .bg(materials::focus_color(tokens))
                             .text_color(ink)
                             .text_size(px(12.0))
                             .cursor_pointer()
@@ -2238,7 +2372,7 @@ impl Render for SettingsPanel {
                             .h(px(28.0))
                             .px_3()
                             .rounded(px(6.0))
-                            .bg(materials::focus_color(&tokens))
+                            .bg(materials::focus_color(tokens))
                             .text_color(ink)
                             .text_size(px(12.0))
                             .cursor_pointer()
@@ -2258,7 +2392,7 @@ impl Render for SettingsPanel {
                             .h(px(28.0))
                             .px_3()
                             .rounded(px(6.0))
-                            .bg(materials::focus_color(&tokens))
+                            .bg(materials::focus_color(tokens))
                             .text_color(ink)
                             .text_size(px(12.0))
                             .cursor_pointer()
@@ -2266,17 +2400,389 @@ impl Render for SettingsPanel {
                             .child("Apply Slideshow"),
                     ),
             )
+    }
+
+    /// The Appearance page. It owns the material preferences.
+    fn appearance_page(
+        &mut self,
+        tokens: &crate::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (ink, secondary) = materials::bar_inks(tokens);
+        let on_apply = cx.listener(|panel, _, _, cx| {
+            panel.apply_pending_config(cx);
+        });
+
+        let reduced_transparency = self.appearance.reduced_transparency;
+        let high_contrast = self.appearance.high_contrast;
+        let power_saver = self.appearance.power_saver;
+        let reduced_motion = self.appearance.reduced_motion;
+
+        let on_toggle_reduced_transparency = cx.listener(move |panel, _, _, cx| {
+            panel.appearance.reduced_transparency = !reduced_transparency;
+            cx.notify();
+        });
+        let on_toggle_high_contrast = cx.listener(move |panel, _, _, cx| {
+            panel.appearance.high_contrast = !high_contrast;
+            cx.notify();
+        });
+        let on_toggle_power_saver = cx.listener(move |panel, _, _, cx| {
+            panel.appearance.power_saver = !power_saver;
+            cx.notify();
+        });
+        let on_toggle_reduced_motion = cx.listener(move |panel, _, _, cx| {
+            panel.appearance.reduced_motion = !reduced_motion;
+            cx.notify();
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
                     .text_color(secondary)
+                    .text_size(px(13.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Appearance"),
+            )
+            .child(toggle_row(
+                "Reduced transparency",
+                self.appearance.reduced_transparency,
+                on_toggle_reduced_transparency,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "High contrast",
+                self.appearance.high_contrast,
+                on_toggle_high_contrast,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Power saver",
+                self.appearance.power_saver,
+                on_toggle_power_saver,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Reduced motion",
+                self.appearance.reduced_motion,
+                on_toggle_reduced_motion,
+                ink,
+                secondary,
+            ))
+            .child(
+                div()
+                    .id("apply-appearance")
+                    .h(px(28.0))
+                    .px_3()
+                    .rounded(px(6.0))
+                    .bg(materials::focus_color(tokens))
+                    .text_color(ink)
                     .text_size(px(12.0))
-                    .child(if self.pending {
-                        "Applying...".to_owned()
-                    } else {
-                        self.status.clone().unwrap_or_else(|| "Ready".to_owned())
-                    }),
+                    .cursor_pointer()
+                    .on_click(on_apply)
+                    .child("Apply Appearance"),
             )
     }
+
+    /// The Shell page. It owns the bar layout choices.
+    fn shell_page(
+        &mut self,
+        tokens: &crate::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (ink, secondary) = materials::bar_inks(tokens);
+        let on_apply = cx.listener(|panel, _, _, cx| {
+            let limit = panel.dock_limit_state.read(cx).value().trim().to_string();
+            match limit.parse::<u32>() {
+                Ok(value) => {
+                    panel.shell_settings.dock_max_items = value;
+                    panel.apply_pending_config(cx);
+                }
+                Err(_) => {
+                    panel.status = Some("Error: the dock item limit must be a number".to_owned());
+                    cx.notify();
+                }
+            }
+        });
+
+        let clock_24 = self.shell_settings.clock_format;
+        let date_display = self.shell_settings.date_display;
+        let on_clock_24 = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.clock_format =
+                crate::services::shell_config::ClockFormat::TwentyFourHour;
+            cx.notify();
+        });
+        let on_clock_12 = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.clock_format =
+                crate::services::shell_config::ClockFormat::TwelveHour;
+            cx.notify();
+        });
+        let on_date_short = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.date_display = crate::services::shell_config::DateDisplay::Short;
+            cx.notify();
+        });
+        let on_date_long = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.date_display = crate::services::shell_config::DateDisplay::Long;
+            cx.notify();
+        });
+        let on_date_hidden = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.date_display = crate::services::shell_config::DateDisplay::Hidden;
+            cx.notify();
+        });
+        let _ = (clock_24, date_display);
+
+        let show_keyboard_layout = self.shell_settings.show_keyboard_layout;
+        let show_volume = self.shell_settings.show_volume;
+        let show_brightness = self.shell_settings.show_brightness;
+        let show_battery = self.shell_settings.show_battery;
+        let show_media = self.shell_settings.show_media;
+        let show_tray = self.shell_settings.show_tray;
+        let show_dock = self.shell_settings.show_dock;
+        let show_launcher = self.shell_settings.show_launcher;
+
+        let on_toggle_keyboard_layout = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_keyboard_layout = !show_keyboard_layout;
+            cx.notify();
+        });
+        let on_toggle_volume = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_volume = !show_volume;
+            cx.notify();
+        });
+        let on_toggle_brightness = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_brightness = !show_brightness;
+            cx.notify();
+        });
+        let on_toggle_battery = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_battery = !show_battery;
+            cx.notify();
+        });
+        let on_toggle_media = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_media = !show_media;
+            cx.notify();
+        });
+        let on_toggle_tray = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_tray = !show_tray;
+            cx.notify();
+        });
+        let on_toggle_dock = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_dock = !show_dock;
+            cx.notify();
+        });
+        let on_toggle_launcher = cx.listener(move |panel, _, _, cx| {
+            panel.shell_settings.show_launcher = !show_launcher;
+            cx.notify();
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(13.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Shell"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(choice_button(
+                        "clock-24",
+                        "24-hour",
+                        self.shell_settings.clock_format
+                            == crate::services::shell_config::ClockFormat::TwentyFourHour,
+                        on_clock_24,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "clock-12",
+                        "12-hour",
+                        self.shell_settings.clock_format
+                            == crate::services::shell_config::ClockFormat::TwelveHour,
+                        on_clock_12,
+                        ink,
+                        tokens,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(choice_button(
+                        "date-short",
+                        "Short date",
+                        self.shell_settings.date_display
+                            == crate::services::shell_config::DateDisplay::Short,
+                        on_date_short,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "date-long",
+                        "Long date",
+                        self.shell_settings.date_display
+                            == crate::services::shell_config::DateDisplay::Long,
+                        on_date_long,
+                        ink,
+                        tokens,
+                    ))
+                    .child(choice_button(
+                        "date-hidden",
+                        "No date",
+                        self.shell_settings.date_display
+                            == crate::services::shell_config::DateDisplay::Hidden,
+                        on_date_hidden,
+                        ink,
+                        tokens,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child("Dock items (1-20):"),
+                    )
+                    .child(gpui_kit::component::input::Input::new(&self.dock_limit_state).w_full()),
+            )
+            .child(toggle_row(
+                "Keyboard layout",
+                self.shell_settings.show_keyboard_layout,
+                on_toggle_keyboard_layout,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Volume",
+                self.shell_settings.show_volume,
+                on_toggle_volume,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Brightness",
+                self.shell_settings.show_brightness,
+                on_toggle_brightness,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Battery",
+                self.shell_settings.show_battery,
+                on_toggle_battery,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Media",
+                self.shell_settings.show_media,
+                on_toggle_media,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "System tray",
+                self.shell_settings.show_tray,
+                on_toggle_tray,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Dock",
+                self.shell_settings.show_dock,
+                on_toggle_dock,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Launcher button",
+                self.shell_settings.show_launcher,
+                on_toggle_launcher,
+                ink,
+                secondary,
+            ))
+            .child(
+                div()
+                    .id("apply-shell")
+                    .h(px(28.0))
+                    .px_3()
+                    .rounded(px(6.0))
+                    .bg(materials::focus_color(tokens))
+                    .text_color(ink)
+                    .text_size(px(12.0))
+                    .cursor_pointer()
+                    .on_click(on_apply)
+                    .child("Apply Shell"),
+            )
+    }
+}
+
+/// Render one on/off setting row.
+fn toggle_row(
+    label: &str,
+    value: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    ink: gpui_kit::Rgba,
+    secondary: gpui_kit::Rgba,
+) -> impl IntoElement {
+    div()
+        .id(format!("toggle-{label}"))
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(rgba(0x00000000))
+        .text_color(ink)
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label.to_owned())
+        .child(
+            div()
+                .text_color(secondary)
+                .text_size(px(12.0))
+                .child(if value { "On" } else { "Off" }),
+        )
+}
+
+/// Render one choice button.
+fn choice_button(
+    id: &str,
+    label: &str,
+    selected: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    ink: gpui_kit::Rgba,
+    tokens: &crate::theme::Tokens,
+) -> impl IntoElement {
+    div()
+        .id(id.to_owned())
+        .px_3()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(if selected {
+            materials::focus_color(tokens)
+        } else {
+            materials::bar_background(tokens)
+        })
+        .text_color(ink)
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label.to_owned())
 }
 
 /// Noninteractive background surface for wallpaper rendering.

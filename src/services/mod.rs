@@ -19,6 +19,7 @@ pub mod notification_state;
 pub mod output_router;
 pub mod overview_state;
 pub mod session;
+pub mod shell_config;
 pub mod state_sync;
 pub mod status_notifier;
 pub mod tray_dock_state;

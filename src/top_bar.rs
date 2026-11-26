@@ -46,33 +46,44 @@ struct Chip {
 /// Render the bar.
 pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let tokens = shell.tokens().clone();
+    let settings = shell.shell_config().shell;
     let chips = workspace_chips(shell);
     let (title, app_id) = focused_window(shell);
     let status = shell.status().clone();
     let command_error = shell.command_error().map(str::to_owned);
     let time = shell.time().to_owned();
-    let date = chrono::Local::now().format("%a %b %d").to_string();
-    let layout = shell.keyboard_layout().map(str::to_owned);
+    let date = current_date(settings.date_display);
+    let layout = shell
+        .keyboard_layout()
+        .filter(|_| settings.show_keyboard_layout)
+        .map(str::to_owned);
     let volume = shell
         .device_state()
         .volumes()
         .next()
-        .map(|v| v.effective_volume());
+        .map(|v| v.effective_volume())
+        .filter(|_| settings.show_volume);
     let osd = shell.osd_message().map(str::to_owned);
-    let media = shell.device_state().media_players().next().map(|player| {
-        (
-            player.player.clone(),
-            player.title.clone(),
-            player.artist.clone(),
-            matches!(
-                player.status,
-                crate::services::device_state::PlaybackStatus::Playing
-            ),
-        )
-    });
+    let media = shell
+        .device_state()
+        .media_players()
+        .next()
+        .filter(|_| settings.show_media)
+        .map(|player| {
+            (
+                player.player.clone(),
+                player.title.clone(),
+                player.artist.clone(),
+                matches!(
+                    player.status,
+                    crate::services::device_state::PlaybackStatus::Playing
+                ),
+            )
+        });
     let battery = shell
         .device_state()
         .battery()
+        .filter(|_| settings.show_battery)
         .map(|b| (b.percentage, b.charging, b.time_remaining));
 
     div().size_full().child(
@@ -89,11 +100,31 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_workspaces(&chips, &tokens, cx))
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
-            .child(render_brightness_control(shell, cx))
-            .child(render_dock(shell, cx))
-            .child(render_launcher_button(shell, cx))
-            .child(render_tray(shell, cx))
-            .child(render_volume_control(shell, cx))
+            .child(if settings.show_brightness {
+                render_brightness_control(shell, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if settings.show_dock {
+                render_dock(shell, cx, settings.dock_max_items).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if settings.show_launcher {
+                render_launcher_button(shell, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if settings.show_tray {
+                render_tray(shell, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if settings.show_volume {
+                render_volume_control(shell, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
             .child(render_status(
@@ -348,11 +379,12 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
 }
 
 /// Render the dock area with the running applications.
-fn render_dock(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+fn render_dock(shell: &ShellApp, cx: &mut Context<ShellApp>, max_items: u32) -> impl IntoElement {
     let (_ink, secondary) = materials::bar_inks(shell.tokens());
     let apps: Vec<(String, String, usize)> = shell
         .dock_apps()
         .iter()
+        .take(max_items as usize)
         .map(|app| (app.key.clone(), app.name.clone(), app.window_count()))
         .collect();
 
@@ -547,7 +579,7 @@ fn render_status(
     status: ConnectionStatus,
     command_error: Option<String>,
     time: String,
-    date: String,
+    date: Option<String>,
     layout: Option<String>,
     volume: Option<u8>,
     osd: Option<String>,
@@ -575,12 +607,14 @@ fn render_status(
                 .child(short_error(&error)),
         );
     }
-    cluster = cluster.child(
-        div()
-            .text_color(secondary)
-            .text_size(px(BODY_SIZE))
-            .child(date),
-    );
+    if let Some(date) = date {
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(date),
+        );
+    }
     if let Some(layout) = layout {
         cluster = cluster.child(
             div()
@@ -679,7 +713,32 @@ pub fn truncate_title(title: &str) -> String {
 
 /// The current local time as `HH:MM`.
 pub fn current_time() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
+    current_time_with(crate::services::shell_config::ClockFormat::TwentyFourHour)
+}
+
+/// The current local time in the requested format.
+pub fn current_time_with(format: crate::services::shell_config::ClockFormat) -> String {
+    match format {
+        crate::services::shell_config::ClockFormat::TwentyFourHour => {
+            chrono::Local::now().format("%H:%M").to_string()
+        }
+        crate::services::shell_config::ClockFormat::TwelveHour => {
+            chrono::Local::now().format("%I:%M %p").to_string()
+        }
+    }
+}
+
+/// The current local date in the requested display mode.
+pub fn current_date(display: crate::services::shell_config::DateDisplay) -> Option<String> {
+    match display {
+        crate::services::shell_config::DateDisplay::Hidden => None,
+        crate::services::shell_config::DateDisplay::Short => {
+            Some(chrono::Local::now().format("%a %b %d").to_string())
+        }
+        crate::services::shell_config::DateDisplay::Long => {
+            Some(chrono::Local::now().format("%A, %B %d").to_string())
+        }
+    }
 }
 
 /// How long the clock waits before the next minute boundary.
