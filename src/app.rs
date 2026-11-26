@@ -61,6 +61,12 @@ struct BarTarget {
     logical_width: f32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct WallpaperOutput {
+    display_id: DisplayId,
+    bounds: Bounds<gpui_kit::Pixels>,
+}
+
 /// One pending request to open a child window.
 ///
 /// GPUI draws a new window before `open_window` returns. If the child reads
@@ -142,6 +148,7 @@ pub struct ShellApp {
     capture_target_address: Option<String>,
     overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
+    overview_window_request: Option<DeferredWindowRequest>,
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
     /// The pending Settings window request, if any.
@@ -232,8 +239,10 @@ pub struct ShellApp {
     bar_window: Option<AnyWindowHandle>,
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, keyed by output name.
-    background_surfaces:
-        std::collections::BTreeMap<String, (AnyWindowHandle, Entity<BackgroundSurface>, DisplayId)>,
+    background_surfaces: std::collections::BTreeMap<
+        String,
+        (AnyWindowHandle, Entity<BackgroundSurface>, WallpaperOutput),
+    >,
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     bar_open_pending: bool,
@@ -457,10 +466,6 @@ impl ShellApp {
                     // Poll volume worker (non-blocking).
                     if let Some(worker) = &shell.volume_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
-                            let is_adjusted = matches!(
-                                result,
-                                crate::services::volume_worker::VolumeResult::Adjusted(_)
-                            );
                             match result {
                                 crate::services::volume_worker::VolumeResult::Reading(r)
                                 | crate::services::volume_worker::VolumeResult::Adjusted(r) => {
@@ -473,9 +478,6 @@ impl ShellApp {
                                         .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
                                     shell.last_volume = Some(pct);
                                     shell.volume_error = None;
-                                    if is_adjusted {
-                                        shell.osd.set(format!("Volume {}%", pct));
-                                    }
                                     cx.notify();
                                 }
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
@@ -699,10 +701,6 @@ impl ShellApp {
                     // Poll backlight worker (non-blocking).
                     if let Some(worker) = &shell.backlight_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
-                            let is_adjusted = matches!(
-                                result,
-                                crate::services::backlight_worker::BacklightResult::Adjusted(_)
-                            );
                             match result {
                                 crate::services::backlight_worker::BacklightResult::Reading(d)
                                 | crate::services::backlight_worker::BacklightResult::Adjusted(d) =>
@@ -710,9 +708,6 @@ impl ShellApp {
                                     let pct = d.percentage();
                                     shell.brightness_level = Some(pct);
                                     shell.brightness_error = None;
-                                    if is_adjusted {
-                                        shell.osd.set(format!("Brightness {}%", pct));
-                                    }
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Unavailable => {
@@ -900,6 +895,7 @@ impl ShellApp {
             capture_target_address: None,
             overview_panel: None,
             overview_panel_entity: None,
+            overview_window_request: None,
             settings_window: None,
             settings_entity: None,
             settings_window_request: None,
@@ -1078,7 +1074,7 @@ impl ShellApp {
     /// Toggle the overview panel. Showing starts the per-window capture stream;
     /// hiding stops it and returns focus.
     pub fn toggle_overview(&mut self, cx: &mut Context<Self>) {
-        if self.overview.state().is_visible() {
+        if self.overview.state().is_visible() || self.overview_window_request.is_some() {
             self.hide_overview(cx);
         } else {
             self.show_overview(cx);
@@ -2241,27 +2237,13 @@ impl ShellApp {
         self.stop_capture();
 
         let Some(window_id) = self.state().focused_window().cloned() else {
-            // No window to show; mark the overview unavailable.
-            self.overview.show_confirmed();
-            if let Some(panel) = self.overview_panel_entity.as_ref() {
-                panel.update(cx, |panel, cx| {
-                    panel.set_unavailable("no focused window to capture".to_owned(), cx);
-                });
-            }
+            self.osd.set("No focused window for Overview");
             cx.notify();
             return;
         };
 
         if self.state().window(&window_id).is_none() {
-            self.overview.show_confirmed();
-            if let Some(panel) = self.overview_panel_entity.as_ref() {
-                panel.update(cx, |panel, cx| {
-                    panel.set_unavailable(
-                        "the focused window is no longer in the snapshot".to_owned(),
-                        cx,
-                    );
-                });
-            }
+            self.osd.set("The focused window is no longer available");
             cx.notify();
             return;
         }
@@ -2269,38 +2251,14 @@ impl ShellApp {
         self.overview_window = Some(window_id.clone());
         self.overview_identifier = None; // no authoritative binding available
 
-        // Open the overview panel surface on the focused output. Only mark
-        // the overview visible after the panel opens successfully, so a
-        // failed open never leaves a false visible state.
-        let panel_opened = self.open_overview_panel(cx, &window_id);
-        if panel_opened {
-            self.overview.show_confirmed();
-            // Fail closed: no capture is started because we cannot bind the
-            // focused window to a capture toplevel by compositor identity.
-            if let Some(panel) = self.overview_panel_entity.as_ref() {
-                panel.update(cx, |panel, cx| {
-                    panel.set_unavailable(
-                        "capture unavailable: no compositor-supplied window identity for binding"
-                            .to_owned(),
-                        cx,
-                    );
-                });
-            }
-        } else {
-            self.stop_capture();
-            self.overview_window = None;
-            if let Some(panel) = self.overview_panel_entity.as_ref() {
-                panel.update(cx, |panel, cx| {
-                    panel.set_unavailable("failed to open the overview panel".to_owned(), cx);
-                });
-            }
-        }
-
-        cx.notify();
+        self.open_overview_panel(cx, &window_id);
     }
 
     /// Close the overview panel window and drop its entity handle.
     fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.overview_window_request.take() {
+            request.cancel();
+        }
         if let Some(window) = self.overview_panel.take()
             && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
         {
@@ -2311,18 +2269,10 @@ impl ShellApp {
 
     /// Open the overview panel surface on the focused output.
     ///
-    /// Returns true when the panel surface was successfully opened.
-    fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) -> bool {
+    fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) {
+        let request = DeferredWindowRequest::new();
+        self.overview_window_request = Some(request.clone());
         let shell_entity = cx.entity();
-        let panel_entity = cx.new(|cx| {
-            OverviewPanel::new(
-                shell_entity.clone(),
-                window_id.clone(),
-                self.overview_identifier.clone(),
-                cx,
-            )
-        });
-
         let display_id = self.focused_display_id(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2340,18 +2290,36 @@ impl ShellApp {
             ..Default::default()
         };
 
-        let panel_entity_for_open = panel_entity.clone();
-        match cx.open_window(options, move |_, _| panel_entity_for_open) {
-            Ok(handle) => {
-                self.overview_panel = Some(handle.into());
-                self.overview_panel_entity = Some(panel_entity);
-                true
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open the overview panel: {error:#}");
-                false
-            }
-        }
+        let window_id = window_id.clone();
+        let captured = Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        defer_window_open(
+            cx,
+            request,
+            "overview",
+            options,
+            move |_, cx| {
+                let entity = cx.new(|_| OverviewPanel {
+                    shell: shell_entity,
+                    window_id,
+                    frame: None,
+                    unavailable: Some("No confirmed window capture identity".to_owned()),
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.overview_panel = Some(handle);
+                shell.overview_panel_entity = captured.borrow().clone();
+                shell.overview_window_request = None;
+                shell.overview.show_confirmed();
+            },
+            |shell| {
+                shell.overview_window_request = None;
+                shell.overview_window = None;
+                shell.osd.set("Failed to open Overview");
+            },
+        );
     }
 
     /// Stop the capture worker and release its resources without blocking the
@@ -2709,12 +2677,23 @@ impl ShellApp {
     /// surfaces for removed outputs.
     fn reconcile_background_surfaces(&mut self, cx: &mut Context<Self>) {
         let displays = cx.displays();
-        let available_outputs: std::collections::BTreeMap<String, DisplayId> = self
+        let available_outputs: std::collections::BTreeMap<String, WallpaperOutput> = self
             .output_router
             .outputs()
             .filter_map(|route| {
-                display_for_output(&displays, route.name())
-                    .map(|display| (route.name().to_owned(), display.id()))
+                let display = display_for_output(&displays, route.name())?;
+                let width = route.logical_width()?;
+                let height = route.logical_height()?;
+                Some((
+                    route.name().to_owned(),
+                    WallpaperOutput {
+                        display_id: display.id(),
+                        bounds: Bounds::new(
+                            display.bounds().origin,
+                            size(px(width.round()), px(height.round())),
+                        ),
+                    },
+                ))
             })
             .collect();
 
@@ -2728,13 +2707,11 @@ impl ShellApp {
             .map(|image| (image.width, image.height));
         let fit = self.wallpaper_runtime.settings().fit;
 
-        // Close surfaces for outputs no longer present.
+        // Recreate a surface only if its output or logical geometry changed.
         let removed: Vec<String> = self
             .background_surfaces
             .iter()
-            .filter(|(name, (_, _, display_id))| {
-                available_outputs.get(*name).copied() != Some(*display_id)
-            })
+            .filter(|(name, (_, _, target))| available_outputs.get(*name) != Some(target))
             .map(|(name, _)| name.clone())
             .collect();
         for name in removed {
@@ -2754,20 +2731,12 @@ impl ShellApp {
         }
 
         // Open a background surface for each new output.
-        for (output_name, display_id) in &available_outputs {
+        for (output_name, target) in &available_outputs {
             if self.background_surfaces.contains_key(output_name) {
                 continue;
             }
-            let display = displays.iter().find(|display| display.id() == *display_id);
-            let Some(display) = display.cloned() else {
-                continue;
-            };
-
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    display.bounds().origin,
-                    display.bounds().size,
-                ))),
+                window_bounds: Some(WindowBounds::Windowed(target.bounds)),
                 focus: false,
                 show: true,
                 kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
@@ -2777,12 +2746,12 @@ impl ShellApp {
                         | layer_shell::Anchor::BOTTOM
                         | layer_shell::Anchor::LEFT
                         | layer_shell::Anchor::RIGHT,
-                    exclusive_zone: None,
+                    exclusive_zone: Some(px(-1.0)),
                     exclusive_edge: None,
                     margin: Some((px(0.), px(0.), px(0.), px(0.))),
                     keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
                 }),
-                display_id: Some(display.id()),
+                display_id: Some(target.display_id),
                 window_background: WindowBackgroundAppearance::Transparent,
                 app_id: Some("rshell".to_owned()),
                 ..Default::default()
@@ -2798,7 +2767,7 @@ impl ShellApp {
             match cx.open_window(options, |_, _cx| entity.clone()) {
                 Ok(handle) => {
                     self.background_surfaces
-                        .insert(output_name.clone(), (handle.into(), entity, *display_id));
+                        .insert(output_name.clone(), (handle.into(), entity, *target));
                 }
                 Err(error) => {
                     eprintln!("rshell: failed to open background surface: {error:#}");
@@ -2808,10 +2777,7 @@ impl ShellApp {
     }
 
     fn close_background_surfaces(&mut self, cx: &mut Context<Self>) {
-        let surfaces: std::collections::BTreeMap<
-            String,
-            (AnyWindowHandle, Entity<BackgroundSurface>, DisplayId),
-        > = std::mem::take(&mut self.background_surfaces);
+        let surfaces = std::mem::take(&mut self.background_surfaces);
         for (handle, _, _) in surfaces.into_values() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -2939,7 +2905,7 @@ impl ShellApp {
                 let removed: Vec<String> = self
                     .background_surfaces
                     .iter()
-                    .filter(|(_, (_, _, surface_display_id))| *surface_display_id == display_id)
+                    .filter(|(_, (_, _, target))| target.display_id == display_id)
                     .map(|(name, _)| name.clone())
                     .collect();
                 for name in removed {
@@ -2982,30 +2948,6 @@ pub struct OverviewPanel {
     window_id: WindowId,
     frame: Option<CapturedFrame>,
     unavailable: Option<String>,
-}
-
-impl OverviewPanel {
-    pub fn new(
-        shell: Entity<ShellApp>,
-        window_id: WindowId,
-        _identifier: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let _ = cx;
-        Self {
-            shell,
-            window_id,
-            frame: None,
-            unavailable: None,
-        }
-    }
-
-    /// Show an explicit unavailable state on the card.
-    fn set_unavailable(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.unavailable = Some(reason);
-        self.frame = None;
-        cx.notify();
-    }
 }
 
 impl Render for OverviewPanel {
@@ -3223,37 +3165,46 @@ impl BackgroundSurface {
 }
 
 impl Render for BackgroundSurface {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = cx;
-        if let Some(render_image) = &self.render_image {
-            let source = gpui_kit::ImageSource::Render(render_image.clone());
-            if self.fit == crate::services::wallpaper::WallpaperFit::Center
-                && let Some((width, height)) = self.image_size
-            {
-                return div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(img(source).w(px(width as f32)).h(px(height as f32)));
-            }
-            return div().size_full().child(
-                img(source)
-                    .size_full()
-                    .object_fit(wallpaper_object_fit(self.fit)),
-            );
-        }
-        div().size_full()
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let surface = div()
+            .w(viewport.width)
+            .h(viewport.height)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center();
+        let (Some(image), Some((width, height))) = (&self.render_image, self.image_size) else {
+            return surface;
+        };
+        let fitted = wallpaper_size(
+            self.fit,
+            viewport,
+            size(px(width as f32), px(height as f32)),
+        );
+        surface.child(
+            img(gpui_kit::ImageSource::Render(image.clone()))
+                .w(fitted.width)
+                .h(fitted.height)
+                .flex_none()
+                .object_fit(gpui_kit::ObjectFit::Fill),
+        )
     }
 }
 
-/// Map the persisted wallpaper fit to the GPUI image fit.
-fn wallpaper_object_fit(fit: crate::services::wallpaper::WallpaperFit) -> gpui_kit::ObjectFit {
+fn wallpaper_size(
+    fit: crate::services::wallpaper::WallpaperFit,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    image: gpui_kit::Size<gpui_kit::Pixels>,
+) -> gpui_kit::Size<gpui_kit::Pixels> {
+    use crate::services::wallpaper::WallpaperFit;
+    let horizontal = viewport.width / image.width;
+    let vertical = viewport.height / image.height;
     match fit {
-        crate::services::wallpaper::WallpaperFit::Fill => gpui_kit::ObjectFit::Fill,
-        crate::services::wallpaper::WallpaperFit::Fit => gpui_kit::ObjectFit::Contain,
-        crate::services::wallpaper::WallpaperFit::Cover => gpui_kit::ObjectFit::Cover,
-        crate::services::wallpaper::WallpaperFit::Center => gpui_kit::ObjectFit::None,
+        WallpaperFit::Fill => viewport,
+        WallpaperFit::Fit => image.map(|dimension| dimension * horizontal.min(vertical)),
+        WallpaperFit::Cover => image.map(|dimension| dimension * horizontal.max(vertical)),
+        WallpaperFit::Center => image,
     }
 }
 
@@ -3984,6 +3935,7 @@ impl gpui_kit::Render for NotificationsView {
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         let shell = self.shell.read(cx);
+        let tokens = shell.tokens().clone();
         let count = shell.notification_unread_count();
         let coord = shell.notification_coordinator.lock().unwrap();
         let entries: Vec<(String, String, String, u32)> = coord
@@ -4008,7 +3960,7 @@ impl gpui_kit::Render for NotificationsView {
                     .flex_col()
                     .gap_1()
                     .p(gpui_kit::px(4.0))
-                    .bg(gpui_kit::rgba(0x22222222))
+                    .bg(materials::bar_background(&tokens))
                     .rounded(gpui_kit::px(4.0))
                     .child(gpui_kit::div().child(format!("[{}] {}", app, summary)))
                     .child(
@@ -4073,7 +4025,12 @@ impl gpui_kit::Render for NotificationsView {
                 .on_click(on_mark_all)
                 .child("Mark all read"),
         );
-        gpui_kit::div().size_full().p(gpui_kit::px(8.0)).child(list)
+        div()
+            .size_full()
+            .bg(materials::to_rgba(tokens.paper.background))
+            .text_color(materials::to_rgba(tokens.paper.text))
+            .p_3()
+            .child(list)
     }
 }
 

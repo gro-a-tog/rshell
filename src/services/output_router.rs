@@ -14,6 +14,7 @@ pub struct OutputRoute {
     name: String,
     focused: bool,
     logical_width: Option<f32>,
+    logical_height: Option<f32>,
 }
 
 impl OutputRoute {
@@ -29,6 +30,10 @@ impl OutputRoute {
     /// The compositor's logical width, when a snapshot has supplied it.
     pub fn logical_width(&self) -> Option<f32> {
         self.logical_width
+    }
+
+    pub fn logical_height(&self) -> Option<f32> {
+        self.logical_height
     }
 }
 
@@ -46,7 +51,8 @@ impl OutputRouter {
             let route = OutputRoute {
                 name: monitor.name.clone(),
                 focused: monitor.focused,
-                logical_width: Some(logical_width(monitor)),
+                logical_width: Some(logical_dimension(monitor.width, monitor.scale)),
+                logical_height: Some(logical_dimension(monitor.height, monitor.scale)),
             };
             self.outputs.insert(route.name.clone(), route);
         }
@@ -63,6 +69,7 @@ impl OutputRouter {
                 name: name.to_owned(),
                 focused: false,
                 logical_width: None,
+                logical_height: None,
             },
         );
     }
@@ -115,13 +122,9 @@ impl OutputRouter {
 }
 
 /// Convert compositor pixels and scale into logical pixels.
-fn logical_width(monitor: &Monitor) -> f32 {
-    let scale = if monitor.scale > 0.0 {
-        monitor.scale as f32
-    } else {
-        1.0
-    };
-    (monitor.width as f32 / scale).max(1.0)
+fn logical_dimension(pixels: i64, scale: f64) -> f32 {
+    let scale = if scale > 0.0 { scale as f32 } else { 1.0 };
+    (pixels as f32 / scale).max(1.0)
 }
 
 #[cfg(test)]
@@ -269,11 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_keeps_the_compositor_logical_width() {
+    fn a_snapshot_keeps_the_compositor_logical_size() {
         let mut router = OutputRouter::default();
         router.replace_monitors(&[monitor("DP-1", true, 1920, 4.0 / 3.0)]);
 
         let selected = router.select(None, &names(&["DP-1"])).expect("the output");
         assert_eq!(selected.logical_width(), Some(1440.0));
+        assert_eq!(selected.logical_height(), Some(810.0));
     }
 }

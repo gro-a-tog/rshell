@@ -425,7 +425,12 @@ pub fn wallpaper_to_render_image(
             wallpaper.bytes.len()
         ));
     }
-    let image = RgbaImage::from_raw(wallpaper.width, wallpaper.height, wallpaper.bytes.clone())
+    // GPUI uploads render image bytes as BGRA.
+    let mut pixels = wallpaper.bytes[..expected].to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let image = RgbaImage::from_raw(wallpaper.width, wallpaper.height, pixels)
         .ok_or_else(|| "failed to construct render image".to_owned())?;
     Ok(std::sync::Arc::new(gpui_kit::RenderImage::new(vec![
         image::Frame::new(image),
@@ -530,12 +535,8 @@ mod tests {
         // Verify the render image was created with correct pixel data.
         let render_image = result.unwrap();
         let bytes = render_image.as_bytes(0).expect("should have frame bytes");
-        // First pixel should be red: (255, 0, 0, 255)
-        assert_eq!(bytes[0], 255, "red channel should be 255");
-        assert_eq!(bytes[1], 0, "green channel should be 0");
-        assert_eq!(bytes[2], 0, "blue channel should be 0");
-        // Fourth pixel (index 4) should be blue: (0, 0, 255, 255)
-        assert_eq!(bytes[4 + 2], 255, "blue channel should be 255");
+        assert_eq!(&bytes[..4], &[0, 0, 255, 255], "red pixel in BGRA");
+        assert_eq!(&bytes[4..8], &[255, 0, 0, 255], "blue pixel in BGRA");
     }
 
     #[test]

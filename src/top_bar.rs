@@ -57,12 +57,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
         .keyboard_layout()
         .filter(|_| settings.show_keyboard_layout)
         .map(str::to_owned);
-    let volume = shell
-        .device_state()
-        .volumes()
-        .next()
-        .map(|v| v.effective_volume())
-        .filter(|_| settings.show_volume);
     let osd = shell.osd_message().map(str::to_owned);
     let media = shell
         .device_state()
@@ -139,7 +133,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 time,
                 date,
                 layout,
-                volume,
                 osd,
                 battery,
                 media,
@@ -651,7 +644,6 @@ fn render_status(
     time: String,
     date: Option<String>,
     layout: Option<String>,
-    volume: Option<u8>,
     osd: Option<String>,
     battery: Option<(u8, bool, Option<u64>)>,
     media: Option<(String, String, String, bool)>,
@@ -698,14 +690,6 @@ fn render_status(
                 .cursor_pointer()
                 .on_click(on_click)
                 .child(layout),
-        );
-    }
-    if let Some(vol) = volume {
-        cluster = cluster.child(
-            div()
-                .text_color(secondary)
-                .text_size(px(BODY_SIZE))
-                .child(format!("Vol {}%", vol)),
         );
     }
     if let Some((percentage, charging, remaining)) = battery {

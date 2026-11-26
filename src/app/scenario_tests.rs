@@ -301,6 +301,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
             shell.toggle_diagnostics(cx);
             shell.dispatch_command_request("launcher", launcher_reply, cx);
             shell.toggle_clipboard_history(cx);
+            shell.open_overview_panel(cx, &crate::domain::WindowId::new("fixture"));
         });
     });
     assert_eq!(launcher_result.try_recv().unwrap(), "opened");
@@ -316,6 +317,8 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
         assert!(shell.launcher_entity.is_some());
         assert!(shell.clipboard_window.is_some());
         assert!(shell.clipboard_entity.is_some());
+        assert!(shell.overview_panel.is_some());
+        assert!(shell.overview.state().is_visible());
     });
 
     cx.update(|cx| {
@@ -325,6 +328,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
             shell.toggle_diagnostics(cx);
             shell.toggle_launcher(cx);
             shell.toggle_clipboard_history(cx);
+            shell.toggle_overview(cx);
         });
     });
     cx.update(|cx| {
@@ -339,6 +343,8 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
         assert!(shell.launcher_entity.is_none());
         assert!(shell.clipboard_window.is_none());
         assert!(shell.clipboard_entity.is_none());
+        assert!(shell.overview_panel.is_none());
+        assert!(!shell.overview.state().is_visible());
     });
 
     remove_scenario_files(&config_path);
