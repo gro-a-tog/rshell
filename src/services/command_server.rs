@@ -496,6 +496,28 @@ mod tests {
     }
 
     #[test]
+    fn idle_serve_shuts_down_and_removes_socket() {
+        let tmp = std::env::temp_dir().join(format!("rshell-serve-idle-{}", line!()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sock = tmp.join("idle.sock");
+        let server = CommandServer::bind_at(sock.clone()).unwrap();
+        let (tx, _) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+        let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || server.serve(&tx, shutdown_rx));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        shutdown_tx.send(()).unwrap();
+        handle.join().unwrap().unwrap();
+        assert!(!sock.exists(), "socket should be removed after serve exits");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn bind_creates_private_dir() {
         let tmp = std::env::temp_dir().join(format!("rshell-bind-dir-{}", line!()));
         let _ = std::fs::remove_dir_all(&tmp);
