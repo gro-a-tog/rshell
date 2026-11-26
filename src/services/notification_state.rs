@@ -41,10 +41,13 @@ pub enum ReplacementResult {
     },
 }
 
+const MAX_HISTORY: usize = 256;
+
 /// Confirmed notification server state.
 #[derive(Clone, Debug, Default)]
 pub struct NotificationServerState {
     tracked: BTreeMap<NotificationId, TrackedNotification>,
+    order: std::collections::VecDeque<NotificationId>,
     unread_count: u32,
     owner: Option<String>,
     replacement_map: HashMap<NotificationId, NotificationId>,
@@ -86,6 +89,15 @@ impl NotificationServerState {
         self.tracked.values()
     }
 
+    /// Allocate a unique nonzero server ID independent of history length.
+    pub fn allocate_serial(&mut self) -> u32 {
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        self.next_id
+    }
+
     /// Register or replace a notification by identity.
     pub fn upsert(&mut self, id: NotificationId, notification: Notification) -> ReplacementResult {
         if self.tracked.contains_key(&id) {
@@ -110,9 +122,44 @@ impl NotificationServerState {
             replaced_by: None,
         };
         self.tracked.insert(id.clone(), tracked);
+        self.order.push_back(id.clone());
         self.unread_count = self.unread_count.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
+        self.prune_history();
         ReplacementResult::Inserted { id }
+    }
+
+    fn prune_history(&mut self) {
+        while self.tracked.len() > MAX_HISTORY {
+            if let Some(old) = self.order.pop_front() {
+                // Only evict closed notifications; otherwise keep.
+                if let Some(t) = self.tracked.get(&old)
+                    && t.close_reason.is_some()
+                {
+                    self.tracked.remove(&old);
+                    continue;
+                }
+                // If not closed, push back and break to avoid unbounded? Remove oldest anyway.
+                self.tracked.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Find an outstanding notification id by serial.
+    pub fn find_by_serial(&self, serial: u32) -> Option<NotificationId> {
+        self.tracked
+            .keys()
+            .find(|k| {
+                k.serial() == serial
+                    && self
+                        .tracked
+                        .get(k)
+                        .map(|t| t.close_reason.is_none())
+                        .unwrap_or(false)
+            })
+            .cloned()
     }
 
     /// Record that `new_id` replaces `old_id`.

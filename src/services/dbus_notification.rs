@@ -29,36 +29,73 @@ impl NotificationServer {
         body: &str,
         actions: Vec<&str>,
         _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
-        _expire_timeout: i32,
+        expire_timeout: i32,
     ) -> u32 {
         use crate::domain::{Notification, NotificationId, Urgency};
         let mut coord = self.coordinator.lock().unwrap();
         let id = if replaces_id != 0 {
-            NotificationId::new(app_name, replaces_id)
+            // Replace only valid outstanding IDs.
+            match coord.state().find_by_serial(replaces_id) {
+                Some(existing) => existing,
+                None => {
+                    let serial = coord.state_mut().allocate_serial();
+                    NotificationId::new(app_name, serial)
+                }
+            }
         } else {
-            let next = (coord.state().tracked_count() as u32) + 1;
-            NotificationId::new(app_name, next)
+            let serial = coord.state_mut().allocate_serial();
+            NotificationId::new(app_name, serial)
         };
         let notif = Notification::new(id.clone(), app_name, summary, body, Urgency::Normal);
         coord.state_mut().upsert(id.clone(), notif);
         let _ = coord
             .state_mut()
             .set_actions(&id, actions.iter().map(|s| s.to_string()).collect());
-        id.serial()
+        let serial = id.serial();
+        drop(coord);
+
+        // Expiry: one close signal after timeout.
+        if expire_timeout > 0 {
+            let coordinator = self.coordinator.clone();
+            let conn = self.conn.clone();
+            let duration = std::time::Duration::from_millis(expire_timeout as u64);
+            std::thread::spawn(move || {
+                std::thread::sleep(duration);
+                let mut coord = coordinator.lock().unwrap();
+                let found = coord.state().find_by_serial(serial);
+                if let Some(nid) = found
+                    && coord.state_mut().close(
+                        &nid,
+                        crate::services::notification_state::CloseReason::Expired,
+                    )
+                {
+                    let _ = conn.emit_signal(
+                        None::<()>,
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "NotificationClosed",
+                        &(serial, 1u32),
+                    );
+                }
+            });
+        }
+        serial
     }
 
     fn close_notification(&self, id: u32) {
         let mut coord = self.coordinator.lock().unwrap();
-        let ids: Vec<_> = coord
-            .state()
-            .tracked_notifications()
-            .map(|t| t.notification.id().clone())
-            .collect();
-        for nid in ids {
-            if nid.serial() == id {
-                coord.state_mut().close(
-                    &nid,
-                    crate::services::notification_state::CloseReason::DismissedByUser,
+        if let Some(nid) = coord.state().find_by_serial(id) {
+            let closed = coord.state_mut().close(
+                &nid,
+                crate::services::notification_state::CloseReason::DismissedByUser,
+            );
+            if closed {
+                let _ = self.conn.emit_signal(
+                    None::<()>,
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "NotificationClosed",
+                    &(id, 2u32),
                 );
             }
         }
