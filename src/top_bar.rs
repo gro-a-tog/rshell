@@ -46,7 +46,7 @@ struct Chip {
 /// Render the bar.
 pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let tokens = shell.tokens().clone();
-    let settings = shell.shell_config().shell;
+    let settings = shell.shell_config().shell.clone();
     let chips = workspace_chips(shell);
     let (title, app_id) = focused_window(shell);
     let status = shell.status().clone();

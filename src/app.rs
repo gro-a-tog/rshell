@@ -121,7 +121,7 @@ pub struct ShellApp {
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces:
-        std::collections::BTreeMap<String, (AnyWindowHandle, Entity<BackgroundSurface>)>,
+        std::collections::BTreeMap<String, (AnyWindowHandle, Entity<BackgroundSurface>, DisplayId)>,
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     bar_open_pending: bool,
@@ -298,10 +298,14 @@ impl ShellApp {
                     if let Some(result) = shell.shell_config_runtime.poll_results() {
                         match result {
                             crate::services::shell_config::ConfigResult::Accepted(config) => {
+                                let appearance = config.appearance;
+                                let clock_format = config.shell.clock_format;
+                                let bar_output = config.shell.bar_output.clone();
                                 shell.shell_config = config;
-                                shell.tokens.preferences = config.appearance.to_preferences();
-                                shell.time =
-                                    top_bar::current_time_with(config.shell.clock_format);
+                                shell.tokens.preferences = appearance.to_preferences();
+                                shell.time = top_bar::current_time_with(clock_format);
+                                shell.preferred_output = bar_output;
+                                shell.sync_bar_output(cx);
                                 if let Some(entity) = &shell.settings_entity {
                                     entity.update(cx, |panel, cx| {
                                         panel.pending = false;
@@ -606,7 +610,8 @@ impl ShellApp {
         let preferred_output = std::env::var(OUTPUT_ENV)
             .ok()
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty())
+            .or_else(|| shell_config.shell.bar_output.clone());
 
         let entity = cx.entity();
         let subscription = cx.observe_displays(move |event, cx| {
@@ -651,7 +656,7 @@ impl ShellApp {
             launcher_window: None,
             launcher_entity: None,
             dock_apps: Vec::new(),
-            shell_config,
+            shell_config: shell_config.clone(),
             shell_config_runtime: crate::services::shell_config::ShellConfigRuntime::new(
                 shell_config,
             ),
@@ -954,6 +959,21 @@ impl ShellApp {
         &self.shell_config
     }
 
+    /// The output names reported by the current compositor snapshot.
+    pub fn output_names(&self) -> Vec<String> {
+        self.output_router
+            .outputs()
+            .map(|route| route.name().to_owned())
+            .collect()
+    }
+
+    /// The output that currently carries the bar, when it is known.
+    pub fn current_bar_output(&self) -> Option<String> {
+        self.bar_target
+            .as_ref()
+            .and_then(|target| target.monitor_name.clone())
+    }
+
     /// Request a new shell configuration.
     ///
     /// The settings are validated before the request is sent. The accepted
@@ -1057,7 +1077,7 @@ impl ShellApp {
         let shell_for_open = shell_entity.clone();
         // Snapshot settings before opening to avoid reading ShellApp during update.
         let settings_snapshot = self.wallpaper_runtime.settings().clone();
-        let config_snapshot = self.shell_config;
+        let config_snapshot = self.shell_config.clone();
         let tokens_snapshot = self.tokens().clone();
         match cx.open_window(options, move |window, cx| {
             let entity = cx.new(|cx| {
@@ -1439,6 +1459,7 @@ impl ShellApp {
                 self.status = ConnectionStatus::Connected;
                 self.refresh_dock();
                 self.sync_bar_output(cx);
+                self.reconcile_background_surfaces(cx);
                 cx.notify();
             }
             SessionUpdate::Event { session, event } => {
@@ -1481,6 +1502,7 @@ impl ShellApp {
                         self.request_monitor_refresh();
                     }
                     self.sync_bar_output(cx);
+                    self.reconcile_background_surfaces(cx);
                 }
                 cx.notify();
             }
@@ -1509,6 +1531,9 @@ impl ShellApp {
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
                 self.dock_apps.clear();
+                // Layer-shell surfaces from the old compositor must not survive
+                // into the replacement session.
+                self.close_background_surfaces(cx);
                 cx.notify();
             }
             SessionUpdate::CommandFinished {
@@ -1542,6 +1567,7 @@ impl ShellApp {
                             apply_monitors(self.coordinator.state_mut(), &monitors);
                             self.output_router.replace_monitors(&monitors);
                             self.sync_bar_output(cx);
+                            self.reconcile_background_surfaces(cx);
                         }
                         Err(error) => {
                             eprintln!("rshell: failed to refresh compositor monitors: {error}");
@@ -1632,10 +1658,13 @@ impl ShellApp {
     /// surfaces for removed outputs.
     fn reconcile_background_surfaces(&mut self, cx: &mut Context<Self>) {
         let displays = cx.displays();
-        let output_names: Vec<String> = self
+        let available_outputs: std::collections::BTreeMap<String, DisplayId> = self
             .output_router
             .outputs()
-            .map(|r| r.name().to_owned())
+            .filter_map(|route| {
+                display_for_output(&displays, route.name())
+                    .map(|display| (route.name().to_owned(), display.id()))
+            })
             .collect();
 
         // Convert the shared image once.
@@ -1651,18 +1680,20 @@ impl ShellApp {
         // Close surfaces for outputs no longer present.
         let removed: Vec<String> = self
             .background_surfaces
-            .keys()
-            .filter(|name| !output_names.contains(name))
-            .cloned()
+            .iter()
+            .filter(|(name, (_, _, display_id))| {
+                available_outputs.get(*name).copied() != Some(*display_id)
+            })
+            .map(|(name, _)| name.clone())
             .collect();
         for name in removed {
-            if let Some((handle, _entity)) = self.background_surfaces.remove(&name) {
+            if let Some((handle, _entity, _display_id)) = self.background_surfaces.remove(&name) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         }
 
         // Update existing surfaces with the shared image and fit.
-        for (_handle, entity) in self.background_surfaces.values() {
+        for (_handle, entity, _display_id) in self.background_surfaces.values() {
             let img = shared_render_image.clone();
             entity.update(cx, |surface, cx| {
                 surface.set_render_image(img, image_size);
@@ -1672,16 +1703,11 @@ impl ShellApp {
         }
 
         // Open a background surface for each new output.
-        for output_name in &output_names {
+        for (output_name, display_id) in &available_outputs {
             if self.background_surfaces.contains_key(output_name) {
                 continue;
             }
-            let display = displays.iter().find(|d| {
-                self.output_router.outputs().any(|r| {
-                    r.name() == output_name
-                        && display_for_output(std::slice::from_ref(*d), r.name()).is_some()
-                })
-            });
+            let display = displays.iter().find(|display| display.id() == *display_id);
             let Some(display) = display.cloned() else {
                 continue;
             };
@@ -1721,7 +1747,7 @@ impl ShellApp {
             match cx.open_window(options, |_, _cx| entity.clone()) {
                 Ok(handle) => {
                     self.background_surfaces
-                        .insert(output_name.clone(), (handle.into(), entity));
+                        .insert(output_name.clone(), (handle.into(), entity, *display_id));
                 }
                 Err(error) => {
                     eprintln!("rshell: failed to open background surface: {error:#}");
@@ -1733,9 +1759,9 @@ impl ShellApp {
     fn close_background_surfaces(&mut self, cx: &mut Context<Self>) {
         let surfaces: std::collections::BTreeMap<
             String,
-            (AnyWindowHandle, Entity<BackgroundSurface>),
+            (AnyWindowHandle, Entity<BackgroundSurface>, DisplayId),
         > = std::mem::take(&mut self.background_surfaces);
-        for (handle, _) in surfaces.into_values() {
+        for (handle, _, _) in surfaces.into_values() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -1856,7 +1882,17 @@ impl ShellApp {
                     self.close_bar_surface(cx);
                     self.bar_target = None;
                 }
-                self.close_background_surfaces(cx);
+                let removed: Vec<String> = self
+                    .background_surfaces
+                    .iter()
+                    .filter(|(_, (_, _, surface_display_id))| *surface_display_id == display_id)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in removed {
+                    if let Some((handle, _, _)) = self.background_surfaces.remove(&name) {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
                 self.request_monitor_refresh();
                 self.sync_bar_output(cx);
                 self.reconcile_background_surfaces(cx);
@@ -2087,6 +2123,7 @@ pub struct SettingsPanel {
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
     interval_state: Entity<gpui_kit::component::input::InputState>,
     dock_limit_state: Entity<gpui_kit::component::input::InputState>,
+    bar_output_state: Entity<gpui_kit::component::input::InputState>,
     /// The pending wallpaper fit.
     wallpaper_fit: crate::services::wallpaper::WallpaperFit,
     /// The pending slideshow shuffle setting.
@@ -2098,6 +2135,7 @@ pub struct SettingsPanel {
     status: Option<String>,
     pending: bool,
     pending_browse_path: Option<String>,
+    pending_bar_output: Option<String>,
 }
 
 impl SettingsPanel {
@@ -2125,6 +2163,10 @@ impl SettingsPanel {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(config.shell.dock_max_items.to_string())
         });
+        let bar_output_state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .default_value(config.shell.bar_output.clone().unwrap_or_default())
+        });
         Self {
             shell,
             tokens,
@@ -2132,6 +2174,7 @@ impl SettingsPanel {
             slideshow_folder_state,
             interval_state,
             dock_limit_state,
+            bar_output_state,
             wallpaper_fit: settings.fit,
             wallpaper_shuffle: settings.shuffle,
             appearance: config.appearance,
@@ -2139,6 +2182,7 @@ impl SettingsPanel {
             status: None,
             pending: false,
             pending_browse_path: None,
+            pending_bar_output: None,
             page: SettingsPage::Wallpaper,
         }
     }
@@ -2147,7 +2191,7 @@ impl SettingsPanel {
     fn pending_config(&self) -> crate::services::shell_config::ShellConfig {
         crate::services::shell_config::ShellConfig {
             appearance: self.appearance,
-            shell: self.shell_settings,
+            shell: self.shell_settings.clone(),
         }
     }
 
@@ -2173,6 +2217,11 @@ impl Render for SettingsPanel {
         if let Some(path) = self.pending_browse_path.take() {
             self.slideshow_folder_state.update(cx, |state, cx| {
                 state.set_value(path, window, cx);
+            });
+        }
+        if let Some(output) = self.pending_bar_output.take() {
+            self.bar_output_state.update(cx, |state, cx| {
+                state.set_value(output, window, cx);
             });
         }
         let tokens = self.tokens.clone();
@@ -2659,6 +2708,8 @@ impl SettingsPanel {
             match limit.parse::<u32>() {
                 Ok(value) => {
                     panel.shell_settings.dock_max_items = value;
+                    let output = panel.bar_output_state.read(cx).value().trim().to_owned();
+                    panel.shell_settings.bar_output = (!output.is_empty()).then_some(output);
                     panel.apply_pending_config(cx);
                 }
                 Err(_) => {
@@ -2693,6 +2744,41 @@ impl SettingsPanel {
             cx.notify();
         });
         let _ = (clock_24, date_display);
+
+        let (output_names, current_bar_output) = {
+            let shell = self.shell.read(cx);
+            (shell.output_names(), shell.current_bar_output())
+        };
+        let on_auto_output = cx.listener(|panel, _, _, cx| {
+            panel.pending_bar_output = Some(String::new());
+            panel.shell_settings.bar_output = None;
+            cx.notify();
+        });
+        let mut output_buttons = div().flex().gap_2().child(choice_button(
+            "bar-output-auto",
+            "Automatic",
+            self.shell_settings.bar_output.is_none(),
+            on_auto_output,
+            ink,
+            tokens,
+        ));
+        for output in output_names {
+            let selected = self.shell_settings.bar_output.as_deref() == Some(output.as_str());
+            let output_for_click = output.clone();
+            let on_output = cx.listener(move |panel, _, _, cx| {
+                panel.pending_bar_output = Some(output_for_click.clone());
+                panel.shell_settings.bar_output = Some(output_for_click.clone());
+                cx.notify();
+            });
+            output_buttons = output_buttons.child(choice_button(
+                &format!("bar-output-{output}"),
+                &output,
+                selected,
+                on_output,
+                ink,
+                tokens,
+            ));
+        }
 
         let show_keyboard_layout = self.shell_settings.show_keyboard_layout;
         let show_volume = self.shell_settings.show_volume;
@@ -2801,6 +2887,35 @@ impl SettingsPanel {
                         ink,
                         tokens,
                     )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(ink)
+                            .text_size(px(12.0))
+                            .child("Bar output (empty means automatic):"),
+                    )
+                    .child(gpui_kit::component::input::Input::new(&self.bar_output_state).w_full())
+                    .child(output_buttons)
+                    .child(
+                        div()
+                            .text_color(secondary)
+                            .text_size(px(11.0))
+                            .child(match current_bar_output {
+                                Some(output) => format!("Current bar output: {output}."),
+                                None => "Current bar output: pending.".to_owned(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_color(secondary)
+                            .text_size(px(11.0))
+                            .child("If the selected output is unavailable, the bar uses the focused output and then a deterministic fallback."),
+                    ),
             )
             .child(
                 div()

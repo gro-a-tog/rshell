@@ -34,7 +34,7 @@ pub enum DateDisplay {
 
 /// Appearance preferences that the user can change.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct AppearanceSettings {
     /// Replace translucent glass with solid tints.
     pub reduced_transparency: bool,
@@ -68,12 +68,14 @@ impl AppearanceSettings {
     }
 }
 
-/// The bar layout choices.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The bar layout and output placement choices.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ShellSettings {
     pub clock_format: ClockFormat,
     pub date_display: DateDisplay,
+    /// The preferred output for the bar. Empty means automatic placement.
+    pub bar_output: Option<String>,
     /// The number of dock applications that the bar shows.
     pub dock_max_items: u32,
     pub show_keyboard_layout: bool,
@@ -91,6 +93,7 @@ impl Default for ShellSettings {
         Self {
             clock_format: ClockFormat::default(),
             date_display: DateDisplay::default(),
+            bar_output: None,
             dock_max_items: 8,
             show_keyboard_layout: true,
             show_volume: true,
@@ -107,6 +110,11 @@ impl Default for ShellSettings {
 impl ShellSettings {
     /// Validate the shell settings.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(output) = &self.bar_output
+            && output.trim().is_empty()
+        {
+            return Err("bar output must not be empty".to_owned());
+        }
         if self.dock_max_items == 0 || self.dock_max_items > 20 {
             return Err(format!(
                 "dock item limit must be between 1 and 20, got {}",
@@ -118,8 +126,8 @@ impl ShellSettings {
 }
 
 /// The complete shell configuration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ShellConfig {
     pub appearance: AppearanceSettings,
     pub shell: ShellSettings,
@@ -255,7 +263,7 @@ impl ShellConfigRuntime {
             }
             self.pending_generation = None;
             if let ConfigResult::Accepted(config) = &result {
-                self.accepted = *config;
+                self.accepted = config.clone();
             }
             latest = Some(result);
         }
@@ -294,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_bar_output_is_rejected() {
+        let mut config = ShellConfig::default();
+        config.shell.bar_output = Some("   ".to_owned());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_saved_config_without_a_bar_output_uses_automatic_placement() {
+        let config: ShellConfig = serde_json::from_str("{}").expect("parse config");
+        assert_eq!(config.shell.bar_output, None);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn unknown_fields_are_rejected() {
         let body = r#"{"appearance":{"reduced_transparency":true,"high_contrast":false,"power_saver":false,"reduced_motion":false},"shell":{"clock_format":"twentyfourhour","date_display":"short","dock_max_items":8,"show_keyboard_layout":true,"show_volume":true,"show_brightness":true,"show_battery":true,"show_media":true,"show_tray":true,"show_dock":true,"show_launcher":true},"extra":1}"#;
         let path = temp_path("unknown");
@@ -316,6 +338,7 @@ mod tests {
         let mut config = ShellConfig::default();
         config.shell.clock_format = ClockFormat::TwelveHour;
         config.shell.date_display = DateDisplay::Long;
+        config.shell.bar_output = Some("DP-2".to_owned());
         config.shell.show_dock = false;
         config.appearance.high_contrast = true;
         save_to_path(&config, &path).expect("save config");

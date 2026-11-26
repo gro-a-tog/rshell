@@ -248,6 +248,27 @@ mod tests {
     }
 
     #[test]
+    fn a_preferred_output_returns_after_hotplug() {
+        let mut router = OutputRouter::default();
+        router.replace_monitors(&[
+            monitor("DP-1", true, 1920, 1.0),
+            monitor("DP-2", false, 2560, 1.0),
+        ]);
+
+        assert!(router.remove_monitor("DP-1"));
+        let fallback = router
+            .select(Some("DP-1"), &names(&["DP-2"]))
+            .expect("the surviving output");
+        assert_eq!(fallback.name(), "DP-2");
+
+        router.add_monitor("DP-1");
+        let preferred = router
+            .select(Some("DP-1"), &names(&["DP-1", "DP-2"]))
+            .expect("the returned output");
+        assert_eq!(preferred.name(), "DP-1");
+    }
+
+    #[test]
     fn a_snapshot_keeps_the_compositor_logical_width() {
         let mut router = OutputRouter::default();
         router.replace_monitors(&[monitor("DP-1", true, 1920, 4.0 / 3.0)]);
