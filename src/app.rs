@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use crate::application::Coordinator;
 use crate::capture::{CaptureController, CapturedFrame, frame_to_render_image};
-use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
+use crate::domain::{
+    Action, ActionId, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId,
+};
 use crate::services::output_router::OutputRouter;
 use crate::services::overview_state::OverviewCoordinator;
 use crate::services::session::{Session, SessionConfig, SessionUpdate};
@@ -170,6 +172,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     keyboard_layout: Option<String>,
+    keyboard_pending_action: Option<ActionId>,
     device_state: crate::services::device_state::DeviceServiceState,
     last_volume: Option<u8>,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
@@ -200,6 +203,7 @@ pub struct ShellApp {
     /// The runtime that persists configuration updates off the UI thread.
     shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
+    keyboard_action_counter: u64,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     _notification_server_thread: Option<std::thread::JoinHandle<()>>,
@@ -898,6 +902,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             keyboard_layout: None,
+            keyboard_pending_action: None,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
             volume_worker: None,
@@ -918,6 +923,7 @@ impl ShellApp {
             shell_config: shell_config.clone(),
             shell_config_runtime,
             keyboard_name: None,
+            keyboard_action_counter: 0,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
             _notification_server_thread: None,
@@ -2360,6 +2366,33 @@ impl ShellApp {
         }
     }
 
+    /// Request a keyboard layout switch through the typed session worker.
+    pub fn request_keyboard_layout(&mut self, _layout: &str) -> bool {
+        let Some(runtime_session) = self.availability.command_session() else {
+            return false;
+        };
+        let Some(keyboard) = self.keyboard_name.clone() else {
+            return false;
+        };
+        self.keyboard_action_counter = self.keyboard_action_counter.wrapping_add(1);
+        let action = ActionId::new(self.keyboard_action_counter);
+        self.keyboard_pending_action = Some(action);
+        match self
+            .session
+            .switch_keyboard_layout(runtime_session, action, keyboard)
+        {
+            Ok(()) => true,
+            Err(_) => {
+                self.keyboard_pending_action = None;
+                false
+            }
+        }
+    }
+
+    pub fn next_keyboard_layout(&mut self) -> bool {
+        self.request_keyboard_layout("next")
+    }
+
     /// Apply one update from the session runtime.
     fn handle_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
@@ -2382,6 +2415,7 @@ impl ShellApp {
                 apply_snapshot(self.coordinator.state_mut(), &snapshot);
                 if let Some(layout) = &snapshot.keyboard_layout {
                     self.keyboard_layout = Some(layout.layout.clone());
+                    self.keyboard_name = Some(layout.name.clone());
                 }
                 self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
@@ -2463,6 +2497,7 @@ impl ShellApp {
                 self.overview_identifier = None;
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
+                self.keyboard_pending_action = None;
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
                 self.dock_apps.clear();
@@ -2492,6 +2527,9 @@ impl ShellApp {
                 let applied = self.coordinator.apply_result(outcome);
                 if failed && applied {
                     self.record_last_coordinator_failure();
+                }
+                if self.keyboard_pending_action == Some(action) {
+                    self.keyboard_pending_action = None;
                 }
                 cx.notify();
             }

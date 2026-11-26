@@ -146,6 +146,11 @@ enum Command {
     RefreshMonitors {
         session: u64,
     },
+    SwitchKeyboardLayout {
+        session: u64,
+        action: ActionId,
+        keyboard: String,
+    },
 }
 
 /// Why a command could not enter the runtime queue.
@@ -272,6 +277,20 @@ impl Session {
             session,
             action,
             address,
+        })
+    }
+
+    /// Queue a keyboard layout switch request.
+    pub fn switch_keyboard_layout(
+        &self,
+        session: u64,
+        action: ActionId,
+        keyboard: String,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::SwitchKeyboardLayout {
+            session,
+            action,
+            keyboard,
         })
     }
 
@@ -590,6 +609,34 @@ fn command_worker(
 
                 if updates
                     .send_blocking(SessionUpdate::MonitorSnapshot { session, monitors })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Command::SwitchKeyboardLayout {
+                session,
+                action,
+                keyboard,
+            } => {
+                let result = if live != session {
+                    Err(format!(
+                        "the request belongs to session {session} but session {live} is live"
+                    ))
+                } else {
+                    match config.paths.as_ref() {
+                        Some(paths) => hyprland::switch_keyboard_layout(paths, &keyboard)
+                            .map_err(|error| error.to_string()),
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                    }
+                };
+
+                if updates
+                    .send_blocking(SessionUpdate::CommandFinished {
+                        session,
+                        action,
+                        result,
+                    })
                     .is_err()
                 {
                     return;

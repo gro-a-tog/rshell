@@ -680,10 +680,17 @@ fn render_status(
         );
     }
     if let Some(layout) = layout {
+        let on_click = cx.listener(|shell, _, _, cx| {
+            shell.next_keyboard_layout();
+            cx.notify();
+        });
         cluster = cluster.child(
             div()
+                .id("keyboard-layout")
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
+                .cursor_pointer()
+                .on_click(on_click)
                 .child(layout),
         );
     }

@@ -36,10 +36,7 @@ pub static COMMAND_RX: Mutex<
 
 #[allow(clippy::type_complexity)]
 pub static COMMAND_WORKER: Mutex<
-    Option<(
-        std::sync::mpsc::Sender<()>,
-        std::thread::JoinHandle<()>,
-    )>,
+    Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 > = Mutex::new(None);
 
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;

@@ -163,7 +163,7 @@ struct RawKeyboardDevice {
     name: String,
     #[serde(default)]
     main: bool,
-    #[serde(default, rename = "activeKeymap")]
+    #[serde(default, rename = "activeKeymap", alias = "active_keymap")]
     active_keymap: Option<String>,
 }
 
@@ -591,12 +591,8 @@ pub fn dispatch_workspace(
 }
 
 /// Ask the compositor to switch the keyboard layout.
-pub fn switch_keyboard_layout(
-    paths: &SocketPaths,
-    keyboard: &str,
-    layout: &str,
-) -> Result<(), IpcError> {
-    let reply = request(paths, &format!("switchxkbmap {keyboard} {layout}"))?;
+pub fn switch_keyboard_layout(paths: &SocketPaths, keyboard: &str) -> Result<(), IpcError> {
+    let reply = request(paths, &format!("switchxkblayout {keyboard} next"))?;
     let reply = reply.trim();
     if reply == "ok" {
         Ok(())
