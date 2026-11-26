@@ -50,6 +50,16 @@ enum RunMode {
     CaptureTest,
 }
 
+/// Resolve a system font alias through Fontconfig, when available.
+fn system_font(alias: &str) -> Option<String> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", alias])
+        .output()
+        .ok()?;
+    let family = String::from_utf8(output.stdout).ok()?;
+    (output.status.success() && !family.is_empty()).then_some(family)
+}
+
 fn main() {
     let mut mode = RunMode::Normal;
     let mut smoke_test_seconds = SMOKE_TEST_DEFAULT_SECONDS;
@@ -136,6 +146,9 @@ fn main() {
     let capture_failed = Arc::new(AtomicBool::new(false));
     let capture_received_frame = Arc::new(AtomicBool::new(false));
 
+    let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
+    let mono_font = system_font("monospace");
+
     gpui_kit::application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit::assets::Assets)
@@ -145,6 +158,17 @@ fn main() {
             let capture_received_frame = Arc::clone(&capture_received_frame);
             move |cx| {
                 gpui_kit::init(cx);
+                // Meniscus uses light materials, including the GPUI text editors.
+                gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
+                let installed = cx.text_system().all_font_names();
+                gpui_kit::component::Theme::update(cx, |theme| {
+                    if let Some(font) = ui_font.filter(|font| installed.contains(font)) {
+                        theme.font_family = font.into();
+                    }
+                    if let Some(font) = mono_font.filter(|font| installed.contains(font)) {
+                        theme.mono_font_family = font.into();
+                    }
+                });
 
                 match mode {
                     RunMode::Normal => {

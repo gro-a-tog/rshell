@@ -165,6 +165,7 @@ struct RawKeyboardDevice {
     main: bool,
     #[serde(default, rename = "activeKeymap", alias = "active_keymap")]
     active_keymap: Option<String>,
+    layout: Option<String>,
 }
 
 /// Result of querying the main keyboard.
@@ -172,6 +173,7 @@ struct RawKeyboardDevice {
 pub struct KeyboardLayout {
     pub name: String,
     pub layout: String,
+    pub configured_layouts: Option<usize>,
 }
 
 /// Query the main keyboard layout from `j/devices`.
@@ -186,6 +188,12 @@ pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<KeyboardLayou
                 return Ok(Some(KeyboardLayout {
                     name: dev.name,
                     layout,
+                    configured_layouts: dev.layout.map(|layouts| {
+                        layouts
+                            .split(',')
+                            .filter(|layout| !layout.trim().is_empty())
+                            .count()
+                    }),
                 }));
             }
         }
@@ -591,14 +599,20 @@ pub fn dispatch_workspace(
 }
 
 /// Ask the compositor to switch the keyboard layout.
-pub fn switch_keyboard_layout(paths: &SocketPaths, keyboard: &str) -> Result<(), IpcError> {
-    let reply = request(paths, &format!("switchxkblayout {keyboard} next"))?;
-    let reply = reply.trim();
-    if reply == "ok" {
-        Ok(())
-    } else {
-        Err(IpcError::Protocol(reply.to_owned()))
+pub fn switch_keyboard_layout(paths: &SocketPaths) -> Result<KeyboardLayout, IpcError> {
+    let no_keyboard = || IpcError::Protocol("Hyprland has no active keyboard".to_owned());
+    let current = fetch_keyboard_layout(paths)?.ok_or_else(no_keyboard)?;
+    if current.configured_layouts.is_some_and(|count| count < 2) {
+        return Err(IpcError::Protocol(
+            "Set at least two layouts in Hyprland to cycle them".to_owned(),
+        ));
     }
+
+    let reply = request(paths, &format!("switchxkblayout {} next", current.name))?;
+    if reply.trim() != "ok" {
+        return Err(IpcError::Protocol(reply.trim().to_owned()));
+    }
+    fetch_keyboard_layout(paths)?.ok_or_else(no_keyboard)
 }
 
 /// The request text that asks the compositor to focus a workspace.

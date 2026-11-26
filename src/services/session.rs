@@ -108,6 +108,11 @@ pub enum SessionUpdate {
         action: ActionId,
         result: Result<(), String>,
     },
+    /// The confirmed main keyboard layout after a switch attempt.
+    KeyboardLayoutChanged {
+        session: u64,
+        result: Result<hyprland::KeyboardLayout, String>,
+    },
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
         session: u64,
@@ -148,8 +153,6 @@ enum Command {
     },
     SwitchKeyboardLayout {
         session: u64,
-        action: ActionId,
-        keyboard: String,
     },
 }
 
@@ -281,17 +284,8 @@ impl Session {
     }
 
     /// Queue a keyboard layout switch request.
-    pub fn switch_keyboard_layout(
-        &self,
-        session: u64,
-        action: ActionId,
-        keyboard: String,
-    ) -> Result<(), CommandQueueError> {
-        self.try_send(Command::SwitchKeyboardLayout {
-            session,
-            action,
-            keyboard,
-        })
+    pub fn switch_keyboard_layout(&self, session: u64) -> Result<(), CommandQueueError> {
+        self.try_send(Command::SwitchKeyboardLayout { session })
     }
 
     fn try_send(&self, command: Command) -> Result<(), CommandQueueError> {
@@ -614,29 +608,21 @@ fn command_worker(
                     return;
                 }
             }
-            Command::SwitchKeyboardLayout {
-                session,
-                action,
-                keyboard,
-            } => {
+            Command::SwitchKeyboardLayout { session } => {
                 let result = if live != session {
                     Err(format!(
                         "the request belongs to session {session} but session {live} is live"
                     ))
                 } else {
                     match config.paths.as_ref() {
-                        Some(paths) => hyprland::switch_keyboard_layout(paths, &keyboard)
+                        Some(paths) => hyprland::switch_keyboard_layout(paths)
                             .map_err(|error| error.to_string()),
                         None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
                     }
                 };
 
                 if updates
-                    .send_blocking(SessionUpdate::CommandFinished {
-                        session,
-                        action,
-                        result,
-                    })
+                    .send_blocking(SessionUpdate::KeyboardLayoutChanged { session, result })
                     .is_err()
                 {
                     return;
@@ -658,7 +644,7 @@ mod tests {
 
     const WORKSPACES: &str = r#"[{"id":1,"name":"1","monitor":"WAYLAND-1","windows":0}]"#;
     const MONITORS: &str = r#"[{"id":0,"name":"WAYLAND-1","focused":true,"x":0,"y":0,"width":1280,"height":720,"scale":1,"activeWorkspace":{"id":1}}]"#;
-    const DEVICES: &str = r#"{"keyboards":[{"name":"at-translated-set-2-keyboard","main":false,"activeKeymap":"us"},{"name":"main-keyboard","main":true,"activeKeymap":"de"}]}"#;
+    const DEVICES: &str = r#"{"keyboards":[{"name":"at-translated-set-2-keyboard","main":false,"activeKeymap":"us"},{"name":"main-keyboard","main":true,"activeKeymap":"de","layout":"de,us"}]}"#;
     const ACTIVE_WORKSPACE: &str = r#"{"id":1,"name":"1","monitor":"WAYLAND-1"}"#;
     const CLIENTS: &str = r#"[]"#;
     const ACTIVE_WINDOW: &str = r#"{}"#;
@@ -722,6 +708,7 @@ mod tests {
             {
                 let stop = Arc::clone(&stop);
                 thread::spawn(move || {
+                    let mut switched = false;
                     for connection in command_listener.incoming() {
                         if stop.load(Ordering::Acquire) {
                             return;
@@ -740,7 +727,14 @@ mod tests {
                             "j/workspaces" => WORKSPACES.to_owned(),
                             "j/monitors" => MONITORS.to_owned(),
                             "j/clients" => CLIENTS.to_owned(),
+                            "j/devices" if switched => {
+                                DEVICES.replace(r#""activeKeymap":"de""#, r#""activeKeymap":"us""#)
+                            }
                             "j/devices" => DEVICES.to_owned(),
+                            "switchxkblayout main-keyboard next" => {
+                                switched = true;
+                                "ok".to_owned()
+                            }
                             "j/activeworkspace" => ACTIVE_WORKSPACE.to_owned(),
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
                             "j/version" => format!("{{\"version\": \"{version}\"}}"),
@@ -836,6 +830,32 @@ mod tests {
 
     fn recv(receiver: &Receiver<SessionUpdate>) -> SessionUpdate {
         receiver.recv_blocking().expect("runtime update")
+    }
+
+    #[test]
+    fn keyboard_switch_uses_main_device_and_confirms_readback() {
+        let fixture = Fixture::start();
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        });
+        let updates = session.receiver();
+        assert!(matches!(recv(&updates), SessionUpdate::Connected { .. }));
+        let SessionUpdate::Snapshot {
+            session: session_id,
+            snapshot,
+        } = recv(&updates)
+        else {
+            panic!("expected compositor snapshot");
+        };
+        assert_eq!(snapshot.keyboard_layout.unwrap().layout, "de");
+        session
+            .switch_keyboard_layout(session_id)
+            .expect("queue keyboard switch");
+        let SessionUpdate::KeyboardLayoutChanged { session, result } = recv(&updates) else {
+            panic!("expected keyboard readback");
+        };
+        assert_eq!(session, session_id);
+        assert_eq!(result.unwrap().layout, "us");
     }
 
     #[test]

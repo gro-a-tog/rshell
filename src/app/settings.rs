@@ -125,7 +125,10 @@ impl Render for SettingsPanel {
             });
         }
         let tokens = self.tokens.clone();
-        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (ink, secondary) = (
+            materials::to_rgba(tokens.paper.text),
+            materials::to_rgba(tokens.ink_secondary),
+        );
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
@@ -151,7 +154,8 @@ impl Render for SettingsPanel {
 
         div()
             .size_full()
-            .bg(materials::bar_background(&tokens))
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(materials::to_rgba(tokens.paper.background))
             .p_4()
             .flex()
             .flex_col()
@@ -167,57 +171,30 @@ impl Render for SettingsPanel {
                 div()
                     .flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .id("page-wallpaper")
-                            .px_3()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(if self.page == SettingsPage::Wallpaper {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(on_page_wallpaper)
-                            .child("Wallpaper"),
-                    )
-                    .child(
-                        div()
-                            .id("page-appearance")
-                            .px_3()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(if self.page == SettingsPage::Appearance {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(on_page_appearance)
-                            .child("Appearance"),
-                    )
-                    .child(
-                        div()
-                            .id("page-shell")
-                            .px_3()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(if self.page == SettingsPage::Shell {
-                                materials::focus_color(&tokens)
-                            } else {
-                                materials::bar_background(&tokens)
-                            })
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(on_page_shell)
-                            .child("Shell"),
-                    ),
+                    .child(choice_button(
+                        "page-wallpaper",
+                        "Wallpaper",
+                        self.page == SettingsPage::Wallpaper,
+                        on_page_wallpaper,
+                        ink,
+                        &tokens,
+                    ))
+                    .child(choice_button(
+                        "page-appearance",
+                        "Appearance",
+                        self.page == SettingsPage::Appearance,
+                        on_page_appearance,
+                        ink,
+                        &tokens,
+                    ))
+                    .child(choice_button(
+                        "page-shell",
+                        "Shell",
+                        self.page == SettingsPage::Shell,
+                        on_page_shell,
+                        ink,
+                        &tokens,
+                    )),
             )
             .child(
                 div()
@@ -247,7 +224,10 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = materials::bar_inks(tokens);
+        let (ink, secondary) = (
+            materials::to_rgba(tokens.paper.text),
+            materials::to_rgba(tokens.ink_secondary),
+        );
 
         let on_browse = {
             cx.listener(move |_, _, _, cx| {
@@ -358,13 +338,6 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .text_color(secondary)
-                    .text_size(px(13.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Wallpaper"),
-            )
             .child(div().text_color(ink).text_size(px(12.0)).child("Fit:"))
             .child(
                 div()
@@ -429,15 +402,8 @@ impl SettingsPanel {
                     )
                     .child(gpui_kit::component::input::Input::new(&self.static_path_state).w_full())
                     .child(
-                        div()
-                            .id("apply-static")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(materials::focus_color(tokens))
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
+                        materials::primary_control("apply-static", tokens)
+                            .self_start()
                             .on_click(on_apply_static)
                             .child("Apply Static"),
                     ),
@@ -458,17 +424,14 @@ impl SettingsPanel {
                             .w_full(),
                     )
                     .child(
-                        div()
-                            .id("browse-slideshow")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(materials::focus_color(tokens))
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(on_browse)
-                            .child("Browse"),
+                        materials::control(
+                            "browse-slideshow",
+                            tokens,
+                            crate::theme::ControlState::Resting,
+                        )
+                        .self_start()
+                        .on_click(on_browse)
+                        .child("Browse"),
                     )
                     .child(
                         div()
@@ -478,34 +441,24 @@ impl SettingsPanel {
                     )
                     .child(gpui_kit::component::input::Input::new(&self.interval_state).w_full())
                     .child(
-                        div()
-                            .id("apply-slideshow")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(materials::focus_color(tokens))
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
+                        materials::primary_control("apply-slideshow", tokens)
+                            .self_start()
                             .on_click(on_apply_slideshow)
                             .child("Apply Slideshow"),
                     )
                     .child(if slideshow_active {
-                        div()
-                            .id("toggle-slideshow-pause")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded(px(6.0))
-                            .bg(materials::focus_color(tokens))
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(on_toggle_pause)
-                            .child(if slideshow_paused {
-                                "Resume Slideshow"
-                            } else {
-                                "Pause Slideshow"
-                            })
+                        materials::control(
+                            "toggle-slideshow-pause",
+                            tokens,
+                            crate::theme::ControlState::Resting,
+                        )
+                        .self_start()
+                        .on_click(on_toggle_pause)
+                        .child(if slideshow_paused {
+                            "Resume Slideshow"
+                        } else {
+                            "Pause Slideshow"
+                        })
                     } else {
                         div()
                             .id("slideshow-pause-unavailable")
@@ -522,7 +475,10 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = materials::bar_inks(tokens);
+        let (ink, secondary) = (
+            materials::to_rgba(tokens.paper.text),
+            materials::to_rgba(tokens.ink_secondary),
+        );
         let on_apply = cx.listener(|panel, _, _, cx| {
             panel.apply_pending_config(cx);
         });
@@ -589,15 +545,8 @@ impl SettingsPanel {
                 secondary,
             ))
             .child(
-                div()
-                    .id("apply-appearance")
-                    .h(px(28.0))
-                    .px_3()
-                    .rounded(px(6.0))
-                    .bg(materials::focus_color(tokens))
-                    .text_color(ink)
-                    .text_size(px(12.0))
-                    .cursor_pointer()
+                materials::primary_control("apply-appearance", tokens)
+                    .self_start()
                     .on_click(on_apply)
                     .child("Apply Appearance"),
             )
@@ -609,7 +558,10 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = materials::bar_inks(tokens);
+        let (ink, secondary) = (
+            materials::to_rgba(tokens.paper.text),
+            materials::to_rgba(tokens.ink_secondary),
+        );
         let on_apply = cx.listener(|panel, _, _, cx| {
             let limit = panel.dock_limit_state.read(cx).value().trim().to_string();
             match limit.parse::<u32>() {
@@ -826,7 +778,7 @@ impl SettingsPanel {
                         div()
                             .text_color(secondary)
                             .text_size(px(11.0))
-                            .child("If the selected output is unavailable, the bar uses the focused output and then a deterministic fallback."),
+                            .child("Automatic keeps the bar on its current display until it disconnects. A preferred display takes priority when available."),
                     ),
             )
             .child(
@@ -906,15 +858,7 @@ impl SettingsPanel {
                 secondary,
             ))
             .child(
-                div()
-                    .id("apply-shell")
-                    .h(px(28.0))
-                    .px_3()
-                    .rounded(px(6.0))
-                    .bg(materials::focus_color(tokens))
-                    .text_color(ink)
-                    .text_size(px(12.0))
-                    .cursor_pointer()
+                materials::primary_control("apply-shell", tokens).self_start()
                     .on_click(on_apply)
                     .child("Apply Shell"),
             )
@@ -960,19 +904,16 @@ fn choice_button(
     ink: gpui_kit::Rgba,
     tokens: &crate::theme::Tokens,
 ) -> impl IntoElement {
-    div()
-        .id(id.to_owned())
-        .px_3()
-        .py_1()
-        .rounded(px(4.0))
-        .bg(if selected {
-            materials::focus_color(tokens)
+    materials::control(
+        id.to_owned(),
+        tokens,
+        if selected {
+            crate::theme::ControlState::Focused
         } else {
-            materials::bar_background(tokens)
-        })
-        .text_color(ink)
-        .text_size(px(12.0))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(label.to_owned())
+            crate::theme::ControlState::Resting
+        },
+    )
+    .text_color(ink)
+    .on_click(on_click)
+    .child(label.to_owned())
 }

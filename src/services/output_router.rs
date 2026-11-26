@@ -96,18 +96,20 @@ impl OutputRouter {
 
     /// Select an available output.
     ///
-    /// The configured output wins only while it survives. The focused output
-    /// is next. The final fallback is deterministic by output name.
+    /// Try the preferred output, the current output, and then the focused output.
+    /// The final fallback is deterministic by output name.
     pub fn select(
         &self,
         preferred: Option<&str>,
+        current: Option<&str>,
         available: &BTreeSet<String>,
     ) -> Option<&OutputRoute> {
-        if let Some(preferred) = preferred
-            && let Some(route) = self.outputs.get(preferred)
-            && available.contains(preferred)
-        {
-            return Some(route);
+        for name in [preferred, current].into_iter().flatten() {
+            if available.contains(name)
+                && let Some(route) = self.outputs.get(name)
+            {
+                return Some(route);
+            }
         }
 
         self.outputs
@@ -150,6 +152,35 @@ mod tests {
     }
 
     #[test]
+    fn bar_stays_on_current_output_until_removed_or_overridden() {
+        let mut router = OutputRouter::default();
+        router.replace_monitors(&[
+            monitor("DP-1", true, 1920, 1.),
+            monitor("DP-2", false, 1920, 1.),
+        ]);
+        let both = names(&["DP-1", "DP-2"]);
+        router.set_focused("DP-2");
+        assert_eq!(
+            router.select(None, Some("DP-1"), &both).unwrap().name(),
+            "DP-1"
+        );
+        assert_eq!(
+            router
+                .select(Some("DP-2"), Some("DP-1"), &both)
+                .unwrap()
+                .name(),
+            "DP-2"
+        );
+        assert_eq!(
+            router
+                .select(None, Some("DP-1"), &names(&["DP-2"]))
+                .unwrap()
+                .name(),
+            "DP-2"
+        );
+    }
+
+    #[test]
     fn an_absent_preferred_output_uses_the_focused_output() {
         let mut router = OutputRouter::default();
         router.replace_monitors(&[
@@ -158,7 +189,7 @@ mod tests {
         ]);
 
         let selected = router
-            .select(Some("DP-missing"), &names(&["DP-1", "DP-2"]))
+            .select(Some("DP-missing"), None, &names(&["DP-1", "DP-2"]))
             .expect("a focused output");
 
         assert_eq!(selected.name(), "DP-2");
@@ -173,7 +204,7 @@ mod tests {
         ]);
 
         let selected = router
-            .select(Some("DP-1"), &names(&["DP-1", "DP-2"]))
+            .select(Some("DP-1"), None, &names(&["DP-1", "DP-2"]))
             .expect("the preferred output");
 
         assert_eq!(selected.name(), "DP-1");
@@ -188,7 +219,7 @@ mod tests {
         ]);
 
         let selected = router
-            .select(Some("DP-1"), &names(&["DP-2"]))
+            .select(Some("DP-1"), None, &names(&["DP-2"]))
             .expect("the focused surviving output");
 
         assert_eq!(selected.name(), "DP-2");
@@ -203,7 +234,7 @@ mod tests {
         ]);
 
         let selected = router
-            .select(None, &names(&["DP-1", "DP-2"]))
+            .select(None, None, &names(&["DP-1", "DP-2"]))
             .expect("a surviving output");
 
         assert_eq!(selected.name(), "DP-1");
@@ -220,13 +251,13 @@ mod tests {
         // The GPUI display removal arrives first. The compositor still lists
         // DP-1, but DP-1 is not available as a display.
         let display_first = router
-            .select(None, &names(&["DP-2"]))
+            .select(None, None, &names(&["DP-2"]))
             .expect("the surviving output")
             .name()
             .to_owned();
         router.remove_monitor("DP-1");
         let display_first_after = router
-            .select(None, &names(&["DP-2"]))
+            .select(None, None, &names(&["DP-2"]))
             .expect("the surviving output")
             .name()
             .to_owned();
@@ -240,7 +271,7 @@ mod tests {
         ]);
         compositor_first.remove_monitor("DP-1");
         let compositor_first_after = compositor_first
-            .select(None, &names(&["DP-2"]))
+            .select(None, None, &names(&["DP-2"]))
             .expect("the surviving output")
             .name()
             .to_owned();
@@ -260,13 +291,13 @@ mod tests {
 
         assert!(router.remove_monitor("DP-1"));
         let fallback = router
-            .select(Some("DP-1"), &names(&["DP-2"]))
+            .select(Some("DP-1"), None, &names(&["DP-2"]))
             .expect("the surviving output");
         assert_eq!(fallback.name(), "DP-2");
 
         router.add_monitor("DP-1");
         let preferred = router
-            .select(Some("DP-1"), &names(&["DP-1", "DP-2"]))
+            .select(Some("DP-1"), None, &names(&["DP-1", "DP-2"]))
             .expect("the returned output");
         assert_eq!(preferred.name(), "DP-1");
     }
@@ -276,7 +307,9 @@ mod tests {
         let mut router = OutputRouter::default();
         router.replace_monitors(&[monitor("DP-1", true, 1920, 4.0 / 3.0)]);
 
-        let selected = router.select(None, &names(&["DP-1"])).expect("the output");
+        let selected = router
+            .select(None, None, &names(&["DP-1"]))
+            .expect("the output");
         assert_eq!(selected.logical_width(), Some(1440.0));
         assert_eq!(selected.logical_height(), Some(810.0));
     }

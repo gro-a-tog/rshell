@@ -28,9 +28,7 @@ use uuid::Uuid;
 
 use crate::application::Coordinator;
 use crate::capture::{CaptureController, CapturedFrame, frame_to_render_image};
-use crate::domain::{
-    Action, ActionId, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId,
-};
+use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
 use crate::services::overview_state::OverviewCoordinator;
 use crate::services::session::{Session, SessionConfig, SessionUpdate};
@@ -182,7 +180,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
     keyboard_layout: Option<String>,
-    keyboard_pending_action: Option<ActionId>,
+    keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
     last_volume: Option<u8>,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
@@ -213,7 +211,6 @@ pub struct ShellApp {
     /// The runtime that persists configuration updates off the UI thread.
     shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
-    keyboard_action_counter: u64,
     last_notification_revision: u64,
     notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     notification_server_thread: Option<std::thread::JoinHandle<()>>,
@@ -923,7 +920,7 @@ impl ShellApp {
             brightness_level: None,
             brightness_error: None,
             keyboard_layout: None,
-            keyboard_pending_action: None,
+            keyboard_switch_pending: false,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
             volume_worker: None,
@@ -944,7 +941,6 @@ impl ShellApp {
             shell_config: shell_config.clone(),
             shell_config_runtime,
             keyboard_name: None,
-            keyboard_action_counter: 0,
             last_notification_revision: 0,
             notification_shutdown_tx: None,
             notification_server_thread: None,
@@ -1090,15 +1086,44 @@ impl ShellApp {
         }
     }
 
+    fn configure_frost_overlay(
+        &self,
+        options: &mut WindowOptions,
+        namespace: &str,
+        display_id: Option<DisplayId>,
+        from_bar: bool,
+    ) {
+        options.display_id = display_id;
+        options.titlebar = None;
+        options.window_background = materials::glass_window_background(&self.tokens);
+        let (anchor, margin) = if from_bar {
+            (
+                layer_shell::Anchor::TOP | layer_shell::Anchor::RIGHT,
+                Some((px(8.), px(12.), px(0.), px(0.))),
+            )
+        } else {
+            (layer_shell::Anchor::empty(), None)
+        };
+        options.kind = gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
+            namespace: namespace.to_owned(),
+            layer: layer_shell::Layer::Overlay,
+            anchor,
+            exclusive_zone: None,
+            exclusive_edge: None,
+            margin,
+            keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
+        });
+    }
+
     fn show_notifications(&mut self, cx: &mut Context<Self>) {
         self.close_notifications(cx);
         let request = DeferredWindowRequest::new();
         self.notifications_window_request = Some(request.clone());
         let shell_entity = cx.entity();
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(300.), px(200.)),
-                size(px(400.), px(300.)),
+                size(px(384.), px(320.)),
             ))),
             titlebar: Some(gpui_kit::TitlebarOptions {
                 title: Some("Notifications".into()),
@@ -1107,6 +1132,14 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
+        if self.availability.command_session().is_some() {
+            self.configure_frost_overlay(
+                &mut options,
+                "rshell-notifications",
+                self.bar_target.as_ref().map(|target| target.display_id),
+                true,
+            );
+        }
         let captured: Rc<RefCell<Option<Entity<NotificationsView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
@@ -1115,9 +1148,14 @@ impl ShellApp {
             request,
             "notifications",
             options,
-            move |_window, cx| {
-                let entity = cx.new(|_cx| NotificationsView {
-                    shell: shell_entity.clone(),
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    let focus_handle = cx.focus_handle();
+                    focus_handle.focus(window, cx);
+                    NotificationsView {
+                        shell: shell_entity.clone(),
+                        focus_handle,
+                    }
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
                 entity
@@ -1196,7 +1234,7 @@ impl ShellApp {
         let request = DeferredWindowRequest::new();
         self.clipboard_window_request = Some(request.clone());
         let shell_entity = cx.entity();
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(240.), px(160.)),
                 size(px(440.), px(380.)),
@@ -1208,6 +1246,14 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
+        if self.availability.command_session().is_some() {
+            self.configure_frost_overlay(
+                &mut options,
+                "rshell-clipboard",
+                self.bar_target.as_ref().map(|target| target.display_id),
+                true,
+            );
+        }
         let captured: Rc<RefCell<Option<Entity<ClipboardHistoryView>>>> =
             Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
@@ -1883,17 +1929,23 @@ impl ShellApp {
             ..Default::default()
         };
         if self.availability.command_session().is_some() {
-            options.display_id = self.focused_display_id(cx);
-            options.titlebar = None;
-            options.kind = gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                namespace: "rshell-launcher".to_owned(),
-                layer: layer_shell::Layer::Overlay,
-                anchor: layer_shell::Anchor::empty(),
-                exclusive_zone: None,
-                exclusive_edge: None,
-                margin: None,
-                keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
-            });
+            let display_id = self.focused_display_id(cx);
+            self.configure_frost_overlay(&mut options, "rshell-launcher", display_id, false);
+            if let Some(display) = options
+                .display_id
+                .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
+            {
+                let display_size = display.bounds().size;
+                options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::point(px(0.), px(0.)),
+                    size(
+                        px(520.).min(display_size.width - px(24.)).max(px(1.)),
+                        px(440.)
+                            .min(display_size.height - px(top_bar::BAR_HEIGHT + 24.))
+                            .max(px(1.)),
+                    ),
+                )));
+            }
         }
         let captured: Rc<RefCell<Option<Entity<LauncherView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
@@ -2274,7 +2326,7 @@ impl ShellApp {
         self.overview_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let display_id = self.focused_display_id(cx);
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(100.), px(100.)),
                 size(px(640.), px(360.)),
@@ -2290,6 +2342,10 @@ impl ShellApp {
             ..Default::default()
         };
 
+        if self.availability.command_session().is_some() {
+            self.configure_frost_overlay(&mut options, "rshell-overview", display_id, false);
+        }
+
         let window_id = window_id.clone();
         let captured = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
@@ -2298,12 +2354,17 @@ impl ShellApp {
             request,
             "overview",
             options,
-            move |_, cx| {
-                let entity = cx.new(|_| OverviewPanel {
-                    shell: shell_entity,
-                    window_id,
-                    frame: None,
-                    unavailable: Some("No confirmed window capture identity".to_owned()),
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    let focus_handle = cx.focus_handle();
+                    focus_handle.focus(window, cx);
+                    OverviewPanel {
+                        shell: shell_entity,
+                        window_id,
+                        focus_handle,
+                        frame: None,
+                        unavailable: Some("No confirmed window capture identity".to_owned()),
+                    }
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
                 entity
@@ -2404,31 +2465,20 @@ impl ShellApp {
         }
     }
 
-    /// Request a keyboard layout switch through the typed session worker.
-    pub fn request_keyboard_layout(&mut self, _layout: &str) -> bool {
-        let Some(runtime_session) = self.availability.command_session() else {
-            return false;
-        };
-        let Some(keyboard) = self.keyboard_name.clone() else {
-            return false;
-        };
-        self.keyboard_action_counter = self.keyboard_action_counter.wrapping_add(1);
-        let action = ActionId::new(self.keyboard_action_counter);
-        self.keyboard_pending_action = Some(action);
-        match self
-            .session
-            .switch_keyboard_layout(runtime_session, action, keyboard)
-        {
-            Ok(()) => true,
-            Err(_) => {
-                self.keyboard_pending_action = None;
-                false
-            }
+    /// Cycle the main compositor keyboard and wait for readback.
+    pub fn next_keyboard_layout(&mut self) {
+        if self.keyboard_switch_pending {
+            return;
         }
-    }
-
-    pub fn next_keyboard_layout(&mut self) -> bool {
-        self.request_keyboard_layout("next")
+        let Some(session) = self.availability.command_session() else {
+            self.osd
+                .set("Keyboard layout requires a Hyprland connection");
+            return;
+        };
+        match self.session.switch_keyboard_layout(session) {
+            Ok(()) => self.keyboard_switch_pending = true,
+            Err(error) => self.osd.set(format!("Keyboard layout: {error}")),
+        }
     }
 
     /// Apply one update from the session runtime.
@@ -2470,17 +2520,17 @@ impl ShellApp {
                 let monitor_change = match &event {
                     crate::services::hyprland::Event::FocusedMonitor { monitor, .. } => {
                         self.output_router.set_focused(monitor);
-                        Some(false)
+                        false
                     }
                     crate::services::hyprland::Event::MonitorAdded { name } => {
                         self.output_router.add_monitor(name);
-                        Some(true)
+                        true
                     }
                     crate::services::hyprland::Event::MonitorRemoved { name } => {
                         self.output_router.remove_monitor(name);
-                        Some(true)
+                        true
                     }
-                    crate::services::hyprland::Event::ConfigReloaded => Some(true),
+                    crate::services::hyprland::Event::ConfigReloaded => true,
                     crate::services::hyprland::Event::ActiveLayout { keyboard, layout } => {
                         if self.keyboard_name.is_none()
                             || self.keyboard_name.as_deref() == Some(keyboard.as_str())
@@ -2490,17 +2540,15 @@ impl ShellApp {
                             }
                             self.keyboard_layout = Some(layout.clone());
                         }
-                        None
+                        false
                     }
-                    _ => None,
+                    _ => false,
                 };
 
                 apply_event(self.coordinator.state_mut(), &event);
                 self.refresh_dock();
-                if let Some(needs_refresh) = monitor_change {
-                    if needs_refresh {
-                        self.request_monitor_refresh();
-                    }
+                if monitor_change {
+                    self.request_monitor_refresh();
                     self.sync_bar_output(cx);
                     self.reconcile_background_surfaces(cx);
                 }
@@ -2535,7 +2583,7 @@ impl ShellApp {
                 self.overview_identifier = None;
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
-                self.keyboard_pending_action = None;
+                self.keyboard_switch_pending = false;
                 // The running windows are no longer confirmed, so the dock
                 // shows nothing until a new snapshot lands.
                 self.dock_apps.clear();
@@ -2566,8 +2614,20 @@ impl ShellApp {
                 if failed && applied {
                     self.record_last_coordinator_failure();
                 }
-                if self.keyboard_pending_action == Some(action) {
-                    self.keyboard_pending_action = None;
+                cx.notify();
+            }
+            SessionUpdate::KeyboardLayoutChanged { session, result } => {
+                if self.availability.command_session() != Some(session) {
+                    return;
+                }
+                self.keyboard_switch_pending = false;
+                match result {
+                    Ok(layout) => {
+                        self.osd.set(format!("Keyboard layout · {}", layout.layout));
+                        self.keyboard_name = Some(layout.name);
+                        self.keyboard_layout = Some(layout.layout);
+                    }
+                    Err(error) => self.osd.set(error),
                 }
                 cx.notify();
             }
@@ -2792,10 +2852,13 @@ impl ShellApp {
             .map(|route| route.name().to_owned())
             .collect();
 
-        if let Some(route) = self
-            .output_router
-            .select(self.preferred_output.as_deref(), &available)
-            && let Some(display) = display_for_output(displays, route.name())
+        if let Some(route) = self.output_router.select(
+            self.preferred_output.as_deref(),
+            self.bar_target
+                .as_ref()
+                .and_then(|target| target.monitor_name.as_deref()),
+            &available,
+        ) && let Some(display) = display_for_output(displays, route.name())
         {
             let width = route
                 .logical_width()
@@ -2946,6 +3009,7 @@ impl Render for ShellApp {
 pub struct OverviewPanel {
     shell: Entity<ShellApp>,
     window_id: WindowId,
+    focus_handle: FocusHandle,
     frame: Option<CapturedFrame>,
     unavailable: Option<String>,
 }
@@ -2953,7 +3017,8 @@ pub struct OverviewPanel {
 impl Render for OverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.shell.read(cx).tokens().clone();
-        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (tint, ink, secondary) = materials::frost_palette(&tokens);
+        let corner = px(materials::radius(MaterialType::Frost, &tokens));
         let window_id = self.window_id.clone();
         let shell = self.shell.clone();
 
@@ -2972,10 +3037,11 @@ impl Render for OverviewPanel {
             let shell = shell.clone();
             let window_id = window_id.clone();
             cx.listener(move |_, event: &gpui_kit::KeyDownEvent, _, cx| {
-                let key = event.keystroke.key.as_str();
-                if key == "Escape" {
-                    shell.update(cx, |app, cx| app.hide_overview(cx));
-                } else if key == "Enter" || key == " " || key == "space" {
+                let key = event.keystroke.key.to_ascii_lowercase();
+                if key == "escape" {
+                    let shell = shell.clone();
+                    cx.defer(move |cx| shell.update(cx, |app, cx| app.hide_overview(cx)));
+                } else if key == "enter" || key == " " || key == "space" {
                     let window_id = window_id.clone();
                     shell.update(cx, move |app, _| {
                         app.request_window(window_id.clone());
@@ -2989,7 +3055,11 @@ impl Render for OverviewPanel {
             let reason = reason.clone();
             return div()
                 .size_full()
-                .bg(materials::bar_background(&tokens))
+                .bg(tint)
+                .rounded(corner)
+                .border_1()
+                .border_color(materials::bar_edge(&tokens))
+                .track_focus(&self.focus_handle)
                 .on_mouse_down(MouseButton::Left, on_backdrop_click)
                 .on_key_down(on_key_down)
                 .child(
@@ -3013,7 +3083,11 @@ impl Render for OverviewPanel {
                 Err(_) => {
                     return div()
                         .size_full()
-                        .bg(materials::bar_background(&tokens))
+                        .bg(tint)
+                        .rounded(corner)
+                        .border_1()
+                        .border_color(materials::bar_edge(&tokens))
+                        .track_focus(&self.focus_handle)
                         .on_mouse_down(MouseButton::Left, on_backdrop_click)
                         .on_key_down(on_key_down)
                         .child(
@@ -3043,7 +3117,11 @@ impl Render for OverviewPanel {
 
             return div()
                 .size_full()
-                .bg(materials::bar_background(&tokens))
+                .bg(tint)
+                .rounded(corner)
+                .border_1()
+                .border_color(materials::bar_edge(&tokens))
+                .track_focus(&self.focus_handle)
                 .on_mouse_down(MouseButton::Left, on_backdrop_click)
                 .on_key_down(on_key_down)
                 .child(
@@ -3084,7 +3162,12 @@ impl Render for OverviewPanel {
         // Waiting for the first capture frame.
         div()
             .size_full()
-            .bg(materials::bar_background(&tokens))
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(tint)
+            .rounded(corner)
+            .border_1()
+            .border_color(materials::bar_edge(&tokens))
+            .track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, on_backdrop_click)
             .on_key_down(on_key_down)
             .child(
@@ -3407,7 +3490,10 @@ impl Focusable for DiagnosticsView {
 impl Render for DiagnosticsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens.clone();
-        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (ink, secondary) = (
+            materials::to_rgba(tokens.paper.text),
+            materials::to_rgba(tokens.ink_secondary),
+        );
         let report = self.shell.read(cx).diagnostics_report();
         let accent = materials::to_rgba(tokens.accent_ink);
 
@@ -3554,7 +3640,8 @@ impl Render for DiagnosticsView {
 
         div()
             .size_full()
-            .bg(materials::bar_background(&tokens))
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(materials::to_rgba(tokens.paper.background))
             .p_4()
             .flex()
             .flex_col()
@@ -3781,7 +3868,7 @@ impl Focusable for ClipboardHistoryView {
 impl Render for ClipboardHistoryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens.clone();
-        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let (entries, status, enabled) = {
             let shell = self.shell.read(cx);
             let entries: Vec<String> = shell
@@ -3866,21 +3953,18 @@ impl Render for ClipboardHistoryView {
                 shell.clear_clipboard_history(cx);
             });
         });
-        let clear_button = div()
-            .id("clear-clipboard-history")
-            .px_2()
-            .py_1()
-            .rounded(px(4.0))
-            .bg(rgba(0x33333333))
-            .text_color(ink)
-            .text_size(px(12.0))
-            .cursor_pointer()
-            .on_click(on_clear)
-            .child("Clear history");
+        let clear_button =
+            materials::control("clear-clipboard-history", &tokens, ControlState::Resting)
+                .on_click(on_clear)
+                .child("Clear history");
 
         div()
             .size_full()
-            .bg(materials::bar_background(&tokens))
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(tint)
+            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
+            .border_1()
+            .border_color(materials::bar_edge(&tokens))
             .p_4()
             .flex()
             .flex_col()
@@ -3926,85 +4010,102 @@ impl Render for ClipboardHistoryView {
 /// Simple notifications history view.
 pub struct NotificationsView {
     shell: Entity<ShellApp>,
+    focus_handle: FocusHandle,
 }
 
-impl gpui_kit::Render for NotificationsView {
-    fn render(
-        &mut self,
-        _window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> impl gpui_kit::IntoElement {
+impl Render for NotificationsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
         let tokens = shell.tokens().clone();
+        let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let count = shell.notification_unread_count();
         let coord = shell.notification_coordinator.lock().unwrap();
-        let entries: Vec<(String, String, String, u32)> = coord
+        let entries: Vec<_> = coord
             .state()
             .tracked_notifications()
-            .map(|t| {
+            .map(|tracked| {
+                let notice = &tracked.notification;
                 (
-                    t.notification.app_name().to_owned(),
-                    t.notification.summary().to_owned(),
-                    t.notification.body().to_owned(),
-                    t.notification.id().serial(),
+                    notice.id().clone(),
+                    notice.app_name().to_owned(),
+                    notice.summary().to_owned(),
+                    notice.body().to_owned(),
                 )
             })
             .collect();
         drop(coord);
-        let mut list = gpui_kit::div().flex().flex_col().gap_2();
-        list = list.child(gpui_kit::div().child(format!("Unread: {}", count)));
-        for (app, summary, body, serial) in &entries {
-            list = list.child(
-                gpui_kit::div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p(gpui_kit::px(4.0))
-                    .bg(materials::bar_background(&tokens))
-                    .rounded(gpui_kit::px(4.0))
-                    .child(gpui_kit::div().child(format!("[{}] {}", app, summary)))
-                    .child(
-                        gpui_kit::div()
-                            .text_size(gpui_kit::px(11.0))
-                            .child(body.clone()),
-                    ),
-            );
-            let shell_entity = self.shell.clone();
-            let sid = *serial;
-            let on_dismiss = cx.listener(move |_view, _, _, cx| {
-                shell_entity.update(cx, |shell, _cx| {
-                    let mut coord = shell.notification_coordinator.lock().unwrap();
-                    let ids: Vec<_> = coord
-                        .state()
-                        .tracked_notifications()
-                        .map(|t| t.notification.id().clone())
-                        .collect();
-                    for nid in ids {
-                        if nid.serial() == sid {
-                            coord.state_mut().close(
-                                &nid,
-                                crate::services::notification_state::CloseReason::DismissedByUser,
-                            );
-                        }
-                    }
+
+        let mut list = div()
+            .id("notifications-list")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if entries.is_empty() {
+            list = list.child(div().p_3().text_color(secondary).child("No notifications"));
+        }
+        for (id, app, summary, body) in entries {
+            let serial = id.serial();
+            let shell = self.shell.clone();
+            let dismiss = cx.listener(move |_, _, _, cx| {
+                shell.update(cx, |shell, _| {
+                    shell
+                        .notification_coordinator
+                        .lock()
+                        .unwrap()
+                        .state_mut()
+                        .close(
+                            &id,
+                            crate::services::notification_state::CloseReason::DismissedByUser,
+                        );
                 });
                 cx.notify();
             });
             list = list.child(
-                gpui_kit::div()
-                    .id(("dismiss", *serial))
-                    .px_2()
-                    .py_1()
-                    .rounded(gpui_kit::px(4.0))
-                    .bg(gpui_kit::rgba(0x33333333))
-                    .cursor_pointer()
-                    .on_click(on_dismiss)
-                    .child("Dismiss"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
+                    .bg(materials::resolve_style(
+                        ControlState::Resting,
+                        MaterialType::Utility,
+                        &tokens,
+                    )
+                    .0)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_color(secondary).text_size(px(12.)).child(app))
+                            .child(
+                                materials::control(
+                                    ("dismiss", serial),
+                                    &tokens,
+                                    ControlState::Resting,
+                                )
+                                .on_click(dismiss)
+                                .child("Dismiss"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(summary),
+                    )
+                    .when(!body.is_empty(), |row| {
+                        row.child(div().text_size(px(13.)).child(body))
+                    }),
             );
         }
-        let shell_entity = self.shell.clone();
-        let on_mark_all = cx.listener(move |_view, _, _, cx| {
-            shell_entity.update(cx, |shell, _cx| {
+        let shell = self.shell.clone();
+        let mark_read = cx.listener(move |_, _, _, cx| {
+            shell.update(cx, |shell, _| {
                 shell
                     .notification_coordinator
                     .lock()
@@ -4014,22 +4115,56 @@ impl gpui_kit::Render for NotificationsView {
             });
             cx.notify();
         });
-        list = list.child(
-            gpui_kit::div()
-                .id("mark-all-read")
-                .px_2()
-                .py_1()
-                .rounded(gpui_kit::px(4.0))
-                .bg(gpui_kit::rgba(0x33333333))
-                .cursor_pointer()
-                .on_click(on_mark_all)
-                .child("Mark all read"),
-        );
+        let shell = self.shell.clone();
+        let close = cx.listener(move |_, event: &gpui_kit::KeyDownEvent, _, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                let shell = shell.clone();
+                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.close_notifications(cx)));
+            }
+        });
         div()
             .size_full()
-            .bg(materials::to_rgba(tokens.paper.background))
-            .text_color(materials::to_rgba(tokens.paper.text))
-            .p_3()
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(tint)
+            .text_color(ink)
+            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
+            .border_1()
+            .border_color(materials::bar_edge(&tokens))
+            .track_focus(&self.focus_handle)
+            .on_key_down(close)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("Notifications"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(secondary)
+                                    .child(format!("{count} unread")),
+                            ),
+                    )
+                    .child(
+                        materials::control("mark-all-read", &tokens, ControlState::Resting)
+                            .on_click(mark_read)
+                            .child("Mark all read"),
+                    ),
+            )
             .child(list)
     }
 }
@@ -4045,12 +4180,10 @@ pub struct LauncherView {
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
     selected_index: usize,
+    scroll: gpui_kit::ScrollHandle,
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
 }
-
-/// The number of launcher rows that the window shows at once.
-const LAUNCHER_ROWS: usize = 12;
 
 /// One launcher row prepared for rendering.
 #[derive(Clone, Debug)]
@@ -4089,16 +4222,6 @@ fn next_selection_index(current: usize, len: usize, delta: isize) -> usize {
     (current as isize + delta).rem_euclid(len as isize) as usize
 }
 
-/// Keep the selected launcher row inside the visible result window.
-fn launcher_window_start(selected: usize, total: usize, rows: usize) -> usize {
-    if total <= rows || rows == 0 {
-        return 0;
-    }
-    selected
-        .saturating_sub(rows / 2)
-        .min(total.saturating_sub(rows))
-}
-
 impl LauncherView {
     pub fn new(
         shell: Entity<ShellApp>,
@@ -4116,6 +4239,7 @@ impl LauncherView {
             |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
                 view.query = state.read(cx).value().to_string();
                 view.selected_index = 0;
+                view.scroll.scroll_to_top_of_item(0);
                 cx.notify();
             },
         )
@@ -4146,6 +4270,7 @@ impl LauncherView {
             search,
             query: String::new(),
             selected_index: 0,
+            scroll: gpui_kit::ScrollHandle::new(),
             _key_subscription: key_subscription,
         }
     }
@@ -4167,6 +4292,9 @@ impl LauncherView {
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let len = self.matching_items(cx).len();
         self.selected_index = next_selection_index(self.selected_index, len, delta);
+        if len > 0 {
+            self.scroll.scroll_to_item(self.selected_index);
+        }
     }
 
     fn launch_selected(&mut self, cx: &mut Context<Self>) {
@@ -4208,16 +4336,17 @@ impl gpui_kit::Render for LauncherView {
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         let tokens = self.tokens.clone();
-        let (ink, secondary) = materials::bar_inks(&tokens);
+        let (tint, ink, secondary) = materials::frost_palette(&tokens);
+        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(_window);
         let items = self.matching_items(cx);
         if self.selected_index >= items.len() {
             self.selected_index = items.len().saturating_sub(1);
         }
         let total = items.len();
-        let window_start = launcher_window_start(self.selected_index, total, LAUNCHER_ROWS);
 
         let mut list = div()
             .id("launcher-list")
+            .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
@@ -4232,20 +4361,16 @@ impl gpui_kit::Render for LauncherView {
                     .child("No matching application"),
             );
         }
-        for (index, item) in items
-            .into_iter()
-            .enumerate()
-            .skip(window_start)
-            .take(LAUNCHER_ROWS)
-        {
+        for (index, item) in items.into_iter().enumerate() {
             let selected = index == self.selected_index;
             let state = if selected {
                 ControlState::Focused
             } else {
                 ControlState::Resting
             };
-            let (background, border, text) =
+            let (background, border, _) =
                 materials::resolve_style(state, MaterialType::Utility, &tokens);
+            let resting = gpui_kit::rgba(0xFFFFFF20);
             let (hover_background, _, _) =
                 materials::resolve_style(ControlState::Hovered, MaterialType::Utility, &tokens);
             let shell_entity = self.shell.clone();
@@ -4272,7 +4397,12 @@ impl gpui_kit::Render for LauncherView {
                 div()
                     .size(px(28.0))
                     .rounded(px(6.0))
-                    .bg(rgba(0x00000018))
+                    .bg(materials::resolve_style(
+                        ControlState::Resting,
+                        MaterialType::Paper,
+                        &tokens,
+                    )
+                    .0)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -4282,31 +4412,42 @@ impl gpui_kit::Render for LauncherView {
                     .into_any_element()
             };
 
-            let mut row = div()
+            let row = div()
                 .id(format!("launch-{}", item.id))
                 .px_2()
                 .py_1()
-                .rounded(px(6.0))
+                .flex_shrink_0()
+                .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
                 .flex()
                 .items_center()
                 .gap_2()
-                .bg(background)
-                .text_color(text)
-                .text_size(px(13.0))
+                .bg(if selected { background } else { resting })
+                .border_1()
+                .border_color(if selected || tokens.preferences.high_contrast {
+                    border.unwrap_or(resting)
+                } else {
+                    gpui_kit::rgba(0)
+                })
+                .text_color(ink)
+                .text_size(px(14.0))
+                .when(selected, |row| {
+                    row.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                })
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_background))
                 .on_click(on_launch)
                 .child(icon)
                 .child(item.name);
-            if let Some(border) = border {
-                row = row.border_1().border_color(border);
-            }
             list = list.child(row);
         }
 
         div()
             .size_full()
-            .bg(materials::bar_background(&tokens))
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .bg(tint)
+            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
+            .border_1()
+            .border_color(materials::bar_edge(&tokens))
             .p_4()
             .flex()
             .flex_col()
@@ -4318,7 +4459,29 @@ impl gpui_kit::Render for LauncherView {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Apps"),
             )
-            .child(gpui_kit::component::input::Input::new(&self.search).w_full())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
+                    .bg(tint)
+                    .border_1()
+                    .border_color(if search_focused {
+                        materials::focus_color(&tokens)
+                    } else {
+                        materials::bar_edge(&tokens)
+                    })
+                    .child(
+                        gpui_kit::component::input::Input::new(&self.search)
+                            .appearance(false)
+                            .prefix(
+                                gpui_kit::svg()
+                                    .path("icons/search.svg")
+                                    .size(px(14.))
+                                    .text_color(secondary),
+                            )
+                            .w_full(),
+                    ),
+            )
             .child(
                 div()
                     .text_color(secondary)
@@ -4353,15 +4516,6 @@ mod tests {
         assert_eq!(next_selection_index(2, 3, 1), 0);
         assert_eq!(next_selection_index(0, 3, -1), 2);
         assert_eq!(next_selection_index(0, 0, 1), 0);
-    }
-
-    #[test]
-    fn launcher_window_keeps_the_selection_visible() {
-        assert_eq!(launcher_window_start(0, 30, 12), 0);
-        assert_eq!(launcher_window_start(6, 30, 12), 0);
-        assert_eq!(launcher_window_start(7, 30, 12), 1);
-        assert_eq!(launcher_window_start(29, 30, 12), 18);
-        assert_eq!(launcher_window_start(4, 8, 12), 0);
     }
 
     #[test]

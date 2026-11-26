@@ -215,6 +215,55 @@ pub fn button_element(
     material_element(label, state, MaterialType::Droplet, tokens)
 }
 
+/// Compact Utility control with a visible edge and interaction states.
+pub fn control(
+    id: impl Into<gpui_kit::ElementId>,
+    tokens: &Tokens,
+    state: ControlState,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    interactive_control(id, tokens, MaterialType::Utility, state)
+}
+
+pub fn primary_control(
+    id: impl Into<gpui_kit::ElementId>,
+    tokens: &Tokens,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    interactive_control(id, tokens, MaterialType::Droplet, ControlState::Resting)
+        .shadow_sm()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+}
+
+fn interactive_control(
+    id: impl Into<gpui_kit::ElementId>,
+    tokens: &Tokens,
+    kind: MaterialType,
+    state: ControlState,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let (background, edge, ink) = resolve_style(state, kind, tokens);
+    let (hovered, _, _) = resolve_style(ControlState::Hovered, kind, tokens);
+    let (pressed, _, _) = resolve_style(ControlState::Pressed, kind, tokens);
+    let focus = focus_color(tokens);
+    div()
+        .id(id)
+        .h(px(28.))
+        .px_2()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(radius(kind, tokens)))
+        .bg(background)
+        .text_color(ink)
+        .text_size(px(12.))
+        .border_1()
+        .border_color(edge.unwrap_or(background))
+        .cursor_pointer()
+        .focusable()
+        .tab_index(0)
+        .hover(move |style| style.bg(hovered))
+        .active(move |style| style.bg(pressed))
+        .focus_visible(move |style| style.border_color(focus))
+}
+
 /// The bar's chrome background: ambient glass, with preference fallbacks.
 pub fn bar_background(tokens: &Tokens) -> Rgba {
     resolve_style(ControlState::Resting, MaterialType::Ambient, tokens).0
@@ -234,9 +283,20 @@ pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
 
-/// The bar uses darker inks when its glass tint can sit over dark wallpaper.
+/// Text for light glass over the darkest possible wallpaper.
 pub fn bar_inks(tokens: &Tokens) -> (Rgba, Rgba) {
-    let tint = bar_background(tokens);
+    readable_glass_inks(bar_background(tokens), tokens)
+}
+
+/// Frost popup colors with enough tint for dark text against black wallpaper.
+pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
+    let (mut tint, _, _) = resolve_style(ControlState::Resting, MaterialType::Frost, tokens);
+    tint.a = tint.a.max(0.64);
+    let (ink, secondary) = readable_glass_inks(tint, tokens);
+    (tint, ink, secondary)
+}
+
+fn readable_glass_inks(tint: Rgba, tokens: &Tokens) -> (Rgba, Rgba) {
     // Black wallpaper gives the light tint its darkest composited background.
     let darkest_background = to_color(Rgba {
         r: tint.r * tint.a,
@@ -281,6 +341,21 @@ pub fn default_preferences() -> Preferences {
 mod tests {
     use super::*;
     use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
+
+    #[test]
+    fn frost_inks_remain_readable_over_black_wallpaper() {
+        let (tint, ink, secondary) = frost_palette(&Tokens::built_in());
+        assert!(tint.a < 1.);
+        let black_backdrop = to_color(Rgba {
+            r: tint.r * tint.a,
+            g: tint.g * tint.a,
+            b: tint.b * tint.a,
+            a: 1.,
+        });
+        for color in [ink, secondary] {
+            assert!(to_color(color).contrast_ratio(black_backdrop) >= MIN_TEXT_CONTRAST);
+        }
+    }
 
     #[test]
     fn resting_state_uses_base_colors() {
