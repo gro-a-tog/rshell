@@ -161,29 +161,32 @@ pub struct Snapshot {
 struct RawKeyboardDevice {
     name: String,
     #[serde(default)]
+    main: bool,
+    #[serde(default)]
     active_keymap: Option<String>,
 }
 
+/// Result of querying the main keyboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardLayout {
+    pub name: String,
+    pub layout: String,
+}
+
 /// Query the main keyboard layout from `j/devices`.
-pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<String>, IpcError> {
+pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<KeyboardLayout>, IpcError> {
     let raw: serde_json::Value = query_json(paths, "devices")?;
-    // Devices JSON has a "keyboards" array.
     if let Some(keyboards) = raw.get("keyboards").and_then(|v| v.as_array()) {
         for kb in keyboards {
             if let Ok(dev) = serde_json::from_value::<RawKeyboardDevice>(kb.clone())
-                && dev.name.contains("main") == false
+                && dev.main
                 && let Some(layout) = dev.active_keymap
             {
-                // Prefer the first keyboard with a layout.
-                return Ok(Some(layout));
+                return Ok(Some(KeyboardLayout {
+                    name: dev.name,
+                    layout,
+                }));
             }
-        }
-        // Fallback: first keyboard.
-        if let Some(first) = keyboards.first()
-            && let Ok(dev) = serde_json::from_value::<RawKeyboardDevice>(first.clone())
-            && let Some(layout) = dev.active_keymap
-        {
-            return Ok(Some(layout));
         }
     }
     Ok(None)
