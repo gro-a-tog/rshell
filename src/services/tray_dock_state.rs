@@ -92,6 +92,11 @@ impl TrayDockState {
         }
     }
 
+    /// Remove every tray entry. Used when a refresh finds no item.
+    pub fn clear_trays(&mut self) {
+        self.trays.clear();
+    }
+
     pub fn set_tray_menu(&mut self, app_id: &str, menu: Vec<String>) -> bool {
         if let Some(e) = self.trays.get_mut(app_id) {
             e.menu = menu;

@@ -87,6 +87,8 @@ pub struct ShellApp {
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
+    tray_worker: Option<crate::services::tray_worker::TrayWorker>,
+    tray_dock: crate::services::tray_dock_state::TrayDockState,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -196,6 +198,11 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
+            // Startup: spawn tray worker.
+            let _ = weak.update(cx, |shell, _cx| {
+                shell.tray_worker = crate::services::tray_worker::TrayWorker::spawn();
+            });
+
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::mpris_worker::MediaWorker::spawn();
@@ -291,6 +298,18 @@ impl ShellApp {
                                     cx.notify();
                                 }
                             }
+                        }
+                    }
+                    // Poll tray worker (non-blocking).
+                    if let Some(worker) = &shell.tray_worker {
+                        while let Ok(items) = worker.result_rx.try_recv() {
+                            shell.tray_dock.clear_trays();
+                            for item in &items {
+                                shell.tray_dock.register_tray(
+                                    crate::services::status_notifier::to_tray_entry(item),
+                                );
+                            }
+                            cx.notify();
                         }
                     }
                     // Poll media worker (non-blocking).
@@ -515,6 +534,8 @@ impl ShellApp {
             backlight_worker: None,
             battery_worker: None,
             media_worker: None,
+            tray_worker: None,
+            tray_dock: crate::services::tray_dock_state::TrayDockState::new(),
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -736,6 +757,20 @@ impl ShellApp {
 
     pub fn device_state(&self) -> &crate::services::device_state::DeviceServiceState {
         &self.device_state
+    }
+
+    pub fn tray_dock(&self) -> &crate::services::tray_dock_state::TrayDockState {
+        &self.tray_dock
+    }
+
+    /// Activate one tray item. Toggles its visibility as the tray action.
+    pub fn activate_tray_item(&mut self, app_id: String) {
+        let visible = self
+            .tray_dock
+            .tray(&app_id)
+            .map(|entry| entry.visible)
+            .unwrap_or(false);
+        self.tray_dock.set_tray_visible(&app_id, !visible);
     }
 
     /// Toggle the settings window. Returns the result.

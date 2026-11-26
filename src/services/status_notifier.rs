@@ -1,0 +1,370 @@
+//! StatusNotifierWatcher service for the system tray.
+//!
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use zbus::blocking::Connection;
+use zbus::zvariant::Value;
+
+/// Bus name prefix used by StatusNotifierItem services.
+pub const ITEM_PREFIX: &str = "org.kde.StatusNotifierItem-";
+
+/// Bus name of the watcher service.
+pub const WATCHER_BUS_NAME: &str = "org.kde.StatusNotifierWatcher";
+
+/// Object path of the watcher service.
+pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+
+/// Object path of a StatusNotifierItem.
+pub const ITEM_PATH: &str = "/StatusNotifierItem";
+
+/// Confirmed tray entry read from a StatusNotifierItem.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotifierItem {
+    pub bus_name: String,
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub status: String,
+    pub icon_name: String,
+}
+
+impl NotifierItem {
+    pub fn is_visible(&self) -> bool {
+        !self.title.is_empty() && self.status != "Passive"
+    }
+}
+
+/// Shared registry of confirmed tray entries.
+pub type Registry = Arc<Mutex<BTreeMap<String, NotifierItem>>>;
+
+/// The watcher interface served at the StatusNotifierWatcher path.
+pub struct WatcherInterface {
+    registry: Registry,
+}
+
+#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+impl WatcherInterface {
+    #[zbus(property)]
+    fn registered_status_notifier_items(&self) -> Vec<String> {
+        self.registry.lock().unwrap().keys().cloned().collect()
+    }
+
+    #[zbus(property)]
+    fn is_status_notifier_host_registered(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn protocol_version(&self) -> i32 {
+        0
+    }
+
+    fn register_status_notifier_item(&self, service: &str) {
+        if let Some(item) = read_item(service) {
+            self.registry
+                .lock()
+                .unwrap()
+                .insert(item.bus_name.clone(), item);
+        }
+    }
+
+    fn register_status_notifier_host(&self, _service: &str) {}
+}
+
+/// Read one StatusNotifierItem from the session bus.
+pub fn read_item(bus_name: &str) -> Option<NotifierItem> {
+    let conn = Connection::session().ok()?;
+    read_item_with(&conn, bus_name)
+}
+
+/// Read one StatusNotifierItem using an existing connection.
+pub fn read_item_with(conn: &Connection, bus_name: &str) -> Option<NotifierItem> {
+    let proxy =
+        zbus::blocking::Proxy::new(conn, bus_name, ITEM_PATH, "org.freedesktop.DBus.Properties")
+            .ok()?;
+    let id = property_string(&proxy, "Id").unwrap_or_default();
+    let category = property_string(&proxy, "Category").unwrap_or_default();
+    let title = property_string(&proxy, "Title").unwrap_or_default();
+    let status = property_string(&proxy, "Status").unwrap_or_default();
+    let icon_name = property_string(&proxy, "IconName").unwrap_or_default();
+    Some(NotifierItem {
+        bus_name: bus_name.to_owned(),
+        id,
+        category,
+        title,
+        status,
+        icon_name,
+    })
+}
+
+fn property_string(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> Option<String> {
+    let value: zbus::zvariant::OwnedValue = proxy
+        .call("Get", &("org.kde.StatusNotifierItem", name))
+        .ok()?;
+    value.downcast_ref::<String>().ok()
+}
+
+/// Registry of confirmed tray entries with a watcher service.
+pub struct StatusNotifier {
+    conn: Connection,
+    registry: Registry,
+    owns_service: bool,
+}
+
+impl StatusNotifier {
+    /// Register the watcher service and start tracking items.
+    pub fn register() -> zbus::Result<Self> {
+        let conn = Connection::session()?;
+        let registry: Registry = Arc::new(Mutex::new(BTreeMap::new()));
+        let interface = WatcherInterface {
+            registry: registry.clone(),
+        };
+        conn.object_server().at(WATCHER_PATH, interface)?;
+        let owns_service = conn.request_name(WATCHER_BUS_NAME).is_ok();
+        let notifier = Self {
+            conn,
+            registry,
+            owns_service,
+        };
+        notifier.scan_items();
+        Ok(notifier)
+    }
+
+    /// Scan the bus for known StatusNotifierItem services.
+    pub fn scan_items(&self) {
+        let Ok(proxy) = zbus::blocking::Proxy::new(
+            &self.conn,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        ) else {
+            return;
+        };
+        let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else {
+            return;
+        };
+        for name in names {
+            if !name.starts_with(ITEM_PREFIX) {
+                continue;
+            }
+            if let Some(item) = read_item_with(&self.conn, &name) {
+                self.registry
+                    .lock()
+                    .unwrap()
+                    .insert(item.bus_name.clone(), item);
+            }
+        }
+    }
+
+    /// Confirmed tray entries.
+    pub fn items(&self) -> Vec<NotifierItem> {
+        self.registry.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Whether the watcher service owns its bus name.
+    pub fn owns_service(&self) -> bool {
+        self.owns_service
+    }
+}
+
+/// Convert a notifier item into the shell tray entry shape.
+pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::TrayEntry {
+    let mut entry = crate::services::tray_dock_state::TrayEntry::new(item.bus_name.clone());
+    if !item.title.is_empty() {
+        entry.title = Some(item.title.clone());
+    }
+    if !item.icon_name.is_empty() {
+        entry.icon = Some(item.icon_name.clone());
+    }
+    if !item.id.is_empty() {
+        entry.tooltip = Some(item.id.clone());
+    }
+    entry.visible = item.is_visible();
+    entry
+}
+
+/// Read a string property from a raw value.
+pub fn value_as_string(value: &Value<'_>) -> Option<String> {
+    value.downcast_ref::<String>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_visibility_follows_status_and_title() {
+        let item = NotifierItem {
+            bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
+            id: "fixture".to_owned(),
+            category: "ApplicationStatus".to_owned(),
+            title: "Fixture".to_owned(),
+            status: "Active".to_owned(),
+            icon_name: "fixture-icon".to_owned(),
+        };
+        assert!(item.is_visible());
+
+        let passive = NotifierItem {
+            status: "Passive".to_owned(),
+            ..item.clone()
+        };
+        assert!(!passive.is_visible());
+
+        let untitled = NotifierItem {
+            title: String::new(),
+            ..item
+        };
+        assert!(!untitled.is_visible());
+    }
+
+    #[test]
+    fn item_maps_to_tray_entry() {
+        let item = NotifierItem {
+            bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
+            id: "fixture".to_owned(),
+            category: "ApplicationStatus".to_owned(),
+            title: "Fixture".to_owned(),
+            status: "Active".to_owned(),
+            icon_name: "fixture-icon".to_owned(),
+        };
+        let entry = to_tray_entry(&item);
+        assert_eq!(entry.app_id, "org.kde.StatusNotifierItem-1-1");
+        assert_eq!(entry.title.as_deref(), Some("Fixture"));
+        assert_eq!(entry.icon.as_deref(), Some("fixture-icon"));
+        assert!(entry.visible);
+    }
+}
+
+#[cfg(test)]
+mod dbus_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// A minimal StatusNotifierItem used as a private-bus fixture.
+    struct FixtureItem {
+        id: String,
+        category: String,
+        title: String,
+        status: String,
+        icon_name: String,
+    }
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl FixtureItem {
+        #[zbus(property)]
+        fn id(&self) -> String {
+            self.id.clone()
+        }
+
+        #[zbus(property)]
+        fn category(&self) -> String {
+            self.category.clone()
+        }
+
+        #[zbus(property)]
+        fn title(&self) -> String {
+            self.title.clone()
+        }
+
+        #[zbus(property)]
+        fn status(&self) -> String {
+            self.status.clone()
+        }
+
+        #[zbus(property)]
+        fn icon_name(&self) -> String {
+            self.icon_name.clone()
+        }
+
+        #[zbus(property)]
+        fn menu(&self) -> String {
+            "/MenuBar".to_owned()
+        }
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn private_bus_registers_watcher_and_finds_item() {
+        let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let item_conn = zbus::blocking::connection::Builder::session()
+            .expect("session bus")
+            .name(item_name.clone())
+            .expect("request item name")
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "fixture".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "Fixture Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: "fixture-icon".to_owned(),
+                },
+            )
+            .expect("serve fixture item")
+            .build()
+            .expect("build fixture item connection");
+
+        let watcher = StatusNotifier::register().expect("register watcher");
+        assert!(watcher.owns_service(), "watcher should own its bus name");
+
+        // The item registered after the watcher started, so scan again.
+        watcher.scan_items();
+        let items = watcher.items();
+        let found = items
+            .iter()
+            .find(|item| item.bus_name == item_name)
+            .expect("fixture item");
+        assert_eq!(found.id, "fixture");
+        assert_eq!(found.title, "Fixture Tray");
+        assert_eq!(found.status, "Active");
+        assert_eq!(found.icon_name, "fixture-icon");
+        assert!(found.is_visible());
+
+        // The watcher service must be visible on the bus.
+        let client = zbus::blocking::Connection::session().expect("client");
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .expect("bus proxy");
+        let names: Vec<String> = bus.call("ListNames", &()).expect("list names");
+        assert!(
+            names.contains(&WATCHER_BUS_NAME.to_owned()),
+            "watcher name missing: {names:?}"
+        );
+
+        // The watcher must publish its registered item list.
+        let proxy = zbus::blocking::Proxy::new(
+            &client,
+            WATCHER_BUS_NAME,
+            WATCHER_PATH,
+            "org.freedesktop.DBus.Properties",
+        )
+        .expect("watcher proxy");
+        let value: zbus::zvariant::OwnedValue = proxy
+            .call(
+                "Get",
+                &(
+                    "org.kde.StatusNotifierWatcher",
+                    "RegisteredStatusNotifierItems",
+                ),
+            )
+            .expect("registered items");
+        let listed: Vec<String> = match &*value {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| item.downcast_ref::<String>().ok())
+                .collect(),
+            _ => Vec::new(),
+        };
+        assert!(listed.contains(&item_name), "watcher list: {listed:?}");
+
+        drop(item_conn);
+        let _ = HashMap::<String, String>::new();
+    }
+}

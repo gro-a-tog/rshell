@@ -90,6 +90,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
             .child(render_brightness_control(shell, cx))
+            .child(render_tray(shell, cx))
             .child(render_volume_control(shell, cx))
             .child(render_notification_badge(shell, cx))
             .child(render_settings_button(shell, cx))
@@ -342,6 +343,39 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .on_click(on_up)
                 .child("+"),
         )
+}
+
+/// Render the system tray area.
+fn render_tray(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let entries: Vec<(String, Option<String>)> = shell
+        .tray_dock()
+        .trays()
+        .filter(|entry| entry.visible)
+        .map(|entry| (entry.app_id.clone(), entry.title.clone()))
+        .collect();
+
+    let mut area = div().flex().items_center().gap_2();
+    for (app_id, title) in entries {
+        let label = title.unwrap_or_else(|| app_id.clone());
+        let target = app_id.clone();
+        let on_click = cx.listener(move |shell, _, _, cx| {
+            shell.activate_tray_item(target.clone());
+            cx.notify();
+        });
+        area = area.child(
+            div()
+                .id(format!("tray-item-{}", app_id))
+                .px_1()
+                .rounded(px(CHIP_RADIUS))
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .cursor_pointer()
+                .on_click(on_click)
+                .child(label),
+        );
+    }
+    area
 }
 
 /// Render volume control buttons.
