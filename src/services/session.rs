@@ -169,6 +169,7 @@ pub struct Session {
     updates: Receiver<SessionUpdate>,
     commands: Sender<Command>,
     stop: Arc<AtomicBool>,
+    inert: bool,
 }
 
 impl Session {
@@ -215,11 +216,30 @@ impl Session {
             updates: update_rx,
             commands: command_tx,
             stop,
+            inert: false,
         }
     }
 
     pub fn receiver(&self) -> Receiver<SessionUpdate> {
         self.updates.clone()
+    }
+
+    /// Build an inert session for offline view and command tests.
+    #[cfg(test)]
+    pub fn disabled() -> Self {
+        let (_update_tx, updates) = unbounded();
+        let (commands, _command_rx) = bounded(COMMAND_QUEUE_CAPACITY);
+        Self {
+            updates,
+            commands,
+            stop: Arc::new(AtomicBool::new(false)),
+            inert: true,
+        }
+    }
+
+    /// Whether this session has no live compositor worker.
+    pub(crate) fn is_inert(&self) -> bool {
+        self.inert
     }
 
     /// Queue a workspace focus request without blocking the GPUI thread.

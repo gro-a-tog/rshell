@@ -13,6 +13,7 @@
 //! - A click sends a typed intent. The selection moves when the compositor
 //!   confirms it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -55,6 +56,73 @@ struct BarTarget {
     logical_width: f32,
 }
 
+/// One pending request to open a child window.
+///
+/// GPUI draws a new window before `open_window` returns. If the child reads
+/// `ShellApp` during that first draw, opening it from a shell update would
+/// create a nested read of an entity that is already mutably borrowed. The
+/// shell opens child windows after the current update and uses this token to
+/// cancel stale requests.
+#[derive(Clone)]
+struct DeferredWindowRequest {
+    active: Rc<Cell<bool>>,
+}
+
+impl DeferredWindowRequest {
+    fn new() -> Self {
+        Self {
+            active: Rc::new(Cell::new(true)),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.get()
+    }
+
+    fn cancel(&self) {
+        self.active.set(false);
+    }
+}
+
+/// Open a child window after the current shell update has ended.
+///
+/// GPUI draws the new root view before `open_window` returns. A child that
+/// reads `ShellApp` during that first draw would otherwise read an entity
+/// that is already mutably borrowed. The deferred callback runs at the app
+/// level, so the shell entity is free while the child renders.
+fn defer_window_open<V: Render + 'static>(
+    cx: &mut Context<ShellApp>,
+    request: DeferredWindowRequest,
+    label: &'static str,
+    options: WindowOptions,
+    build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    on_open: impl FnOnce(&mut ShellApp, AnyWindowHandle) + 'static,
+    on_error: impl FnOnce(&mut ShellApp) + 'static,
+) {
+    let shell = cx.entity();
+    cx.defer(move |cx| {
+        if !request.is_active() {
+            return;
+        }
+        match cx.open_window(options, build_root_view) {
+            Ok(handle) => {
+                let handle = AnyWindowHandle::from(handle);
+                shell.update(cx, |shell, cx| {
+                    on_open(shell, handle);
+                    cx.notify();
+                });
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open {label} window: {error:#}");
+                shell.update(cx, |shell, cx| {
+                    on_error(shell);
+                    cx.notify();
+                });
+            }
+        }
+    });
+}
+
 /// The rshell application root.
 pub struct ShellApp {
     tokens: Tokens,
@@ -71,11 +139,17 @@ pub struct ShellApp {
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
+    /// The pending Settings window request, if any.
+    settings_window_request: Option<DeferredWindowRequest>,
     notifications_window: Option<AnyWindowHandle>,
     notifications_entity: Option<Entity<NotificationsView>>,
+    /// The pending notifications window request, if any.
+    notifications_window_request: Option<DeferredWindowRequest>,
     /// The diagnostics window, when it is open.
     diagnostics_window: Option<AnyWindowHandle>,
     diagnostics_entity: Option<Entity<DiagnosticsView>>,
+    /// The pending diagnostics window request, if any.
+    diagnostics_window_request: Option<DeferredWindowRequest>,
     /// The optional Wayland clipboard selection worker.
     clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
     /// Bounded clipboard entries kept only in memory.
@@ -87,6 +161,8 @@ pub struct ShellApp {
     /// The clipboard history window, when it is open.
     clipboard_window: Option<AnyWindowHandle>,
     clipboard_entity: Option<Entity<ClipboardHistoryView>>,
+    /// The pending clipboard history window request, if any.
+    clipboard_window_request: Option<DeferredWindowRequest>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
     /// Whether the current wallpaper apply was initiated by the user (via
     /// Settings). Only user applies persist and update Settings status.
@@ -114,6 +190,8 @@ pub struct ShellApp {
     /// The launcher window, when it is open.
     launcher_window: Option<AnyWindowHandle>,
     launcher_entity: Option<Entity<LauncherView>>,
+    /// The pending launcher window request, if any.
+    launcher_window_request: Option<DeferredWindowRequest>,
     /// The running applications, grouped for the dock.
     dock_apps: Vec<crate::services::dock::DockApp>,
     /// The accepted shell configuration. It owns the appearance preferences and
@@ -156,7 +234,9 @@ pub struct ShellApp {
     monitor_refresh_in_flight: bool,
     monitor_refresh_needed: bool,
     preferred_output: Option<String>,
-    _display_subscription: Subscription,
+    /// Whether this state runs without compositor-backed runtime surfaces.
+    offline_mode: bool,
+    _display_subscription: Option<Subscription>,
 }
 
 impl ShellApp {
@@ -168,7 +248,6 @@ impl ShellApp {
         tokens.preferences = shell_config.appearance.to_preferences();
         let session = Session::start(SessionConfig::from_env());
         let updates = session.receiver();
-        let time = top_bar::current_time_with(shell_config.shell.clock_format);
 
         // The runtime sends typed updates. The view applies them on the GPUI
         // thread and ignores anything from an obsolete session.
@@ -345,49 +424,7 @@ impl ShellApp {
                     // Poll command server requests.
                     shell.poll_command_requests(cx);
                     // Poll the shell configuration runtime (non-blocking).
-                    if let Some(result) = shell.shell_config_runtime.poll_results() {
-                        match result {
-                            crate::services::shell_config::ConfigResult::Accepted(config) => {
-                                let appearance = config.appearance;
-                                let clock_format = config.shell.clock_format;
-                                let bar_output = config.shell.bar_output.clone();
-                                let clipboard_enabled = config.shell.clipboard_history;
-                                let was_clipboard_enabled =
-                                    shell.shell_config.shell.clipboard_history;
-                                shell.shell_config = config;
-                                shell.tokens.preferences = appearance.to_preferences();
-                                shell.time = top_bar::current_time_with(clock_format);
-                                shell.preferred_output = bar_output;
-                                shell.sync_bar_output(cx);
-                                if clipboard_enabled && !was_clipboard_enabled {
-                                    shell.start_clipboard_worker();
-                                } else if !clipboard_enabled && was_clipboard_enabled {
-                                    shell.stop_clipboard_worker(cx);
-                                }
-                                if let Some(entity) = &shell.settings_entity {
-                                    entity.update(cx, |panel, cx| {
-                                        panel.pending = false;
-                                        panel.status = Some("Applied".to_owned());
-                                        cx.notify();
-                                    });
-                                }
-                                cx.notify();
-                            }
-                            crate::services::shell_config::ConfigResult::Rejected(message) => {
-                                shell.failure_history
-                                    .record("Apply shell settings", message.clone());
-                                shell.osd.set(format!("Settings error: {message}"));
-                                if let Some(entity) = &shell.settings_entity {
-                                    entity.update(cx, |panel, cx| {
-                                        panel.pending = false;
-                                        panel.status = Some(format!("Error: {message}"));
-                                        cx.notify();
-                                    });
-                                }
-                                cx.notify();
-                            }
-                        }
-                    }
+                    shell.poll_shell_config_result(cx);
                     // Poll volume worker (non-blocking).
                     if let Some(worker) = &shell.volume_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
@@ -762,11 +799,64 @@ impl ShellApp {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
+        let wallpaper_settings = crate::services::wallpaper::load_settings();
+        let shell_config_runtime =
+            crate::services::shell_config::ShellConfigRuntime::new(shell_config.clone());
 
-        let entity = cx.entity();
-        let subscription = cx.observe_displays(move |event, cx| {
-            entity.update(cx, |shell, cx| shell.handle_display_event(event, cx));
-        });
+        Self::build_state(
+            cx,
+            tokens,
+            shell_config,
+            shell_config_runtime,
+            session,
+            wallpaper_settings,
+            preferred_output,
+        )
+    }
+
+    /// Build the shell state without starting runtime services.
+    ///
+    /// The production constructor starts each service after this state is
+    /// built. Offline scenario tests use this path so they never contact a
+    /// compositor, session bus, audio device, or power service.
+    #[cfg(test)]
+    fn new_for_test(cx: &mut Context<Self>, config_path: std::path::PathBuf) -> Self {
+        let shell_config = crate::services::shell_config::ShellConfig::default();
+        let shell_config_runtime = crate::services::shell_config::ShellConfigRuntime::with_path(
+            shell_config.clone(),
+            config_path,
+        );
+        Self::build_state(
+            cx,
+            Tokens::built_in(),
+            shell_config,
+            shell_config_runtime,
+            Session::disabled(),
+            crate::services::wallpaper::WallpaperSettings::default(),
+            None,
+        )
+    }
+
+    /// Build the common shell state used by production and offline tests.
+    fn build_state(
+        cx: &mut Context<Self>,
+        tokens: Tokens,
+        shell_config: crate::services::shell_config::ShellConfig,
+        shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
+        session: Session,
+        wallpaper_settings: crate::services::wallpaper::WallpaperSettings,
+        preferred_output: Option<String>,
+    ) -> Self {
+        let time = top_bar::current_time_with(shell_config.shell.clock_format);
+        let offline_mode = session.is_inert();
+        let subscription = if offline_mode {
+            None
+        } else {
+            let entity = cx.entity();
+            Some(cx.observe_displays(move |event, cx| {
+                entity.update(cx, |shell, cx| shell.handle_display_event(event, cx));
+            }))
+        };
 
         Self {
             tokens,
@@ -783,10 +873,13 @@ impl ShellApp {
             overview_panel_entity: None,
             settings_window: None,
             settings_entity: None,
+            settings_window_request: None,
             notifications_window: None,
             notifications_entity: None,
+            notifications_window_request: None,
             diagnostics_window: None,
             diagnostics_entity: None,
+            diagnostics_window_request: None,
             clipboard_worker: None,
             clipboard_history: crate::services::clipboard_history::ClipboardHistory::default(),
             clipboard_status: if shell_config.shell.clipboard_history {
@@ -797,8 +890,9 @@ impl ShellApp {
             clipboard_clear_pending: false,
             clipboard_window: None,
             clipboard_entity: None,
+            clipboard_window_request: None,
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
-                crate::services::wallpaper::load_settings(),
+                wallpaper_settings,
             ),
             wallpaper_user_apply_pending: false,
             brightness_level: None,
@@ -819,11 +913,10 @@ impl ShellApp {
             launcher_worker: None,
             launcher_window: None,
             launcher_entity: None,
+            launcher_window_request: None,
             dock_apps: Vec::new(),
             shell_config: shell_config.clone(),
-            shell_config_runtime: crate::services::shell_config::ShellConfigRuntime::new(
-                shell_config,
-            ),
+            shell_config_runtime,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -849,6 +942,7 @@ impl ShellApp {
             monitor_refresh_in_flight: false,
             monitor_refresh_needed: false,
             preferred_output,
+            offline_mode,
             _display_subscription: subscription,
         }
     }
@@ -962,22 +1056,17 @@ impl ShellApp {
 
     /// Toggle the notifications history window.
     pub fn toggle_notifications_panel(&mut self, cx: &mut Context<Self>) {
-        if self.notifications_window.is_some() {
-            if let Some(window) = self.notifications_window.take() {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
-            }
-            self.notifications_window = None;
-            self.notifications_entity = None;
-            cx.notify();
+        if self.notifications_window.is_some() || self.notifications_window_request.is_some() {
+            self.close_notifications(cx);
         } else {
             self.show_notifications(cx);
         }
     }
 
     fn show_notifications(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.notifications_window.take() {
-            let _ = handle;
-        }
+        self.close_notifications(cx);
+        let request = DeferredWindowRequest::new();
+        self.notifications_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -991,25 +1080,41 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        let shell_for_open = shell_entity.clone();
-        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<NotificationsView>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let captured2 = captured.clone();
-        match cx.open_window(options, move |_window, cx| {
-            let entity = cx.new(|_cx| NotificationsView {
-                shell: shell_for_open.clone(),
-            });
-            *captured2.borrow_mut() = Some(entity.clone());
-            entity
-        }) {
-            Ok(handle) => {
-                self.notifications_window = Some(handle.into());
-                self.notifications_entity = captured.borrow().clone();
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open notifications window: {error:#}");
-            }
+        let captured: Rc<RefCell<Option<Entity<NotificationsView>>>> = Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        let captured_for_result = captured.clone();
+        defer_window_open(
+            cx,
+            request,
+            "notifications",
+            options,
+            move |_window, cx| {
+                let entity = cx.new(|_cx| NotificationsView {
+                    shell: shell_entity.clone(),
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.notifications_window = Some(handle);
+                shell.notifications_entity = captured_for_result.borrow().clone();
+                shell.notifications_window_request = None;
+            },
+            |shell| {
+                shell.notifications_window_request = None;
+                shell.osd.set("Failed to open notifications");
+            },
+        );
+    }
+
+    fn close_notifications(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.notifications_window_request.take() {
+            request.cancel();
         }
+        if let Some(window) = self.notifications_window.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        self.notifications_entity = None;
         cx.notify();
     }
 
@@ -1049,7 +1154,7 @@ impl ShellApp {
 
     /// Toggle the clipboard history window.
     pub fn toggle_clipboard_history(&mut self, cx: &mut Context<Self>) {
-        if self.clipboard_window.is_some() {
+        if self.clipboard_window.is_some() || self.clipboard_window_request.is_some() {
             self.close_clipboard_history(cx);
         } else if self.clipboard_history_enabled() {
             self.show_clipboard_history(cx);
@@ -1061,6 +1166,8 @@ impl ShellApp {
     /// Show the clipboard history window.
     fn show_clipboard_history(&mut self, cx: &mut Context<Self>) {
         self.close_clipboard_history(cx);
+        let request = DeferredWindowRequest::new();
+        self.clipboard_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1074,36 +1181,45 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<ClipboardHistoryView>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let captured2 = captured.clone();
-        let shell_for_open = shell_entity.clone();
+        let captured: Rc<RefCell<Option<Entity<ClipboardHistoryView>>>> =
+            Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        let captured_for_result = captured.clone();
         let tokens_snapshot = self.tokens().clone();
-        match cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| {
-                ClipboardHistoryView::new(
-                    shell_for_open.clone(),
-                    window,
-                    cx,
-                    tokens_snapshot.clone(),
-                )
-            });
-            *captured2.borrow_mut() = Some(entity.clone());
-            entity
-        }) {
-            Ok(handle) => {
-                self.clipboard_window = Some(handle.into());
-                self.clipboard_entity = captured.borrow().clone();
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open clipboard history window: {error:#}");
-            }
-        }
-        cx.notify();
+        defer_window_open(
+            cx,
+            request,
+            "clipboard history",
+            options,
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    ClipboardHistoryView::new(
+                        shell_entity.clone(),
+                        window,
+                        cx,
+                        tokens_snapshot.clone(),
+                    )
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.clipboard_window = Some(handle);
+                shell.clipboard_entity = captured_for_result.borrow().clone();
+                shell.clipboard_window_request = None;
+            },
+            |shell| {
+                shell.clipboard_window_request = None;
+                shell.osd.set("Failed to open clipboard history");
+            },
+        );
     }
 
     /// Close the clipboard history window.
     fn close_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.clipboard_window_request.take() {
+            request.cancel();
+        }
         if let Some(window) = self.clipboard_window.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -1642,9 +1758,58 @@ impl ShellApp {
         }
     }
 
+    /// Poll the configuration worker and apply one accepted or rejected result.
+    fn poll_shell_config_result(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::services::shell_config::ConfigResult> {
+        let result = self.shell_config_runtime.poll_results()?;
+        match &result {
+            crate::services::shell_config::ConfigResult::Accepted(config) => {
+                let appearance = config.appearance;
+                let clock_format = config.shell.clock_format;
+                let bar_output = config.shell.bar_output.clone();
+                let clipboard_enabled = config.shell.clipboard_history;
+                let was_clipboard_enabled = self.shell_config.shell.clipboard_history;
+                self.shell_config = config.clone();
+                self.tokens.preferences = appearance.to_preferences();
+                self.time = top_bar::current_time_with(clock_format);
+                self.preferred_output = bar_output;
+                self.sync_bar_output(cx);
+                if clipboard_enabled && !was_clipboard_enabled {
+                    self.start_clipboard_worker();
+                } else if !clipboard_enabled && was_clipboard_enabled {
+                    self.stop_clipboard_worker(cx);
+                }
+                if let Some(entity) = &self.settings_entity {
+                    entity.update(cx, |panel, cx| {
+                        panel.pending = false;
+                        panel.status = Some("Applied".to_owned());
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }
+            crate::services::shell_config::ConfigResult::Rejected(message) => {
+                self.failure_history
+                    .record("Apply shell settings", message.clone());
+                self.osd.set(format!("Settings error: {message}"));
+                if let Some(entity) = &self.settings_entity {
+                    entity.update(cx, |panel, cx| {
+                        panel.pending = false;
+                        panel.status = Some(format!("Error: {message}"));
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }
+        }
+        Some(result)
+    }
+
     /// Toggle the application launcher window.
     pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
-        if self.launcher_window.is_some() {
+        if self.launcher_window.is_some() || self.launcher_window_request.is_some() {
             self.close_launcher(cx);
         } else {
             self.show_launcher(cx);
@@ -1654,6 +1819,8 @@ impl ShellApp {
     /// Show the application launcher window.
     fn show_launcher(&mut self, cx: &mut Context<Self>) {
         self.close_launcher(cx);
+        let request = DeferredWindowRequest::new();
+        self.launcher_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1667,31 +1834,39 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<LauncherView>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let captured2 = captured.clone();
-        let shell_for_open = shell_entity.clone();
+        let captured: Rc<RefCell<Option<Entity<LauncherView>>>> = Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        let captured_for_result = captured.clone();
         let tokens_snapshot = self.tokens().clone();
-        match cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| {
-                LauncherView::new(shell_for_open.clone(), window, cx, tokens_snapshot.clone())
-            });
-            *captured2.borrow_mut() = Some(entity.clone());
-            entity
-        }) {
-            Ok(handle) => {
-                self.launcher_window = Some(handle.into());
-                self.launcher_entity = captured.borrow().clone();
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open launcher window: {error:#}");
-            }
-        }
-        cx.notify();
+        defer_window_open(
+            cx,
+            request,
+            "launcher",
+            options,
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    LauncherView::new(shell_entity.clone(), window, cx, tokens_snapshot.clone())
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.launcher_window = Some(handle);
+                shell.launcher_entity = captured_for_result.borrow().clone();
+                shell.launcher_window_request = None;
+            },
+            |shell| {
+                shell.launcher_window_request = None;
+                shell.osd.set("Failed to open the launcher");
+            },
+        );
     }
 
     /// Close the application launcher window.
     fn close_launcher(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.launcher_window_request.take() {
+            request.cancel();
+        }
         if let Some(window) = self.launcher_window.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -1700,7 +1875,7 @@ impl ShellApp {
 
     /// Toggle the diagnostics window.
     pub fn toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.diagnostics_window.is_some() {
+        if self.diagnostics_window.is_some() || self.diagnostics_window_request.is_some() {
             self.close_diagnostics(cx);
         } else {
             self.show_diagnostics(cx);
@@ -1710,6 +1885,8 @@ impl ShellApp {
     /// Show the diagnostics window.
     fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.close_diagnostics(cx);
+        let request = DeferredWindowRequest::new();
+        self.diagnostics_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1723,31 +1900,39 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<DiagnosticsView>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let captured2 = captured.clone();
-        let shell_for_open = shell_entity.clone();
+        let captured: Rc<RefCell<Option<Entity<DiagnosticsView>>>> = Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        let captured_for_result = captured.clone();
         let tokens_snapshot = self.tokens().clone();
-        match cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| {
-                DiagnosticsView::new(shell_for_open.clone(), window, cx, tokens_snapshot.clone())
-            });
-            *captured2.borrow_mut() = Some(entity.clone());
-            entity
-        }) {
-            Ok(handle) => {
-                self.diagnostics_window = Some(handle.into());
-                self.diagnostics_entity = captured.borrow().clone();
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open diagnostics window: {error:#}");
-            }
-        }
-        cx.notify();
+        defer_window_open(
+            cx,
+            request,
+            "diagnostics",
+            options,
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    DiagnosticsView::new(shell_entity.clone(), window, cx, tokens_snapshot.clone())
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.diagnostics_window = Some(handle);
+                shell.diagnostics_entity = captured_for_result.borrow().clone();
+                shell.diagnostics_window_request = None;
+            },
+            |shell| {
+                shell.diagnostics_window_request = None;
+                shell.osd.set("Failed to open diagnostics");
+            },
+        );
     }
 
     /// Close the diagnostics window.
     fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.diagnostics_window_request.take() {
+            request.cancel();
+        }
         if let Some(window) = self.diagnostics_window.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -1757,21 +1942,19 @@ impl ShellApp {
 
     /// Toggle the settings window. Returns the result.
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
-        if self.settings_window.is_some() {
+        if self.settings_window.is_some() || self.settings_window_request.is_some() {
             self.close_settings(cx)
         } else {
             self.show_settings(cx);
-            if self.settings_window.is_some() {
-                "opened".to_owned()
-            } else {
-                "error: failed to open".to_owned()
-            }
+            "opened".to_owned()
         }
     }
 
     /// Show the settings window.
     fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
+        let request = DeferredWindowRequest::new();
+        self.settings_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1785,37 +1968,42 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<SettingsPanel>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
-        let captured2 = captured.clone();
-        let shell_for_open = shell_entity.clone();
+        let captured: Rc<RefCell<Option<Entity<SettingsPanel>>>> = Rc::new(RefCell::new(None));
+        let captured_for_open = captured.clone();
+        let captured_for_result = captured.clone();
         // Snapshot settings before opening to avoid reading ShellApp during update.
         let settings_snapshot = self.wallpaper_runtime.settings().clone();
         let config_snapshot = self.shell_config.clone();
         let tokens_snapshot = self.tokens().clone();
-        match cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| {
-                SettingsPanel::new(
-                    shell_for_open.clone(),
-                    window,
-                    cx,
-                    settings_snapshot.clone(),
-                    config_snapshot,
-                    tokens_snapshot.clone(),
-                )
-            });
-            *captured2.borrow_mut() = Some(entity.clone());
-            entity
-        }) {
-            Ok(handle) => {
-                self.settings_window = Some(handle.into());
-                self.settings_entity = captured.borrow().clone();
-            }
-            Err(error) => {
-                eprintln!("rshell: failed to open settings window: {error:#}");
-            }
-        }
-        cx.notify();
+        defer_window_open(
+            cx,
+            request,
+            "settings",
+            options,
+            move |window, cx| {
+                let entity = cx.new(|cx| {
+                    SettingsPanel::new(
+                        shell_entity.clone(),
+                        window,
+                        cx,
+                        settings_snapshot.clone(),
+                        config_snapshot,
+                        tokens_snapshot.clone(),
+                    )
+                });
+                *captured_for_open.borrow_mut() = Some(entity.clone());
+                entity
+            },
+            move |shell, handle| {
+                shell.settings_window = Some(handle);
+                shell.settings_entity = captured_for_result.borrow().clone();
+                shell.settings_window_request = None;
+            },
+            |shell| {
+                shell.settings_window_request = None;
+                shell.osd.set("Failed to open settings");
+            },
+        );
     }
 
     /// Hide the settings window.
@@ -1914,12 +2102,23 @@ impl ShellApp {
             && let Some(rx) = rx_guard.as_ref()
         {
             while let Ok((cmd, reply_tx)) = rx.try_recv() {
-                if cmd == "settings" {
-                    let result = self.toggle_settings(cx);
-                    let _ = reply_tx.send(result);
-                }
+                self.dispatch_command_request(&cmd, reply_tx, cx);
             }
         }
+    }
+
+    /// Dispatch one local command request and send its bounded reply.
+    fn dispatch_command_request(
+        &mut self,
+        command: &str,
+        reply_tx: std::sync::mpsc::Sender<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let result = match command {
+            "settings" => self.toggle_settings(cx),
+            _ => "error: unknown command".to_owned(),
+        };
+        let _ = reply_tx.send(result);
     }
 
     /// Whether the wallpaper slideshow is active.
@@ -1930,6 +2129,9 @@ impl ShellApp {
 
     /// Close the settings window.
     fn close_settings(&mut self, cx: &mut Context<Self>) -> String {
+        if let Some(request) = self.settings_window_request.take() {
+            request.cancel();
+        }
         if let Some(window) = self.settings_window.take() {
             match window.update(cx, |_, window, _| window.remove_window()) {
                 Ok(()) => {
@@ -2543,6 +2745,9 @@ impl ShellApp {
 
     /// Move the bar to the selected output when that output changes.
     fn sync_bar_output(&mut self, cx: &mut Context<Self>) {
+        if self.offline_mode {
+            return;
+        }
         let displays = cx.displays();
         if displays.is_empty() {
             self.close_bar_surface(cx);
@@ -5037,6 +5242,10 @@ impl gpui_kit::Render for LauncherView {
             )
     }
 }
+
+#[cfg(test)]
+#[path = "app/scenario_tests.rs"]
+mod scenario_tests;
 
 #[cfg(test)]
 mod tests {

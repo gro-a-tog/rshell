@@ -296,8 +296,12 @@ fn handle_connection(mut stream: UnixStream) -> io::Result<()> {
 
 /// Connect to the command server and send a message.
 pub fn connect_and_send(msg: &CommandMessage) -> io::Result<CommandMessage> {
-    let path = socket_path();
-    let mut stream = UnixStream::connect(&path)?;
+    connect_and_send_at(&socket_path(), msg)
+}
+
+/// Connect to a command server at an explicit path.
+pub(crate) fn connect_and_send_at(path: &Path, msg: &CommandMessage) -> io::Result<CommandMessage> {
+    let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
     stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
     write_message(&mut stream, msg)?;
