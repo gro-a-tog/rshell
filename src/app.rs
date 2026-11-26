@@ -83,8 +83,7 @@ pub struct ShellApp {
     device_state: crate::services::device_state::DeviceServiceState,
     last_volume: Option<u8>,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
-    osd_message: Option<String>,
-    osd_tick: u32,
+    osd: OsdState,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
@@ -262,13 +261,13 @@ impl ShellApp {
                                         .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
                                     shell.last_volume = Some(pct);
                                     if is_adjusted {
-                                        shell.osd_message = Some(format!("Volume {}%", pct));
+                                        shell.osd.set(format!("Volume {}%", pct));
                                     }
                                     cx.notify();
                                 }
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
-                                    shell.osd_message = Some(format!("Volume error: {}", e));
+                                    shell.osd.set(format!("Volume error: {}", e));
                                     cx.notify();
                                 }
                             }
@@ -289,7 +288,7 @@ impl ShellApp {
                                     shell.brightness_level = Some(pct);
                                     shell.brightness_error = None;
                                     if is_adjusted {
-                                        shell.osd_message = Some(format!("Brightness {}%", pct));
+                                        shell.osd.set(format!("Brightness {}%", pct));
                                     }
                                     cx.notify();
                                 }
@@ -300,16 +299,15 @@ impl ShellApp {
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
                                     shell.brightness_error = Some(e.clone());
-                                    shell.osd_message = Some(format!("Brightness error: {}", e));
+                                    shell.osd.set(format!("Brightness error: {}", e));
                                     cx.notify();
                                 }
                             }
                         }
                     }
-                    // Clear OSD after 2s (40 ticks at 50ms).
-                    shell.osd_tick = shell.osd_tick.wrapping_add(1);
-                    if shell.osd_tick % 40 == 0 && shell.osd_message.is_some() {
-                        shell.osd_message = None;
+                    // Clear OSD when its own deadline passes.
+                    if shell.osd.expired(std::time::Instant::now()) {
+                        shell.osd.clear();
                         cx.notify();
                     }
                     // Detect notification changes.
@@ -428,8 +426,7 @@ impl ShellApp {
             device_state: crate::services::device_state::DeviceServiceState::new(),
             last_volume: None,
             volume_worker: None,
-            osd_message: None,
-            osd_tick: 0,
+            osd: OsdState::default(),
             backlight_worker: None,
             keyboard_name: None,
             last_notification_revision: 0,
@@ -621,12 +618,18 @@ impl ShellApp {
     }
 
     pub fn osd_message(&self) -> Option<&str> {
-        self.osd_message.as_deref()
+        self.osd.message()
+    }
+
+    /// Publish an OSD message with its own expiration deadline.
+    #[allow(dead_code)]
+    pub fn set_osd(&mut self, message: impl Into<String>) {
+        self.osd.set(message);
     }
 
     #[allow(dead_code)]
     pub fn clear_osd(&mut self) {
-        self.osd_message = None;
+        self.osd.clear();
     }
 
     pub fn keyboard_layout(&self) -> Option<&str> {
@@ -2090,6 +2093,44 @@ pub fn open_smoke_window(cx: &mut App) {
     }
 }
 
+/// How long an OSD message stays on screen.
+pub const OSD_DURATION: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// On-screen display message with its own expiration deadline.
+///
+/// Each new message gets a fresh deadline. A later message is never cleared
+/// by the deadline of an earlier one.
+#[derive(Default)]
+pub struct OsdState {
+    message: Option<String>,
+    expires_at: Option<std::time::Instant>,
+}
+
+impl OsdState {
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Publish a message with a fresh deadline.
+    pub fn set(&mut self, message: impl Into<String>) {
+        self.message = Some(message.into());
+        self.expires_at = Some(std::time::Instant::now() + OSD_DURATION);
+    }
+
+    /// Whether the current message passed its deadline.
+    pub fn expired(&self, now: std::time::Instant) -> bool {
+        match self.expires_at {
+            Some(deadline) => now >= deadline,
+            None => false,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.message = None;
+        self.expires_at = None;
+    }
+}
+
 /// Simple notifications history view.
 pub struct NotificationsView {
     shell: Entity<ShellApp>,
@@ -2192,5 +2233,43 @@ impl gpui_kit::Render for NotificationsView {
                 .child("Mark all read"),
         );
         gpui_kit::div().size_full().p(gpui_kit::px(8.0)).child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osd_message_has_its_own_deadline() {
+        let mut osd = OsdState::default();
+        assert!(osd.message().is_none());
+        assert!(!osd.expired(std::time::Instant::now()));
+
+        osd.set("first");
+        assert_eq!(osd.message(), Some("first"));
+        let first_deadline = osd.expires_at.expect("deadline");
+        assert!(!osd.expired(std::time::Instant::now()));
+
+        // A new message replaces the old one and gets a fresh deadline.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        osd.set("second");
+        let second_deadline = osd.expires_at.expect("deadline");
+        assert!(second_deadline > first_deadline);
+        assert_eq!(osd.message(), Some("second"));
+    }
+
+    #[test]
+    fn expired_osd_is_cleared() {
+        let mut osd = OsdState::default();
+        osd.set("gone");
+        osd.clear();
+        assert!(osd.message().is_none());
+        assert!(!osd.expired(std::time::Instant::now()));
+    }
+
+    #[test]
+    fn osd_duration_is_two_seconds() {
+        assert_eq!(OSD_DURATION, std::time::Duration::from_secs(2));
     }
 }
