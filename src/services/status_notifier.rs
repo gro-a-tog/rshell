@@ -29,6 +29,8 @@ pub struct NotifierItem {
     pub title: String,
     pub status: String,
     pub icon_name: String,
+    /// The object path of the item menu, when the item publishes one.
+    pub menu_path: Option<String>,
 }
 
 impl NotifierItem {
@@ -90,6 +92,7 @@ pub fn read_item_with(conn: &Connection, bus_name: &str) -> Option<NotifierItem>
     let title = property_string(&proxy, "Title").unwrap_or_default();
     let status = property_string(&proxy, "Status").unwrap_or_default();
     let icon_name = property_string(&proxy, "IconName").unwrap_or_default();
+    let menu_path = property_string(&proxy, "Menu").filter(|path| !path.is_empty());
     Some(NotifierItem {
         bus_name: bus_name.to_owned(),
         id,
@@ -97,6 +100,7 @@ pub fn read_item_with(conn: &Connection, bus_name: &str) -> Option<NotifierItem>
         title,
         status,
         icon_name,
+        menu_path,
     })
 }
 
@@ -168,6 +172,35 @@ impl StatusNotifier {
     pub fn owns_service(&self) -> bool {
         self.owns_service
     }
+
+    /// Activate one tray item.
+    ///
+    /// The item owns the activation, so the call goes to the item service.
+    pub fn activate(&self, bus_name: &str) -> Result<(), String> {
+        activate_item_with(&self.conn, bus_name)
+    }
+}
+
+/// Activate one tray item on the session bus.
+pub fn activate_item(bus_name: &str) -> Result<(), String> {
+    let conn = Connection::session().map_err(|error| error.to_string())?;
+    activate_item_with(&conn, bus_name)
+}
+
+/// Activate one tray item using an existing connection.
+///
+/// Newer items publish `Activate()` without arguments. Older items publish
+/// `Activate(x, y)`. The call tries the new form first and falls back to the
+/// old form when the item rejects it.
+pub fn activate_item_with(conn: &Connection, bus_name: &str) -> Result<(), String> {
+    let proxy = zbus::blocking::Proxy::new(conn, bus_name, ITEM_PATH, "org.kde.StatusNotifierItem")
+        .map_err(|error| error.to_string())?;
+    match proxy.call::<_, _, ()>("Activate", &()) {
+        Ok(()) => Ok(()),
+        Err(first) => proxy
+            .call::<_, _, ()>("Activate", &(0i32, 0i32))
+            .map_err(|second| format!("{second} (first attempt: {first})")),
+    }
 }
 
 /// Convert a notifier item into the shell tray entry shape.
@@ -204,6 +237,7 @@ mod tests {
             title: "Fixture".to_owned(),
             status: "Active".to_owned(),
             icon_name: "fixture-icon".to_owned(),
+            menu_path: None,
         };
         assert!(item.is_visible());
 
@@ -229,6 +263,7 @@ mod tests {
             title: "Fixture".to_owned(),
             status: "Active".to_owned(),
             icon_name: "fixture-icon".to_owned(),
+            menu_path: None,
         };
         let entry = to_tray_entry(&item);
         assert_eq!(entry.app_id, "org.kde.StatusNotifierItem-1-1");
@@ -242,6 +277,7 @@ mod tests {
 mod dbus_tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A minimal StatusNotifierItem used as a private-bus fixture.
     struct FixtureItem {
@@ -250,6 +286,7 @@ mod dbus_tests {
         title: String,
         status: String,
         icon_name: String,
+        activate_calls: Arc<AtomicUsize>,
     }
 
     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -283,12 +320,17 @@ mod dbus_tests {
         fn menu(&self) -> String {
             "/MenuBar".to_owned()
         }
+
+        fn activate(&self, _x: i32, _y: i32) {
+            self.activate_calls.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
     #[ignore = "requires dbus-run-session"]
     fn private_bus_registers_watcher_and_finds_item() {
         let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let activate_calls = Arc::new(AtomicUsize::new(0));
         let item_conn = zbus::blocking::connection::Builder::session()
             .expect("session bus")
             .name(item_name.clone())
@@ -301,6 +343,7 @@ mod dbus_tests {
                     title: "Fixture Tray".to_owned(),
                     status: "Active".to_owned(),
                     icon_name: "fixture-icon".to_owned(),
+                    activate_calls: activate_calls.clone(),
                 },
             )
             .expect("serve fixture item")
@@ -321,7 +364,14 @@ mod dbus_tests {
         assert_eq!(found.title, "Fixture Tray");
         assert_eq!(found.status, "Active");
         assert_eq!(found.icon_name, "fixture-icon");
+        assert_eq!(found.menu_path.as_deref(), Some("/MenuBar"));
         assert!(found.is_visible());
+
+        // The activation reaches the item service.
+        watcher
+            .activate(&item_name)
+            .expect("activate the tray item");
+        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
 
         // The watcher service must be visible on the bus.
         let client = zbus::blocking::Connection::session().expect("client");

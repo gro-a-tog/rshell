@@ -90,6 +90,8 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
             .child(render_title(title, app_id, &tokens))
             .child(render_overview_toggle(shell, cx))
             .child(render_brightness_control(shell, cx))
+            .child(render_dock(shell, cx))
+            .child(render_launcher_button(shell, cx))
             .child(render_tray(shell, cx))
             .child(render_volume_control(shell, cx))
             .child(render_notification_badge(shell, cx))
@@ -343,6 +345,65 @@ fn render_brightness_control(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .on_click(on_up)
                 .child("+"),
         )
+}
+
+/// Render the dock area with the running applications.
+fn render_dock(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let apps: Vec<(String, String, usize)> = shell
+        .dock_apps()
+        .iter()
+        .map(|app| (app.key.clone(), app.name.clone(), app.window_count()))
+        .collect();
+
+    let mut area = div().flex().items_center().gap_2();
+    for (key, name, windows) in apps {
+        let target = key.clone();
+        let on_click = cx.listener(move |shell, _, _, cx| {
+            shell.activate_dock_app(&target);
+            cx.notify();
+        });
+        let label = if windows > 1 {
+            format!("{name} ({windows})")
+        } else {
+            name
+        };
+        area = area.child(
+            div()
+                .id(format!("dock-item-{key}"))
+                .px_1()
+                .rounded(px(CHIP_RADIUS))
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .cursor_pointer()
+                .on_click(on_click)
+                .child(label),
+        );
+    }
+    area
+}
+
+/// Render the application launcher button.
+fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+    let (_ink, secondary) = materials::bar_inks(shell.tokens());
+    let on_click = cx.listener(move |shell, _, _, cx| {
+        shell.toggle_launcher(cx);
+        cx.notify();
+    });
+
+    div()
+        .id("launcher-button")
+        .h(px(CHIP_HEIGHT))
+        .px_2()
+        .rounded(px(CHIP_RADIUS))
+        .flex()
+        .items_center()
+        .bg(rgba(0x00000000))
+        .text_color(secondary)
+        .text_size(px(BODY_SIZE))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child("Apps")
 }
 
 /// Render the system tray area.

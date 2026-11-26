@@ -1,5 +1,6 @@
 //! Protocol adapters for compositor and local command interfaces.
 
+pub mod app_launcher;
 pub mod backlight;
 pub mod backlight_worker;
 pub mod battery;
@@ -8,7 +9,9 @@ pub mod command_server;
 pub mod control_state;
 pub mod dbus_adapter;
 pub mod dbus_notification;
+pub mod desktop_entry;
 pub mod device_state;
+pub mod dock;
 pub mod hyprland;
 pub mod mpris;
 pub mod mpris_worker;

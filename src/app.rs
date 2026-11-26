@@ -89,6 +89,15 @@ pub struct ShellApp {
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
     tray_worker: Option<crate::services::tray_worker::TrayWorker>,
     tray_dock: crate::services::tray_dock_state::TrayDockState,
+    /// The desktop entries that the shell can launch.
+    app_catalog: crate::services::app_launcher::AppCatalog,
+    /// The serialized launcher worker. It owns the catalog and starts apps.
+    launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
+    /// The launcher window, when it is open.
+    launcher_window: Option<AnyWindowHandle>,
+    launcher_entity: Option<Entity<LauncherView>>,
+    /// The running applications, grouped for the dock.
+    dock_apps: Vec<crate::services::dock::DockApp>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -203,6 +212,13 @@ impl ShellApp {
                 shell.tray_worker = crate::services::tray_worker::TrayWorker::spawn();
             });
 
+            // Startup: spawn the launcher worker. It discovers the desktop
+            // entries on its own thread and publishes the catalog.
+            let _ = weak.update(cx, |shell, _cx| {
+                shell.launcher_worker =
+                    Some(crate::services::app_launcher::LauncherWorker::spawn());
+            });
+
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::mpris_worker::MediaWorker::spawn();
@@ -302,14 +318,68 @@ impl ShellApp {
                     }
                     // Poll tray worker (non-blocking).
                     if let Some(worker) = &shell.tray_worker {
-                        while let Ok(items) = worker.result_rx.try_recv() {
-                            shell.tray_dock.clear_trays();
-                            for item in &items {
-                                shell.tray_dock.register_tray(
-                                    crate::services::status_notifier::to_tray_entry(item),
-                                );
+                        while let Ok(result) = worker.result_rx.try_recv() {
+                            match result {
+                                crate::services::tray_worker::TrayResult::Items(items) => {
+                                    shell.tray_dock.clear_trays();
+                                    for item in &items {
+                                        shell.tray_dock.register_tray(
+                                            crate::services::status_notifier::to_tray_entry(item),
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                                crate::services::tray_worker::TrayResult::Activated(_) => {
+                                    cx.notify();
+                                }
+                                crate::services::tray_worker::TrayResult::ActivateFailed(
+                                    _,
+                                    error,
+                                ) => {
+                                    shell.osd.set(format!("Tray action failed: {error}"));
+                                    cx.notify();
+                                }
                             }
-                            cx.notify();
+                        }
+                    }
+                    // Poll launcher worker (non-blocking).
+                    let launcher_results: Vec<crate::services::app_launcher::LauncherResult> = shell
+                        .launcher_worker
+                        .as_ref()
+                        .map(|worker| {
+                            let mut results = Vec::new();
+                            while let Ok(result) = worker.result_rx.try_recv() {
+                                results.push(result);
+                            }
+                            results
+                        })
+                        .unwrap_or_default();
+                    for result in launcher_results {
+                        match result {
+                            crate::services::app_launcher::LauncherResult::Catalog(catalog) => {
+                                shell.app_catalog = catalog;
+                                shell.refresh_dock();
+                                cx.notify();
+                            }
+                            crate::services::app_launcher::LauncherResult::Started { id, .. } => {
+                                let name = shell
+                                    .app_catalog
+                                    .get(&id)
+                                    .map(|entry| entry.name.clone())
+                                    .unwrap_or_else(|| id.clone());
+                                shell.osd.set(format!("Launched {name}"));
+                                shell.close_launcher(cx);
+                                cx.notify();
+                            }
+                            crate::services::app_launcher::LauncherResult::Failed { id, message } => {
+                                let name = shell
+                                    .app_catalog
+                                    .get(&id)
+                                    .map(|entry| entry.name.clone())
+                                    .unwrap_or_else(|| id.clone());
+                                shell.osd.set(format!("Launch failed for {name}: {message}"));
+                                cx.notify();
+                            }
                         }
                     }
                     // Poll media worker (non-blocking).
@@ -536,6 +606,11 @@ impl ShellApp {
             media_worker: None,
             tray_worker: None,
             tray_dock: crate::services::tray_dock_state::TrayDockState::new(),
+            app_catalog: crate::services::app_launcher::AppCatalog::default(),
+            launcher_worker: None,
+            launcher_window: None,
+            launcher_entity: None,
+            dock_apps: Vec::new(),
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,
@@ -763,14 +838,127 @@ impl ShellApp {
         &self.tray_dock
     }
 
-    /// Activate one tray item. Toggles its visibility as the tray action.
+    /// The desktop entries that the shell can launch.
+    pub fn app_catalog(&self) -> &crate::services::app_launcher::AppCatalog {
+        &self.app_catalog
+    }
+
+    /// The running applications, grouped for the dock.
+    pub fn dock_apps(&self) -> &[crate::services::dock::DockApp] {
+        &self.dock_apps
+    }
+
+    /// Rebuild the dock from the confirmed compositor state.
+    ///
+    /// The dock shows the running windows. A window without a class cannot be
+    /// grouped, so it stays out of the dock.
+    pub fn refresh_dock(&mut self) {
+        let windows: Vec<crate::services::dock::CompositorWindow> = self
+            .state()
+            .windows()
+            .map(|window| crate::services::dock::CompositorWindow {
+                class: window.app_id().unwrap_or_default().to_owned(),
+                address: window.id().as_str().to_owned(),
+                title: window.title().to_owned(),
+            })
+            .collect();
+        self.dock_apps = crate::services::dock::build_dock(&windows, &self.app_catalog);
+    }
+
+    /// Activate one dock application.
+    ///
+    /// A running application focuses its window through the compositor. An
+    /// application without a running window starts its desktop entry.
+    pub fn activate_dock_app(&mut self, key: &str) {
+        let app = self.dock_apps.iter().find(|app| app.key == key).cloned();
+        let Some(app) = app else {
+            return;
+        };
+        if let Some(window) = app.windows.first() {
+            self.request_window(WindowId::new(window.address.clone()));
+            return;
+        }
+        if let Some(entry) = &app.desktop_entry {
+            self.launch_desktop_entry(entry.clone());
+        }
+    }
+
+    /// Start one desktop entry through the launcher worker.
+    pub fn launch_desktop_entry(&mut self, id: String) {
+        if let Some(worker) = &self.launcher_worker {
+            let _ = worker
+                .cmd_tx
+                .send(crate::services::app_launcher::LauncherCommand::Launch {
+                    id,
+                    args: Vec::new(),
+                });
+        }
+    }
+
+    /// Activate one tray item. The item service owns the action, so the call
+    /// runs on the tray worker.
     pub fn activate_tray_item(&mut self, app_id: String) {
-        let visible = self
-            .tray_dock
-            .tray(&app_id)
-            .map(|entry| entry.visible)
-            .unwrap_or(false);
-        self.tray_dock.set_tray_visible(&app_id, !visible);
+        if let Some(worker) = &self.tray_worker {
+            let _ = worker
+                .cmd_tx
+                .send(crate::services::tray_worker::TrayCommand::Activate(app_id));
+        }
+    }
+
+    /// Toggle the application launcher window.
+    pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
+        if self.launcher_window.is_some() {
+            self.close_launcher(cx);
+        } else {
+            self.show_launcher(cx);
+        }
+    }
+
+    /// Show the application launcher window.
+    fn show_launcher(&mut self, cx: &mut Context<Self>) {
+        self.close_launcher(cx);
+        let shell_entity = cx.entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                gpui_kit::point(px(240.), px(160.)),
+                size(px(420.), px(360.)),
+            ))),
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                title: Some("Apps".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+        let captured: std::rc::Rc<std::cell::RefCell<Option<Entity<LauncherView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured2 = captured.clone();
+        let shell_for_open = shell_entity.clone();
+        let tokens_snapshot = self.tokens().clone();
+        match cx.open_window(options, move |window, cx| {
+            let entity = cx.new(|cx| {
+                LauncherView::new(shell_for_open.clone(), window, cx, tokens_snapshot.clone())
+            });
+            *captured2.borrow_mut() = Some(entity.clone());
+            entity
+        }) {
+            Ok(handle) => {
+                self.launcher_window = Some(handle.into());
+                self.launcher_entity = captured.borrow().clone();
+            }
+            Err(error) => {
+                eprintln!("rshell: failed to open launcher window: {error:#}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Close the application launcher window.
+    fn close_launcher(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.launcher_window.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        self.launcher_entity = None;
     }
 
     /// Toggle the settings window. Returns the result.
@@ -1168,6 +1356,7 @@ impl ShellApp {
                 apply_snapshot(self.coordinator.state_mut(), &snapshot);
                 self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
+                self.refresh_dock();
                 self.sync_bar_output(cx);
                 cx.notify();
             }
@@ -1205,6 +1394,7 @@ impl ShellApp {
                 };
 
                 apply_event(self.coordinator.state_mut(), &event);
+                self.refresh_dock();
                 if let Some(needs_refresh) = monitor_change {
                     if needs_refresh {
                         self.request_monitor_refresh();
@@ -1235,6 +1425,9 @@ impl ShellApp {
                 self.overview_identifier = None;
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
+                // The running windows are no longer confirmed, so the dock
+                // shows nothing until a new snapshot lands.
+                self.dock_apps.clear();
                 cx.notify();
             }
             SessionUpdate::CommandFinished {
@@ -2366,6 +2559,122 @@ impl gpui_kit::Render for NotificationsView {
                 .child("Mark all read"),
         );
         gpui_kit::div().size_full().p(gpui_kit::px(8.0)).child(list)
+    }
+}
+
+/// Application launcher window.
+///
+/// The launcher lists the XDG desktop entries that the shell can launch. The
+/// search field filters the list, and a click starts the entry through the
+/// launcher worker.
+pub struct LauncherView {
+    shell: Entity<ShellApp>,
+    tokens: crate::theme::Tokens,
+    search: Entity<gpui_kit::component::input::InputState>,
+    query: String,
+}
+
+/// The number of launcher rows that the window shows at once.
+const LAUNCHER_ROWS: usize = 12;
+
+impl LauncherView {
+    pub fn new(
+        shell: Entity<ShellApp>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+        tokens: crate::theme::Tokens,
+    ) -> Self {
+        let search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+        cx.subscribe(
+            &search,
+            |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
+                view.query = state.read(cx).value().to_string();
+                cx.notify();
+            },
+        )
+        .detach();
+        Self {
+            shell,
+            tokens,
+            search,
+            query: String::new(),
+        }
+    }
+}
+
+impl gpui_kit::Render for LauncherView {
+    fn render(
+        &mut self,
+        _window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        let tokens = self.tokens.clone();
+        let (ink, secondary) = materials::bar_inks(&tokens);
+        let matches: Vec<(String, String)> = self
+            .shell
+            .read(cx)
+            .app_catalog()
+            .search(&self.query)
+            .into_iter()
+            .take(LAUNCHER_ROWS)
+            .map(|entry| (entry.id.clone(), entry.name.clone()))
+            .collect();
+        let total = self.shell.read(cx).app_catalog().search(&self.query).len();
+
+        let mut list = div().flex().flex_col().gap_1();
+        if matches.is_empty() {
+            list = list.child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(12.0))
+                    .child("No matching application"),
+            );
+        }
+        for (id, name) in matches {
+            let shell_entity = self.shell.clone();
+            let entry_id = id.clone();
+            let on_launch = cx.listener(move |_view, _, _, cx| {
+                shell_entity.update(cx, |shell, _cx| {
+                    shell.launch_desktop_entry(entry_id.clone());
+                });
+                cx.notify();
+            });
+            list = list.child(
+                div()
+                    .id(format!("launch-{id}"))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .text_color(ink)
+                    .text_size(px(13.0))
+                    .cursor_pointer()
+                    .on_click(on_launch)
+                    .child(name),
+            );
+        }
+
+        div()
+            .size_full()
+            .bg(materials::bar_background(&tokens))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(18.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Apps"),
+            )
+            .child(gpui_kit::component::input::Input::new(&self.search).w_full())
+            .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(11.0))
+                    .child(format!("{total} applications")),
+            )
+            .child(list)
     }
 }
 
