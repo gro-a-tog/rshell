@@ -85,6 +85,7 @@ pub struct ShellApp {
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
+    battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     keyboard_name: Option<String>,
     last_notification_revision: u64,
     _notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
@@ -194,6 +195,15 @@ impl ShellApp {
                 shell._notification_server_thread = Some(handle);
             });
 
+            // Startup: spawn battery worker.
+            let _ = weak.update(cx, |shell, _cx| {
+                let worker = crate::services::battery_worker::BatteryWorker::spawn();
+                let _ = worker
+                    .cmd_tx
+                    .send(crate::services::battery_worker::BatteryCommand::Read);
+                shell.battery_worker = Some(worker);
+            });
+
             // Startup: spawn backlight worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::backlight_worker::BacklightWorker::spawn();
@@ -268,6 +278,28 @@ impl ShellApp {
                                 crate::services::volume_worker::VolumeResult::Error(e) => {
                                     shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
                                     shell.osd.set(format!("Volume error: {}", e));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    }
+                    // Poll battery worker (non-blocking).
+                    if let Some(worker) = &shell.battery_worker {
+                        while let Ok(result) = worker.result_rx.try_recv() {
+                            match result {
+                                crate::services::battery_worker::BatteryResult::Reading(r) => {
+                                    shell.device_state.set_battery(
+                                        crate::services::device_state::BatteryState {
+                                            device: r.device,
+                                            percentage: r.percentage,
+                                            charging: r.charging,
+                                            time_remaining: r.time_remaining,
+                                        },
+                                    );
+                                    cx.notify();
+                                }
+                                crate::services::battery_worker::BatteryResult::Unavailable => {
+                                    shell.device_state.remove_battery();
                                     cx.notify();
                                 }
                             }
@@ -428,6 +460,7 @@ impl ShellApp {
             volume_worker: None,
             osd: OsdState::default(),
             backlight_worker: None,
+            battery_worker: None,
             keyboard_name: None,
             last_notification_revision: 0,
             _notification_shutdown_tx: None,

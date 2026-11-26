@@ -59,6 +59,10 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
         .next()
         .map(|v| v.effective_volume());
     let osd = shell.osd_message().map(str::to_owned);
+    let battery = shell
+        .device_state()
+        .battery()
+        .map(|b| (b.percentage, b.charging, b.time_remaining));
 
     div().size_full().child(
         div()
@@ -86,6 +90,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                 layout,
                 volume,
                 osd,
+                battery,
                 &tokens,
             )),
     )
@@ -438,6 +443,7 @@ fn render_status(
     layout: Option<String>,
     volume: Option<u8>,
     osd: Option<String>,
+    battery: Option<(u8, bool, Option<u64>)>,
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -479,6 +485,20 @@ fn render_status(
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
                 .child(format!("Vol {}%", vol)),
+        );
+    }
+    if let Some((percentage, charging, remaining)) = battery {
+        let mut label = format!("{}%", percentage);
+        if charging {
+            label.push_str(" charging");
+        } else if let Some(seconds) = remaining {
+            label.push_str(&format!(" {}m", seconds / 60));
+        }
+        cluster = cluster.child(
+            div()
+                .text_color(secondary)
+                .text_size(px(BODY_SIZE))
+                .child(label),
         );
     }
     if let Some(osd) = osd {
