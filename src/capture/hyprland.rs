@@ -119,7 +119,15 @@ impl ProtocolCapabilities {
     }
 }
 
+use super::toplevel_mapping::{
+    hyprland_toplevel_mapping_manager_v1::HyprlandToplevelMappingManagerV1 as MappingManager,
+    hyprland_toplevel_window_mapping_handle_v1::{
+        self, HyprlandToplevelWindowMappingHandleV1 as MappingHandle,
+    },
+};
+
 struct Toplevel {
+    address: Option<u64>,
     handle: ExtToplevelHandle,
     app_id: Option<String>,
     title: Option<String>,
@@ -184,6 +192,7 @@ struct ScreencopyBufferInfo {
 struct CaptureState {
     shm: Option<wl_shm::WlShm>,
     toplevel_manager: Option<ExtToplevelManager>,
+    mapping_manager: Option<MappingManager>,
     source_manager: Option<ExtSourceManager>,
     copy_manager: Option<ExtCopyManager>,
     screencopy_manager: Option<ScreencopyManager>,
@@ -193,6 +202,7 @@ struct CaptureState {
     route: Option<CaptureRoute>,
     target_app_id: Option<String>,
     target_identifier: Option<String>,
+    target_address: Option<u64>,
     toplevels: HashMap<ObjectId, Toplevel>,
     target: Option<ObjectId>,
     source: Option<ExtSource>,
@@ -221,12 +231,12 @@ impl CaptureState {
         statuses: Sender<CaptureStatus>,
         visible: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
-        target_app_id: Option<String>,
-        target_identifier: Option<String>,
+        options: CaptureOptions,
     ) -> Self {
         Self {
             shm: None,
             toplevel_manager: None,
+            mapping_manager: None,
             source_manager: None,
             copy_manager: None,
             screencopy_manager: None,
@@ -241,8 +251,9 @@ impl CaptureState {
                 output: false,
             },
             route: None,
-            target_app_id,
-            target_identifier,
+            target_app_id: options.target_app_id,
+            target_identifier: options.target_identifier,
+            target_address: options.target_address,
             toplevels: HashMap::new(),
             target: None,
             source: None,
@@ -309,6 +320,9 @@ impl CaptureState {
     }
 
     fn select_target(&self, toplevel: &Toplevel) -> bool {
+        if let Some(address) = self.target_address {
+            return toplevel.address == Some(address);
+        }
         // The `identifier` is unique among all toplevels, so it is the
         // unambiguous selection key. `app_id` is only a fallback filter
         // because two windows of the same app share an app ID.
@@ -561,6 +575,9 @@ impl CaptureState {
 
     fn startup_timeout_error(&self) -> String {
         if self.target.is_none() {
+            if self.target_address.is_some() {
+                return "No Wayland toplevel mapped to the selected window".to_owned();
+            }
             if let Some(identifier) = &self.target_identifier {
                 return format!(
                     "no mapped toplevel matched identifier {identifier:?} within {STARTUP_TIMEOUT:?}"
@@ -594,8 +611,7 @@ pub(crate) fn run(
         statuses.clone(),
         visible,
         stop,
-        options.target_app_id,
-        options.target_identifier,
+        options,
     );
 
     bind_globals(&globals, &queue_handle, &mut state)?;
@@ -606,6 +622,14 @@ pub(crate) fn run(
             return Ok(());
         }
     };
+    if state.target_address.is_some()
+        && (state.mapping_manager.is_none() || route != CaptureRoute::ImageCopy)
+    {
+        state.send_status(CaptureStatus::Unavailable {
+            reason: "The compositor does not provide mapped per-window capture".to_owned(),
+        });
+        return Ok(());
+    }
     state.route = Some(route);
     let label = match route {
         CaptureRoute::ImageCopy => "per-window toplevel".to_owned(),
@@ -627,6 +651,12 @@ fn bind_globals(
     queue_handle: &QueueHandle<CaptureState>,
     state: &mut CaptureState,
 ) -> Result<(), String> {
+    if state.target_address.is_some() {
+        state.mapping_manager = globals
+            .bind::<MappingManager, CaptureState, _>(queue_handle, 1..=1, ())
+            .ok();
+    }
+
     if let Ok(shm) = globals.bind::<wl_shm::WlShm, CaptureState, _>(queue_handle, 1..=1, ()) {
         state.shm = Some(shm);
         state.capabilities.shm = true;
@@ -892,19 +922,27 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CaptureState {
 }
 
 impl Dispatch<ExtToplevelManager, ()> for CaptureState {
+    wayland_client::event_created_child!(CaptureState, ExtToplevelManager, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtToplevelHandle, ())
+    ]);
+
     fn event(
         state: &mut Self,
         _manager: &ExtToplevelManager,
         event: ext_foreign_toplevel_list_v1::Event,
         _data: &(),
         _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
+        queue_handle: &QueueHandle<Self>,
     ) {
         match event {
             ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } => {
+                if let Some(manager) = &state.mapping_manager {
+                    manager.get_window_for_toplevel(&toplevel, queue_handle, toplevel.id());
+                }
                 state.toplevels.insert(
                     toplevel.id(),
                     Toplevel {
+                        address: None,
                         handle: toplevel,
                         app_id: None,
                         title: None,
@@ -959,6 +997,29 @@ impl Dispatch<ExtToplevelHandle, ()> for CaptureState {
         }
     }
 }
+
+impl Dispatch<MappingHandle, ObjectId> for CaptureState {
+    fn event(
+        state: &mut Self,
+        handle: &MappingHandle,
+        event: hyprland_toplevel_window_mapping_handle_v1::Event,
+        toplevel_id: &ObjectId,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+        if let hyprland_toplevel_window_mapping_handle_v1::Event::WindowAddress {
+            address_hi,
+            address,
+        } = event
+            && let Some(toplevel) = state.toplevels.get_mut(toplevel_id)
+        {
+            toplevel.address = Some((u64::from(address_hi) << 32) | u64::from(address));
+        }
+        handle.destroy();
+    }
+}
+
+delegate_noop!(CaptureState: ignore MappingManager);
 
 impl Dispatch<ExtSession, ()> for CaptureState {
     fn event(

@@ -1,0 +1,17 @@
+//! Client bindings for Hyprland's explicit toplevel-to-window mapping.
+
+// The generated bindings import this crate from the parent module.
+#[allow(clippy::single_component_path_imports)]
+use wayland_client;
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::*;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::*;
+
+mod __interfaces {
+    use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::*;
+    use wayland_protocols_wlr::foreign_toplevel::v1::client::__interfaces::*;
+
+    wayland_scanner::generate_interfaces!("protocols/hyprland-toplevel-mapping-v1.xml");
+}
+
+use self::__interfaces::*;
+wayland_scanner::generate_client_code!("protocols/hyprland-toplevel-mapping-v1.xml");

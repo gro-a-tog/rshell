@@ -201,6 +201,74 @@ pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<KeyboardLayou
     Ok(None)
 }
 
+/// A window rectangle in workspace coordinates, normalized to the output.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceRectangle {
+    pub workspace: u64,
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub title: String,
+}
+
+pub fn fetch_workspace_rectangles(
+    paths: &SocketPaths,
+) -> Result<Vec<WorkspaceRectangle>, IpcError> {
+    let monitors = fetch_monitors(paths)?;
+    let clients: Vec<RawClient> = query_json(paths, "clients")?;
+    Ok(clients
+        .into_iter()
+        .filter_map(|client| {
+            let workspace = u64::try_from(client.workspace?.id)
+                .ok()
+                .filter(|id| *id > 0)?;
+            let monitor = monitors
+                .iter()
+                .find(|monitor| Some(monitor.id) == client.monitor)?;
+            if monitor.width <= 0
+                || monitor.height <= 0
+                || !monitor.scale.is_finite()
+                || monitor.scale <= 0.0
+            {
+                return None;
+            }
+            let x = normalize_axis(
+                client.at[0],
+                client.size[0],
+                monitor.x,
+                monitor.width,
+                monitor.scale,
+            )?;
+            let y = normalize_axis(
+                client.at[1],
+                client.size[1],
+                monitor.y,
+                monitor.height,
+                monitor.scale,
+            )?;
+            Some(WorkspaceRectangle {
+                workspace,
+                position: [x.0, y.0],
+                size: [x.1, y.1],
+                title: client.title.chars().take(48).collect(),
+            })
+        })
+        .collect())
+}
+
+fn normalize_axis(
+    start: i64,
+    length: i64,
+    origin: i64,
+    pixels: i64,
+    scale: f64,
+) -> Option<(f32, f32)> {
+    let extent = pixels as f64 / scale;
+    let local = start as f64 - origin as f64;
+    let min = (local / extent).clamp(0., 1.);
+    let max = ((local + length as f64) / extent).clamp(0., 1.);
+    (max > min).then_some((min as f32, (max - min) as f32))
+}
+
 /// Query the current monitor geometry and focus state.
 pub fn fetch_monitors(paths: &SocketPaths) -> Result<Vec<Monitor>, IpcError> {
     let raw_monitors: Vec<RawMonitor> = query_json(paths, "monitors")?;
@@ -369,6 +437,8 @@ pub enum Event {
     },
     /// The compositor configuration changed. Monitor geometry may have changed.
     ConfigReloaded,
+    WorkspaceDragStarted,
+    WorkspaceDragEnded,
     FloatChanged {
         address: String,
         floating: bool,
@@ -532,6 +602,8 @@ pub fn parse_event(line: &str) -> Option<Event> {
             })
         }
         "configreloaded" => Some(Event::ConfigReloaded),
+        "custom" if payload == "rshell:workspace-drag:begin" => Some(Event::WorkspaceDragStarted),
+        "custom" if payload == "rshell:workspace-drag:end" => Some(Event::WorkspaceDragEnded),
         "changefloatingmode" => {
             let (address, floating) = payload.split_once(',')?;
             Some(Event::FloatChanged {
@@ -814,6 +886,10 @@ struct RawWorkspaceId {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawClient {
+    #[serde(default)]
+    at: [i64; 2],
+    #[serde(default)]
+    size: [i64; 2],
     #[serde(default)]
     address: String,
     #[serde(default)]

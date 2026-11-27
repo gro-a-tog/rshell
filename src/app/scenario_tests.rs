@@ -329,7 +329,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
             shell.toggle_diagnostics(cx);
             shell.dispatch_command_request("launcher", launcher_reply, cx);
             shell.toggle_clipboard_history(None, cx);
-            shell.open_overview_panel(cx, &crate::domain::WindowId::new("fixture"), None);
+            shell.open_overview_panel(cx, None);
         });
     });
     assert_eq!(launcher_result.try_recv().unwrap(), "opened");

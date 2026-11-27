@@ -27,7 +27,7 @@ use gpui_kit::{
 use uuid::Uuid;
 
 use crate::application::Coordinator;
-use crate::capture::{CaptureController, CapturedFrame, frame_to_render_image};
+use crate::capture::{CaptureController, CaptureOptions, CaptureStatus, frame_to_render_image};
 use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
 use crate::services::overview_state::OverviewCoordinator;
@@ -43,6 +43,7 @@ pub(crate) mod emerge;
 mod settings;
 pub(crate) mod system_menu;
 mod toast;
+mod workspace_drag;
 use crate::top_bar;
 use settings::SettingsPanel;
 
@@ -154,7 +155,6 @@ pub struct ShellApp {
     time: String,
     overview: OverviewCoordinator,
     capture_controller: Option<CaptureController>,
-    capture_target_address: Option<String>,
     overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     overview_window_request: Option<DeferredWindowRequest>,
@@ -253,14 +253,13 @@ pub struct ShellApp {
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
     >,
-    overview_window: Option<WindowId>,
-    overview_identifier: Option<String>,
     /// Capture instance counter, incremented on every capture start or
     /// retarget. The poller captures this value at spawn time and rejects
     /// frames and statuses from replaced workers.
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
     bar_tooltip: bar_tooltip::BarTooltip,
+    workspace_drag: workspace_drag::WorkspaceDrag,
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces: std::collections::BTreeMap<
@@ -1005,7 +1004,6 @@ impl ShellApp {
             time,
             overview: OverviewCoordinator::new(),
             capture_controller: None,
-            capture_target_address: None,
             overview_panel: None,
             overview_panel_entity: None,
             overview_window_request: None,
@@ -1082,11 +1080,10 @@ impl ShellApp {
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::services::notification_state::NotificationCoordinator::new(),
             )),
-            overview_window: None,
-            overview_identifier: None,
             capture_instance: 0,
             bar_window: None,
             bar_tooltip: Default::default(),
+            workspace_drag: workspace_drag::WorkspaceDrag::default(),
             bar_target: None,
             background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
@@ -1226,7 +1223,7 @@ impl ShellApp {
                 self.hide_overview(cx);
             }
         } else {
-            self.show_overview(anchor, cx);
+            self.open_overview_panel(cx, anchor);
         }
     }
 
@@ -2499,38 +2496,6 @@ impl ShellApp {
         }
     }
 
-    /// Show the overview panel for the focused compositor window.
-    ///
-    /// Capture is fail-closed: without a compositor-supplied cross-protocol
-    /// identity that unambiguously binds the focused window to a capture
-    /// toplevel, no capture request is made and no pixels are displayed.
-    /// The card shows an explicit unavailable state with a reason.
-    /// Discovery and capture are intentionally not bridged by metadata
-    /// matching: an (app_id, title) count of one in the IPC snapshot does
-    /// not prove that a Wayland toplevel event describes the same window.
-    fn show_overview(&mut self, anchor: Option<emerge::OverlayAnchor>, cx: &mut Context<Self>) {
-        // Teardown any previous panel and capture before opening a new one.
-        self.close_overview_panel(cx);
-        self.stop_capture();
-
-        let Some(window_id) = self.state().focused_window().cloned() else {
-            self.osd.set("No focused window for Overview");
-            cx.notify();
-            return;
-        };
-
-        if self.state().window(&window_id).is_none() {
-            self.osd.set("The focused window is no longer available");
-            cx.notify();
-            return;
-        }
-
-        self.overview_window = Some(window_id.clone());
-        self.overview_identifier = None; // no authoritative binding available
-
-        self.open_overview_panel(cx, &window_id, anchor);
-    }
-
     /// Close the overview panel window and drop its entity handle.
     fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.overview_window_request.take() {
@@ -2539,7 +2504,13 @@ impl ShellApp {
         if let Some(window) = self.overview_panel.take() {
             self.remove_popup(window, cx);
         }
-        self.overview_panel_entity = None;
+        if let Some(panel) = self.overview_panel_entity.take() {
+            panel.update(cx, |panel, cx| {
+                if let Some(image) = panel.frame.take() {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
     }
 
     /// Open the overview panel surface on the focused output.
@@ -2547,7 +2518,6 @@ impl ShellApp {
     fn open_overview_panel(
         &mut self,
         cx: &mut Context<Self>,
-        window_id: &WindowId,
         anchor: Option<emerge::OverlayAnchor>,
     ) {
         if self.availability.command_session().is_some() {
@@ -2565,7 +2535,7 @@ impl ShellApp {
                 size(px(640.), px(360.)),
             ))),
             titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some(format!("rshell overview — {}", window_id.as_str()).into()),
+                title: Some("Overview".into()),
                 ..Default::default()
             }),
             focus: true,
@@ -2578,7 +2548,14 @@ impl ShellApp {
         let motion =
             self.overlay_motion(&mut options, "rshell-overview", display_id, false, anchor);
 
-        let window_id = window_id.clone();
+        let preview = self.state().focused_window().cloned();
+        let preview_status = match preview.as_ref() {
+            Some(id) => self
+                .start_overview_capture(id, cx)
+                .err()
+                .unwrap_or_else(|| "Loading window preview".into()),
+            None => "No focused window".into(),
+        };
         let captured = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         defer_window_open(
@@ -2591,12 +2568,13 @@ impl ShellApp {
                     let focus_handle = cx.focus_handle();
                     focus_handle.focus(window, cx);
                     OverviewPanel {
-                        shell: shell_entity,
-                        window_id,
+                        shell: shell_entity.clone(),
                         focus_handle,
                         frame: None,
                         motion,
-                        unavailable: Some("No confirmed window capture identity".to_owned()),
+                        preview: preview.clone(),
+                        preview_status,
+                        _subscription: cx.observe(&shell_entity, |_, _, cx| cx.notify()),
                     }
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
@@ -2610,10 +2588,77 @@ impl ShellApp {
             },
             |shell| {
                 shell.overview_window_request = None;
-                shell.overview_window = None;
+                shell.stop_capture();
                 shell.osd.set("Failed to open Overview");
             },
         );
+    }
+
+    fn start_overview_capture(
+        &mut self,
+        id: &WindowId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let address = id
+            .as_str()
+            .strip_prefix("0x")
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .filter(|address| *address != 0)
+            .ok_or_else(|| "No compositor address for the focused window".to_owned())?;
+        let instance = self.capture_instance;
+        let (controller, frames, statuses) = CaptureController::start(CaptureOptions {
+            target_address: Some(address),
+            ..Default::default()
+        })?;
+        self.capture_controller = Some(controller);
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let terminal = statuses.try_iter().find_map(|status| match status {
+                    CaptureStatus::Error(reason) | CaptureStatus::Unavailable { reason } => {
+                        Some(reason)
+                    }
+                    CaptureStatus::SourceClosed => Some("The window closed".into()),
+                    _ => None,
+                });
+                let frame = frames
+                    .try_iter()
+                    .last()
+                    .and_then(|frame| frame_to_render_image(&frame).ok());
+                let result = weak.update(cx, |shell, cx| {
+                    if shell.capture_instance != instance {
+                        return false;
+                    }
+                    if let Some(panel) = shell.overview_panel_entity.clone() {
+                        panel.update(cx, |panel, cx| {
+                            if terminal.is_some() || frame.is_some() {
+                                if let Some(previous) = panel.frame.take() {
+                                    cx.drop_image(previous, None);
+                                }
+                                if let Some(reason) = &terminal {
+                                    panel.preview_status.clone_from(reason);
+                                } else {
+                                    panel.frame = frame;
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                    if terminal.is_some() {
+                        shell.stop_capture();
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Ok(())
     }
 
     /// Stop the capture worker and release its resources without blocking the
@@ -2622,7 +2667,6 @@ impl ShellApp {
     /// the stop flag after startup and releases its capture.
     fn stop_capture(&mut self) {
         self.capture_controller = None;
-        self.capture_target_address = None;
         self.capture_instance = self.capture_instance.saturating_add(1);
     }
 
@@ -2631,8 +2675,6 @@ impl ShellApp {
     fn hide_overview(&mut self, cx: &mut Context<Self>) {
         self.stop_capture();
         self.close_overview_panel(cx);
-        self.overview_window = None;
-        self.overview_identifier = None;
         self.overview.hide_confirmed();
         cx.notify();
     }
@@ -2653,12 +2695,6 @@ impl ShellApp {
             .map(|d| d.id())
     }
 
-    /// Accept a captured frame and forward it to the overview panel.
-    ///
-    /// Frames are fail-closed: they are only accepted when capture is bound
-    /// by a compositor-supplied cross-protocol identity. Since no such
-    /// identity can be demonstrated for the supported compositor version,
-    /// frames are always discarded and no pixels are ever displayed.
     /// Ask the compositor to focus a workspace.
     ///
     /// The confirmed selection does not move here. It moves when the
@@ -2750,6 +2786,22 @@ impl ShellApp {
                     return;
                 }
 
+                match &event {
+                    crate::services::hyprland::Event::WorkspaceDragStarted => {
+                        self.show_workspace_drag(session, cx);
+                        return;
+                    }
+                    crate::services::hyprland::Event::WorkspaceDragEnded => {
+                        self.close_workspace_drag(cx);
+                        return;
+                    }
+                    crate::services::hyprland::Event::ConfigReloaded
+                    | crate::services::hyprland::Event::MonitorRemoved { .. } => {
+                        self.close_workspace_drag(cx);
+                    }
+                    _ => {}
+                }
+
                 let monitor_change = match &event {
                     crate::services::hyprland::Event::FocusedMonitor { monitor, .. } => {
                         self.output_router.set_focused(monitor);
@@ -2797,6 +2849,18 @@ impl ShellApp {
                 }
                 cx.notify();
             }
+            SessionUpdate::WorkspaceDragLayout {
+                session,
+                drag,
+                rectangles,
+            } => {
+                if self.availability.is_runtime_session(session)
+                    && self.workspace_drag.accepts(drag)
+                {
+                    self.workspace_drag.rectangles = rectangles;
+                    cx.notify();
+                }
+            }
             SessionUpdate::WorkspaceFocus {
                 session,
                 workspace,
@@ -2842,10 +2906,8 @@ impl ShellApp {
                 self.monitor_refresh_in_flight = false;
                 self.monitor_refresh_needed = false;
                 // Teardown the overview panel and capture on disconnect.
-                self.stop_capture();
-                self.close_overview_panel(cx);
-                self.overview_window = None;
-                self.overview_identifier = None;
+                self.hide_overview(cx);
+                self.close_workspace_drag(cx);
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
@@ -3297,16 +3359,15 @@ impl Render for ShellApp {
 
 /// The overview panel surface.
 ///
-/// Renders one session-scoped window card with live captured pixels. Card
-/// click and keyboard activation request compositor focus for the window;
-/// Escape or backdrop click dismisses the panel.
+/// A workspace navigator with an optional preview of the previously focused window.
 pub struct OverviewPanel {
     shell: Entity<ShellApp>,
-    window_id: WindowId,
     focus_handle: FocusHandle,
-    frame: Option<CapturedFrame>,
+    frame: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     motion: emerge::Emerge,
-    unavailable: Option<String>,
+    preview: Option<WindowId>,
+    preview_status: String,
+    _subscription: Subscription,
 }
 
 impl emerge::EmergeView for OverviewPanel {
@@ -3318,155 +3379,179 @@ impl emerge::EmergeView for OverviewPanel {
 impl OverviewPanel {
     fn content(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (tint, ink, secondary) = materials::frost_palette(tokens);
-        let corner = px(materials::radius(MaterialType::Frost, tokens));
-        let window_id = self.window_id.clone();
-        let shell = self.shell.clone();
-
-        // Escape dismisses the panel; Enter activates the captured window,
-        // sending the same typed request as a card click.
-        let on_key_down = {
-            let shell = shell.clone();
-            let window_id = window_id.clone();
-            cx.listener(move |_, event: &gpui_kit::KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.to_ascii_lowercase();
-                if key == "escape" {
-                    let shell = shell.clone();
-                    let handle = window.window_handle();
-                    cx.defer(move |cx| shell.update(cx, |app, cx| app.retract_popup(handle, cx)));
-                } else if key == "enter" || key == " " || key == "space" {
-                    let window_id = window_id.clone();
-                    shell.update(cx, move |app, _| {
-                        app.request_window(window_id.clone());
+        let shell = self.shell.read(cx);
+        let state = shell.state();
+        let mut list = div()
+            .id("overview-workspaces")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pr_2();
+        for workspace in state.workspaces() {
+            let id = workspace.id();
+            let label = workspace
+                .name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| workspace.number().to_string());
+            let active = state.active_workspace() == Some(id);
+            let handle = self.shell.clone();
+            let mut group = div().flex().flex_col().gap_1().child(
+                materials::control(
+                    ("overview-workspace", id.value()),
+                    tokens,
+                    if active {
+                        ControlState::Focused
+                    } else {
+                        ControlState::Resting
+                    },
+                )
+                .w_full()
+                .child(format!("Workspace {label}"))
+                .on_click(move |_, window, cx| {
+                    let popup = window.window_handle();
+                    let handle = handle.clone();
+                    cx.defer(move |cx| {
+                        handle.update(cx, |shell, cx| {
+                            if shell.request_workspace(id) {
+                                shell.retract_popup(popup, cx);
+                            }
+                        });
                     });
-                }
-            })
-        };
-
-        // Unavailable state: show an explicit message, no card.
-        if let Some(reason) = &self.unavailable {
-            let reason = reason.clone();
-            return div()
-                .size_full()
-                .bg(tint)
-                .rounded(corner)
-                .border_1()
-                .border_color(materials::bar_edge(tokens))
-                .track_focus(&self.focus_handle)
-                .on_key_down(on_key_down)
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .text_color(secondary)
-                        .text_size(px(14.0))
-                        .child("Overview unavailable")
-                        .child(div().text_size(px(12.0)).child(reason.clone())),
+                }),
+            );
+            for window in state
+                .windows()
+                .filter(|window| window.workspace() == Some(id))
+            {
+                let id = window.id().clone();
+                let handle = self.shell.clone();
+                let app_name = window
+                    .app_id()
+                    .map(|class| shell.app_catalog().display_name_for_class(class));
+                let title = if window.title().is_empty() {
+                    app_name.as_deref().unwrap_or("Untitled window").to_owned()
+                } else {
+                    window.title().to_owned()
+                };
+                group = group.child(
+                    materials::control(
+                        format!("overview-window-{}", id.as_str()),
+                        tokens,
+                        ControlState::Resting,
+                    )
+                    .w_full()
+                    .text_sm()
+                    .child(div().min_w(px(0.)).truncate().child(title))
+                    .on_click(move |_, window, cx| {
+                        let popup = window.window_handle();
+                        let handle = handle.clone();
+                        let id = id.clone();
+                        cx.defer(move |cx| {
+                            handle.update(cx, |shell, cx| {
+                                if shell.request_window(id) {
+                                    shell.retract_popup(popup, cx);
+                                }
+                            });
+                        });
+                    }),
                 );
+            }
+            list = list.child(group);
         }
-
-        // Live frame: render the captured pixels in a card.
-        if let Some(frame) = &self.frame {
-            let image = match frame_to_render_image(frame) {
-                Ok(image) => image,
-                Err(_) => {
-                    return div()
-                        .size_full()
-                        .bg(tint)
-                        .rounded(corner)
-                        .border_1()
-                        .border_color(materials::bar_edge(tokens))
-                        .track_focus(&self.focus_handle)
-                        .on_key_down(on_key_down)
-                        .child(
-                            div()
+        if state.workspace_count() == 0 {
+            list = list.child(div().text_color(secondary).child("No workspaces available"));
+        }
+        let preview_title = self
+            .preview
+            .as_ref()
+            .and_then(|id| state.window(id))
+            .map(|window| window.title().to_owned())
+            .unwrap_or_else(|| "Window preview".into());
+        let handle = self.shell.clone();
+        let preview_id = self.preview.clone();
+        let preview = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(preview_title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(self.frame.clone(), |pane, frame| {
+                        pane.child(
+                            img(gpui_kit::ImageSource::Render(frame))
                                 .size_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .text_color(secondary)
-                                .child("Failed to decode captured frame"),
-                        );
-                }
-            };
-
-            let on_card_click = {
-                let shell = shell.clone();
-                cx.listener(move |_, _, _, cx| {
-                    let window_id = window_id.clone();
-                    shell.update(cx, move |app, _| {
-                        app.request_window(window_id.clone());
-                    });
-                })
-            };
-
-            let title = self.window_id.as_str().to_owned();
-
-            return div()
-                .size_full()
-                .bg(tint)
-                .rounded(corner)
-                .border_1()
-                .border_color(materials::bar_edge(tokens))
-                .track_focus(&self.focus_handle)
-                .on_key_down(on_key_down)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .p_4()
-                        .child(
-                            div()
-                                .w(px(440.))
-                                .h(px(248.))
-                                .bg(rgba(0x202938ff))
-                                .border_1()
-                                .border_color(rgba(0x465268ff))
-                                .child(img(gpui_kit::ImageSource::Render(image)).size_full())
-                                .on_mouse_down(MouseButton::Left, on_card_click)
-                                .cursor_pointer(),
+                                .object_fit(gpui_kit::ObjectFit::Contain),
                         )
-                        .child(
+                    })
+                    .when(self.frame.is_none(), |pane| {
+                        pane.child(
                             div()
-                                .text_color(ink)
-                                .text_size(px(14.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .child(
-                            div()
+                                .text_sm()
                                 .text_color(secondary)
-                                .text_size(px(12.0))
-                                .child("Enter to activate • Escape to dismiss"),
-                        ),
-                );
-        }
-
-        // Waiting for the first capture frame.
+                                .child(self.preview_status.clone()),
+                        )
+                    }),
+            );
         div()
             .size_full()
             .bg(tint)
-            .rounded(corner)
+            .rounded(px(materials::radius(MaterialType::Frost, tokens)))
             .border_1()
             .border_color(materials::bar_edge(tokens))
+            .text_color(ink)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
             .track_focus(&self.focus_handle)
-            .on_key_down(on_key_down)
+            .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                let popup = window.window_handle();
+                let handle = handle.clone();
+                match event.keystroke.key.as_str() {
+                    "escape" => cx.defer(move |cx| {
+                        handle.update(cx, |shell, cx| shell.retract_popup(popup, cx))
+                    }),
+                    "enter" => {
+                        if let Some(id) = preview_id.clone() {
+                            cx.defer(move |cx| {
+                                handle.update(cx, |shell, cx| {
+                                    if shell.request_window(id) {
+                                        shell.retract_popup(popup, cx);
+                                    }
+                                })
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            })
             .child(
                 div()
-                    .size_full()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Overview"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
                     .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .text_color(secondary)
-                    .text_size(px(14.0))
-                    .child("Waiting for capture frame…"),
+                    .gap_3()
+                    .child(div().w(px(216.)).min_h(px(0.)).child(list))
+                    .child(preview),
             )
     }
 }

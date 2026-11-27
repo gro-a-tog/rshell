@@ -118,6 +118,11 @@ pub enum SessionUpdate {
         workspace: WorkspaceId,
         address: Option<String>,
     },
+    WorkspaceDragLayout {
+        session: u64,
+        drag: u64,
+        rectangles: Vec<hyprland::WorkspaceRectangle>,
+    },
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
         session: u64,
@@ -156,6 +161,10 @@ enum Command {
     },
     RefreshMonitors {
         session: u64,
+    },
+    RefreshDragLayout {
+        session: u64,
+        drag: u64,
     },
     RefreshWorkspaceFocus {
         session: u64,
@@ -272,6 +281,10 @@ impl Session {
             action,
             workspace,
         })
+    }
+
+    pub fn refresh_drag_layout(&self, session: u64, drag: u64) -> Result<(), CommandQueueError> {
+        self.try_send(Command::RefreshDragLayout { session, drag })
     }
 
     /// Refresh focus after a workspace switch.
@@ -611,6 +624,21 @@ fn command_worker(
                         result,
                     })
                     .is_err()
+                {
+                    return;
+                }
+            }
+            Command::RefreshDragLayout { session, drag } => {
+                if live == session
+                    && let Some(paths) = config.paths.as_ref()
+                    && let Ok(rectangles) = hyprland::fetch_workspace_rectangles(paths)
+                    && updates
+                        .send_blocking(SessionUpdate::WorkspaceDragLayout {
+                            session,
+                            drag,
+                            rectangles,
+                        })
+                        .is_err()
                 {
                     return;
                 }

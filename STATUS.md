@@ -26,7 +26,8 @@ The shell is implemented in small, independently verified slices. Offline checks
 | Clipboard history | `IMPLEMENTED_OFFLINE` | History is opt-in, bounded to 32 entries and 256 KiB per entry, and stored only in memory. The dedicated `ext-data-control-v1` worker supports text capture, copy, ordered clear, disable, and teardown. No external watcher is started. | Confirm compositor capture, copy, clear, and disable in the owner session. |
 | Media and power | `IMPLEMENTED_OFFLINE` | MPRIS metadata and playback state are available, PlayPause reaches the real backend, and battery status reports an honest unavailable state when no battery is exposed. | Confirm the target media player and host power devices. |
 | Diagnostics | `IMPLEMENTED_OFFLINE` | The live-refreshing window reports connection state, outputs, service status, confirmed feature availability, and 20 recent failures. Retained output data becomes stale after disconnect. | Compare the report with the owner session and real service state. |
-| Overview and capture | `IMPLEMENTED_OFFLINE` | The capture path fails closed unless the compositor supplies an authoritative window identity. Matching metadata is not accepted as proof, and no pixels are claimed without that identity. | Establish a live identity source and confirm a real capture source before claiming thumbnails. |
+| Overview and capture | `IMPLEMENTED_OFFLINE` | Overview navigates workspaces and windows. A live Hyprland test produced a frame for an explicitly mapped window address. | Verify navigation and preview presentation in the installed shell. |
+| Workspace drag pane | `IMPLEMENTED_OFFLINE` | The input-transparent layer uses compositor window geometry for workspace thumbnails. It slides down over the top fifth of the bar's display. | Install the compositor binding and verify press, release, and placement on the desktop. |
 | Full owner-session acceptance | `BLOCKED` | All implemented shell slices have local verification evidence. | The owner desktop must be exercised without changing unrelated session state. |
 
 ## Offline verification
@@ -77,7 +78,7 @@ The following checks still require the owner Hyprland session:
 - Capture, copy, clear, and disable clipboard history.
 - Compare diagnostics with the live compositor and service state.
 - Exercise compositor disconnect and reconnect.
-- Establish and validate an authoritative capture identity before accepting overview thumbnails.
+- Verify Overview navigation and exercise the workspace drag pane on the owner desktop.
 
 The owner desktop and unrelated session state remain untouched by the offline work.
 
@@ -87,7 +88,7 @@ The owner desktop and unrelated session state remain untouched by the offline wo
 |---|---|---|---|
 | S00 | Independent Rust and GPUI bootstrap | `ACCEPTED_LIVE` | The pinned stack builds and opens an ordinary GPUI window. |
 | S01 | Layer-shell and output feasibility | `IMPLEMENTED_OFFLINE` | Real output placement and hotplug behavior pass offline and in earlier nested checks. Owner-session acceptance remains pending. |
-| S02 | Capture feasibility and identity guard | `IMPLEMENTED_OFFLINE` | The capture path fails closed without authoritative identity. A live source remains unverified. |
+| S02 | Capture feasibility and identity guard | `IMPLEMENTED_OFFLINE` | A live Hyprland frame passed with the compositor's toplevel-to-address mapping. Overview panel acceptance remains pending. |
 | S03 | Domain state and coordinator | `IMPLEMENTED_OFFLINE` | Pure transitions, stable identity, generation handling, and lifecycle tests pass. |
 | S04 | Hyprland adapter and local command interface | `IMPLEMENTED_OFFLINE` | Snapshot, event, reconnect, framing, and command dispatch checks pass. |
 | S05 | Meniscus materials and motion | `IMPLEMENTED_OFFLINE` | Material, fallback, interaction, and scale checks pass. |

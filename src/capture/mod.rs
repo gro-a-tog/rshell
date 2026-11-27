@@ -1,4 +1,5 @@
 mod hyprland;
+mod toplevel_mapping;
 
 use std::{
     fmt,
@@ -101,6 +102,8 @@ pub struct CaptureOptions {
     /// `target_app_id` because `app_id` is ambiguous for two windows of the
     /// same application.
     pub target_identifier: Option<String>,
+    /// Require a compositor-issued mapping to this window address.
+    pub target_address: Option<u64>,
 }
 
 /// Controls the lifetime of the capture worker.
@@ -699,6 +702,30 @@ mod tests {
         done_receiver
             .recv_timeout(Duration::from_secs(1))
             .expect("the detached worker should finish");
+    }
+
+    #[test]
+    #[ignore = "requires a mapped Hyprland window and its address"]
+    fn mapped_window_produces_a_live_frame() {
+        let Ok(address) = std::env::var("RSHELL_CAPTURE_TEST_ADDRESS") else {
+            eprintln!("Set RSHELL_CAPTURE_TEST_ADDRESS to run the live mapping check");
+            return;
+        };
+        let address = u64::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
+        let (_controller, frames, statuses) = CaptureController::start(super::CaptureOptions {
+            target_address: Some(address),
+            ..Default::default()
+        })
+        .unwrap();
+        let frame = frames
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap_or_else(|err| {
+                panic!(
+                    "no mapped frame: {err}; {:?}",
+                    statuses.try_iter().collect::<Vec<_>>()
+                )
+            });
+        assert!(frame.width > 0 && frame.height > 0);
     }
 
     #[test]
