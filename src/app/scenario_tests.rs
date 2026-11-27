@@ -164,7 +164,7 @@ fn cli_dispatches_ping_and_settings_through_the_local_socket(cx: &mut TestAppCon
     let ping_dir =
         std::env::temp_dir().join(format!("rshell-scenario-ping-{}", std::process::id()));
     let ping_path = ping_dir.join("ping.sock");
-    let (ping_tx, _ping_rx) = mpsc::channel();
+    let (ping_tx, _ping_rx) = async_channel::bounded(1);
     let ping_server = CommandServer::bind_at(ping_path.clone()).expect("bind the ping server");
     let ping_thread = std::thread::spawn(move || {
         ping_server
@@ -180,7 +180,7 @@ fn cli_dispatches_ping_and_settings_through_the_local_socket(cx: &mut TestAppCon
     let settings_dir =
         std::env::temp_dir().join(format!("rshell-scenario-settings-{}", std::process::id()));
     let settings_path = settings_dir.join("settings.sock");
-    let (dispatch_tx, dispatch_rx) = mpsc::channel();
+    let (dispatch_tx, dispatch_rx) = async_channel::bounded(1);
     let settings_server =
         CommandServer::bind_at(settings_path.clone()).expect("bind the Settings server");
     let settings_thread = std::thread::spawn(move || {
@@ -194,9 +194,17 @@ fn cli_dispatches_ping_and_settings_through_the_local_socket(cx: &mut TestAppCon
             .expect("send the Settings request")
     });
 
-    let (command, reply_tx) = dispatch_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the command server should dispatch the request");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let (command, reply_tx) = loop {
+        if let Ok(request) = dispatch_rx.try_recv() {
+            break request;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command server should dispatch the request"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
     assert_eq!(command, "settings");
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
@@ -320,8 +328,8 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
             shell.toggle_settings(cx);
             shell.toggle_diagnostics(cx);
             shell.dispatch_command_request("launcher", launcher_reply, cx);
-            shell.toggle_clipboard_history(cx);
-            shell.open_overview_panel(cx, &crate::domain::WindowId::new("fixture"));
+            shell.toggle_clipboard_history(None, cx);
+            shell.open_overview_panel(cx, &crate::domain::WindowId::new("fixture"), None);
         });
     });
     assert_eq!(launcher_result.try_recv().unwrap(), "opened");
@@ -343,9 +351,9 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
         shell.update(cx, |shell, cx| {
             shell.toggle_settings(cx);
             shell.toggle_diagnostics(cx);
-            shell.toggle_launcher(cx);
-            shell.toggle_clipboard_history(cx);
-            shell.toggle_overview(cx);
+            shell.toggle_launcher(None, cx);
+            shell.toggle_clipboard_history(None, cx);
+            shell.toggle_overview(None, cx);
         });
     });
     cx.update(|cx| {

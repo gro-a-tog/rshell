@@ -38,7 +38,7 @@ use crate::services::state_sync::{
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
 mod dock;
-mod emerge;
+pub(crate) mod emerge;
 mod settings;
 pub(crate) mod system_menu;
 mod toast;
@@ -192,13 +192,20 @@ pub struct ShellApp {
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
-    last_volume: Option<u8>,
+    network_status: crate::services::network::NetworkStatus,
+    control_feedback: system_menu::ControlFeedback,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
     command_feedback_until: Option<std::time::Instant>,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
+    tray_menu: Option<system_menu::TrayMenu>,
+    tray_menu_request: u64,
+    tray_images: std::collections::BTreeMap<
+        crate::services::tray_dock_state::TrayItemIdentity,
+        std::sync::Arc<gpui_kit::RenderImage>,
+    >,
     tray_worker: Option<crate::services::tray_worker::TrayWorker>,
     /// Runtime status of the StatusNotifierWatcher registration.
     tray_status: crate::services::diagnostics::RuntimeStatus,
@@ -460,6 +467,19 @@ impl ShellApp {
                 }
             });
 
+            let network_updates = crate::services::network::watch();
+            let network_shell = weak.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(status) = network_updates.recv().await {
+                    if network_shell.update(cx, |shell, cx| {
+                        shell.network_status = status;
+                        cx.notify();
+                    }).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
                 let worker = crate::services::mpris_worker::MediaWorker::spawn();
@@ -524,24 +544,27 @@ impl ShellApp {
                     {
                         cx.notify();
                     }
-                    // Poll command server requests.
-                    shell.poll_command_requests(cx);
                     // Poll the shell configuration runtime (non-blocking).
                     shell.poll_shell_config_result(cx);
                     // Poll volume worker (non-blocking).
                     if let Some(worker) = &shell.volume_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
+                            let adjusted = matches!(&result, crate::services::volume_worker::VolumeResult::Adjusted(_));
                             match result {
                                 crate::services::volume_worker::VolumeResult::Reading(r)
                                 | crate::services::volume_worker::VolumeResult::Adjusted(r) => {
                                     let pct = r.percentage();
+                                    let changed = shell.device_state.volumes().next()
+                                        .is_some_and(|volume| volume.volume != pct || volume.is_muted() != r.muted);
                                     shell
                                         .device_state
                                         .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
                                     shell
                                         .device_state
                                         .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
-                                    shell.last_volume = Some(pct);
+                                    if adjusted || changed {
+                                        shell.control_feedback.show_volume(std::time::Instant::now());
+                                    }
                                     shell.volume_error = None;
                                     cx.notify();
                                 }
@@ -572,14 +595,30 @@ impl ShellApp {
                                         )
                                     };
                                 }
+                                crate::services::tray_worker::TrayResult::RegistrationFailed(error) => {
+                                    shell.tray_status = crate::services::diagnostics::RuntimeStatus::Unavailable(error);
+                                    cx.notify();
+                                }
                                 crate::services::tray_worker::TrayResult::Items(items) => {
                                     shell.tray_dock.clear_trays();
+                                    shell.tray_images.clear();
                                     for item in &items {
+                                        if let Some((width, height, bytes)) = &item.pixmap
+                                            && let Some(pixels) = image::RgbaImage::from_raw(*width, *height, bytes.clone())
+                                        {
+                                            shell.tray_images.insert(item.identity(), std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(pixels)])));
+                                        }
                                         shell.tray_dock.register_tray(
                                             crate::services::status_notifier::to_tray_entry(item),
                                         );
                                     }
                                     cx.notify();
+                                }
+                                crate::services::tray_worker::TrayResult::Menu(request, result) => {
+                                    if request == shell.tray_menu_request && let Some(menu) = &mut shell.tray_menu {
+                                        menu.items = Some(result);
+                                        cx.notify();
+                                    }
                                 }
                                 crate::services::tray_worker::TrayResult::Activated(_) => {
                                     cx.notify();
@@ -767,11 +806,15 @@ impl ShellApp {
                     // Poll backlight worker (non-blocking).
                     if let Some(worker) = &shell.backlight_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
+                            let adjusted = matches!(&result, crate::services::backlight_worker::BacklightResult::Adjusted(_));
                             match result {
                                 crate::services::backlight_worker::BacklightResult::Reading(d)
                                 | crate::services::backlight_worker::BacklightResult::Adjusted(d) =>
                                 {
                                     let pct = d.percentage();
+                                    if adjusted || shell.brightness_level.is_some_and(|previous| previous != pct) {
+                                        shell.control_feedback.show_brightness(std::time::Instant::now());
+                                    }
                                     shell.brightness_level = Some(pct);
                                     shell.brightness_error = None;
                                     cx.notify();
@@ -792,7 +835,11 @@ impl ShellApp {
                         }
                     }
                     // Clear OSD when its own deadline passes.
-                    if shell.osd.expired(std::time::Instant::now()) {
+                    let now = std::time::Instant::now();
+                    if shell.control_feedback.expire(now) {
+                        cx.notify();
+                    }
+                    if shell.osd.expired(now) {
                         shell.osd.clear();
                         cx.notify();
                     }
@@ -990,7 +1037,8 @@ impl ShellApp {
             keyboard_layout: None,
             keyboard_switch_pending: false,
             device_state: crate::services::device_state::DeviceServiceState::new(),
-            last_volume: None,
+            network_status: crate::services::network::NetworkStatus::default(),
+            control_feedback: system_menu::ControlFeedback::default(),
             volume_worker: None,
             osd: OsdState::default(),
             command_feedback_until: None,
@@ -998,6 +1046,9 @@ impl ShellApp {
             battery_worker: None,
             media_worker: None,
             tray_worker: None,
+            tray_menu: None,
+            tray_menu_request: 0,
+            tray_images: Default::default(),
             tray_status: crate::services::diagnostics::RuntimeStatus::Pending,
             tray_dock: crate::services::tray_dock_state::TrayDockState::new(),
             app_catalog: crate::services::app_launcher::AppCatalog::default(),
@@ -1149,11 +1200,24 @@ impl ShellApp {
 
     /// Toggle the overview panel. Showing starts the per-window capture stream;
     /// hiding stops it and returns focus.
-    pub fn toggle_overview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_overview(
+        &mut self,
+        anchor: Option<emerge::OverlayAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         if self.overview.state().is_visible() || self.overview_window_request.is_some() {
-            self.hide_overview(cx);
+            if anchor.is_none()
+                || !emerge::retract::<OverviewPanel>(
+                    self.overview_panel,
+                    true,
+                    self.tokens.preferences.reduced_motion,
+                    cx,
+                )
+            {
+                self.hide_overview(cx);
+            }
         } else {
-            self.show_overview(cx);
+            self.show_overview(anchor, cx);
         }
     }
 
@@ -1175,7 +1239,17 @@ impl ShellApp {
         } else if self.system_menu_window == Some(popup) {
             self.retract_system_menu(false, cx);
         } else {
-            self.dismiss_popup(popup, cx);
+            let reduced = self.tokens.preferences.reduced_motion;
+            let retracting = if self.clipboard_window == Some(popup) {
+                emerge::retract::<ClipboardHistoryView>(Some(popup), false, reduced, cx)
+            } else if self.overview_panel == Some(popup) {
+                emerge::retract::<OverviewPanel>(Some(popup), false, reduced, cx)
+            } else {
+                false
+            };
+            if !retracting {
+                self.dismiss_popup(popup, cx);
+            }
         }
     }
 
@@ -1233,6 +1307,22 @@ impl ShellApp {
         });
     }
 
+    fn overlay_motion(
+        &self,
+        options: &mut WindowOptions,
+        namespace: &str,
+        display_id: Option<DisplayId>,
+        right_aligned: bool,
+        anchor: Option<emerge::OverlayAnchor>,
+    ) -> emerge::Emerge {
+        if self.availability.command_session().is_none() {
+            return emerge::Emerge::settled();
+        }
+        self.configure_frost_overlay(options, namespace, display_id, right_aligned);
+        options.window_background = WindowBackgroundAppearance::Transparent;
+        anchor.map_or_else(|| emerge::Emerge::new(None), |anchor| anchor.place(options))
+    }
+
     /// The bounded in-memory clipboard history.
     pub fn clipboard_history(&self) -> &crate::services::clipboard_history::ClipboardHistory {
         &self.clipboard_history
@@ -1268,18 +1358,35 @@ impl ShellApp {
     }
 
     /// Toggle the clipboard history window.
-    pub fn toggle_clipboard_history(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_clipboard_history(
+        &mut self,
+        anchor: Option<emerge::OverlayAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         if self.clipboard_window.is_some() || self.clipboard_window_request.is_some() {
-            self.close_clipboard_history(cx);
+            if anchor.is_none()
+                || !emerge::retract::<ClipboardHistoryView>(
+                    self.clipboard_window,
+                    true,
+                    self.tokens.preferences.reduced_motion,
+                    cx,
+                )
+            {
+                self.close_clipboard_history(cx);
+            }
         } else if self.clipboard_history_enabled() {
-            self.show_clipboard_history(cx);
+            self.show_clipboard_history(anchor, cx);
         } else {
             self.osd.set("Clipboard history is disabled");
         }
     }
 
     /// Show the clipboard history window.
-    fn show_clipboard_history(&mut self, cx: &mut Context<Self>) {
+    fn show_clipboard_history(
+        &mut self,
+        anchor: Option<emerge::OverlayAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         if self.availability.command_session().is_some() {
             if self.overview_visible() || self.overview_window_request.is_some() {
                 self.hide_overview(cx);
@@ -1303,14 +1410,13 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        if self.availability.command_session().is_some() {
-            self.configure_frost_overlay(
-                &mut options,
-                "rshell-clipboard",
-                self.bar_target.as_ref().map(|target| target.display_id),
-                true,
-            );
-        }
+        let motion = self.overlay_motion(
+            &mut options,
+            "rshell-clipboard",
+            self.bar_target.as_ref().map(|target| target.display_id),
+            true,
+            anchor,
+        );
         let captured: Rc<RefCell<Option<Entity<ClipboardHistoryView>>>> =
             Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
@@ -1328,6 +1434,7 @@ impl ShellApp {
                         window,
                         cx,
                         tokens_snapshot.clone(),
+                        motion,
                     )
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
@@ -1343,6 +1450,12 @@ impl ShellApp {
                 shell.osd.set("Failed to open clipboard history");
             },
         );
+    }
+
+    fn retract_clipboard_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.clipboard_window {
+            self.retract_popup(window, cx);
+        }
     }
 
     /// Close the clipboard history window.
@@ -1480,6 +1593,7 @@ impl ShellApp {
         &self.device_state
     }
 
+    #[allow(dead_code)]
     pub fn tray_dock(&self) -> &crate::services::tray_dock_state::TrayDockState {
         &self.tray_dock
     }
@@ -1695,25 +1809,17 @@ impl ShellApp {
             ));
         }
 
-        if self.shell_config.shell.show_launcher {
-            if self.launcher_catalog_loaded {
-                features.push(FeatureReport::new(
-                    "Application launcher",
-                    Availability::Ready,
-                    format!("{} desktop entries", self.app_catalog.len()),
-                ));
-            } else {
-                features.push(FeatureReport::new(
-                    "Application launcher",
-                    Availability::Pending,
-                    "Discovering XDG desktop entries",
-                ));
-            }
+        if self.launcher_catalog_loaded {
+            features.push(FeatureReport::new(
+                "Application launcher",
+                Availability::Ready,
+                format!("{} desktop entries", self.app_catalog.len()),
+            ));
         } else {
             features.push(FeatureReport::new(
                 "Application launcher",
-                Availability::Disabled,
-                "Hidden by the Shell settings",
+                Availability::Pending,
+                "Discovering XDG desktop entries",
             ));
         }
 
@@ -1938,36 +2044,37 @@ impl ShellApp {
         Some(result)
     }
 
-    /// Toggle the application launcher window.
-    pub fn toggle_launcher(&mut self, cx: &mut Context<Self>) {
-        self.toggle_launcher_with_reply(cx, None, None);
+    /// Whether the launcher is open or waiting for its surface.
+    pub(crate) fn launcher_visible(&self) -> bool {
+        self.launcher_window.is_some() || self.launcher_window_request.is_some()
     }
 
-    pub(crate) fn toggle_launcher_from_bar(
+    /// Toggle the application launcher window.
+    pub(crate) fn toggle_launcher(
         &mut self,
-        event: &gpui_kit::ClickEvent,
-        window: &Window,
+        anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
     ) {
-        let origin = emerge::trigger_origin(event, window, 520., false);
-        self.toggle_launcher_with_reply(cx, None, Some(origin));
+        self.toggle_launcher_with_reply(cx, None, anchor);
     }
 
     fn toggle_launcher_with_reply(
         &mut self,
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        anchor: Option<emerge::OverlayAnchor>,
     ) {
-        if self.launcher_window.is_some() || self.launcher_window_request.is_some() {
+        if self.launcher_visible() {
             if let Some(reply) = reply {
                 self.close_launcher(cx);
                 let _ = reply.send("closed".to_owned());
-            } else {
+            } else if anchor.is_some() {
                 self.retract_launcher(true, cx);
+            } else {
+                self.close_launcher(cx);
             }
         } else {
-            self.show_launcher(cx, reply, origin);
+            self.show_launcher(cx, reply, anchor);
         }
     }
 
@@ -1976,7 +2083,7 @@ impl ShellApp {
         &mut self,
         cx: &mut Context<Self>,
         reply: Option<std::sync::mpsc::Sender<String>>,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        anchor: Option<emerge::OverlayAnchor>,
     ) {
         if self.availability.command_session().is_some() {
             if self.overview_visible() || self.overview_window_request.is_some() {
@@ -2001,26 +2108,30 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        if self.availability.command_session().is_some() {
-            let display_id = self.focused_display_id(cx);
+        let display_id = self.focused_display_id(cx);
+        let motion = if let Some(anchor) = anchor {
+            self.overlay_motion(
+                &mut options,
+                "rshell-launcher",
+                display_id,
+                false,
+                Some(anchor),
+            )
+        } else if self.availability.command_session().is_some()
+            && let Some(display) = cx
+                .displays()
+                .into_iter()
+                .find(|display| Some(display.id()) == display_id)
+        {
             self.configure_frost_overlay(&mut options, "rshell-launcher", display_id, false);
-            options.window_background = WindowBackgroundAppearance::Transparent;
-            if let Some(display) = options
-                .display_id
-                .and_then(|id| cx.displays().into_iter().find(|display| display.id() == id))
-            {
-                let display_size = display.bounds().size;
-                options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(
-                    gpui_kit::point(px(0.), px(0.)),
-                    size(
-                        px(520.).min(display_size.width - px(24.)).max(px(1.)),
-                        px(440.)
-                            .min(display_size.height - px(top_bar::BAR_HEIGHT + 24.))
-                            .max(px(1.)),
-                    ),
-                )));
-            }
-        }
+            emerge::Emerge::centered(
+                &mut options,
+                &*display,
+                self.logical_display_size(&*display),
+            )
+        } else {
+            emerge::Emerge::settled()
+        };
         let captured: Rc<RefCell<Option<Entity<LauncherView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
@@ -2038,7 +2149,7 @@ impl ShellApp {
                         window,
                         cx,
                         tokens_snapshot.clone(),
-                        origin,
+                        motion,
                     )
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
@@ -2064,23 +2175,29 @@ impl ShellApp {
 
     fn retract_launcher(&mut self, toggle: bool, cx: &mut Context<Self>) {
         let reduced = self.tokens.preferences.reduced_motion;
-        if let Some(window) = self
+        let retracting = self
             .launcher_window
             .and_then(|window| window.downcast::<LauncherView>())
-            && window
-                .update(cx, |view, _, cx| {
-                    if toggle {
-                        view.motion.toggle_retraction(reduced);
-                    } else {
-                        view.motion.retract(reduced);
-                    }
-                    cx.notify();
-                })
-                .is_ok()
-        {
-            return;
+            .and_then(|window| {
+                window
+                    .update(cx, |view, _, cx| {
+                        if !view.motion.anchored() {
+                            return false;
+                        }
+                        if toggle {
+                            view.motion.toggle_retraction(reduced);
+                        } else {
+                            view.motion.retract(reduced);
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+            })
+            .unwrap_or(false);
+        if !retracting {
+            self.close_launcher(cx);
         }
-        self.close_launcher(cx);
     }
 
     /// Close the application launcher window.
@@ -2090,6 +2207,7 @@ impl ShellApp {
         }
         if let Some(window) = self.launcher_window.take() {
             self.remove_popup(window, cx);
+            cx.notify();
         }
         self.launcher_entity = None;
     }
@@ -2319,17 +2437,6 @@ impl ShellApp {
             .unread_count()
     }
 
-    /// Poll for pending command-server requests and dispatch them.
-    pub fn poll_command_requests(&mut self, cx: &mut Context<Self>) {
-        if let Ok(rx_guard) = crate::COMMAND_RX.lock()
-            && let Some(rx) = rx_guard.as_ref()
-        {
-            while let Ok((cmd, reply_tx)) = rx.try_recv() {
-                self.dispatch_command_request(&cmd, reply_tx, cx);
-            }
-        }
-    }
-
     /// Dispatch one local command request and send its bounded reply.
     fn dispatch_command_request(
         &mut self,
@@ -2386,7 +2493,7 @@ impl ShellApp {
     /// Discovery and capture are intentionally not bridged by metadata
     /// matching: an (app_id, title) count of one in the IPC snapshot does
     /// not prove that a Wayland toplevel event describes the same window.
-    fn show_overview(&mut self, cx: &mut Context<Self>) {
+    fn show_overview(&mut self, anchor: Option<emerge::OverlayAnchor>, cx: &mut Context<Self>) {
         // Teardown any previous panel and capture before opening a new one.
         self.close_overview_panel(cx);
         self.stop_capture();
@@ -2406,7 +2513,7 @@ impl ShellApp {
         self.overview_window = Some(window_id.clone());
         self.overview_identifier = None; // no authoritative binding available
 
-        self.open_overview_panel(cx, &window_id);
+        self.open_overview_panel(cx, &window_id, anchor);
     }
 
     /// Close the overview panel window and drop its entity handle.
@@ -2422,7 +2529,12 @@ impl ShellApp {
 
     /// Open the overview panel surface on the focused output.
     ///
-    fn open_overview_panel(&mut self, cx: &mut Context<Self>, window_id: &WindowId) {
+    fn open_overview_panel(
+        &mut self,
+        cx: &mut Context<Self>,
+        window_id: &WindowId,
+        anchor: Option<emerge::OverlayAnchor>,
+    ) {
         if self.availability.command_session().is_some() {
             self.close_launcher(cx);
             self.close_clipboard_history(cx);
@@ -2448,9 +2560,8 @@ impl ShellApp {
             ..Default::default()
         };
 
-        if self.availability.command_session().is_some() {
-            self.configure_frost_overlay(&mut options, "rshell-overview", display_id, false);
-        }
+        let motion =
+            self.overlay_motion(&mut options, "rshell-overview", display_id, false, anchor);
 
         let window_id = window_id.clone();
         let captured = Rc::new(RefCell::new(None));
@@ -2469,6 +2580,7 @@ impl ShellApp {
                         window_id,
                         focus_handle,
                         frame: None,
+                        motion,
                         unavailable: Some("No confirmed window capture identity".to_owned()),
                     }
                 });
@@ -2996,6 +3108,27 @@ impl ShellApp {
         })
     }
 
+    /// Get the compositor size for positions in layer-shell coordinates.
+    fn logical_display_size(
+        &self,
+        display: &dyn PlatformDisplay,
+    ) -> gpui_kit::Size<gpui_kit::Pixels> {
+        // Wayland's integer buffer scale is not the compositor's output scale.
+        let uuid = display.uuid().ok();
+        let route = self.output_router.outputs().find(|route| {
+            uuid == Some(Uuid::new_v5(&Uuid::NAMESPACE_DNS, route.name().as_bytes()))
+        });
+        let fallback = display.bounds().size;
+        size(
+            route
+                .and_then(|route| route.logical_width())
+                .map_or(fallback.width, px),
+            route
+                .and_then(|route| route.logical_height())
+                .map_or(fallback.height, px),
+        )
+    }
+
     /// Move the bar to the selected output when that output changes.
     fn sync_bar_output(&mut self, cx: &mut Context<Self>) {
         if self.offline_mode {
@@ -3124,14 +3257,20 @@ pub struct OverviewPanel {
     window_id: WindowId,
     focus_handle: FocusHandle,
     frame: Option<CapturedFrame>,
+    motion: emerge::Emerge,
     unavailable: Option<String>,
 }
 
-impl Render for OverviewPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
-        let corner = px(materials::radius(MaterialType::Frost, &tokens));
+impl emerge::EmergeView for OverviewPanel {
+    fn motion(&mut self) -> &mut emerge::Emerge {
+        &mut self.motion
+    }
+}
+
+impl OverviewPanel {
+    fn content(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (tint, ink, secondary) = materials::frost_palette(tokens);
+        let corner = px(materials::radius(MaterialType::Frost, tokens));
         let window_id = self.window_id.clone();
         let shell = self.shell.clone();
 
@@ -3140,11 +3279,12 @@ impl Render for OverviewPanel {
         let on_key_down = {
             let shell = shell.clone();
             let window_id = window_id.clone();
-            cx.listener(move |_, event: &gpui_kit::KeyDownEvent, _, cx| {
+            cx.listener(move |_, event: &gpui_kit::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.to_ascii_lowercase();
                 if key == "escape" {
                     let shell = shell.clone();
-                    cx.defer(move |cx| shell.update(cx, |app, cx| app.hide_overview(cx)));
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| shell.update(cx, |app, cx| app.retract_popup(handle, cx)));
                 } else if key == "enter" || key == " " || key == "space" {
                     let window_id = window_id.clone();
                     shell.update(cx, move |app, _| {
@@ -3162,7 +3302,7 @@ impl Render for OverviewPanel {
                 .bg(tint)
                 .rounded(corner)
                 .border_1()
-                .border_color(materials::bar_edge(&tokens))
+                .border_color(materials::bar_edge(tokens))
                 .track_focus(&self.focus_handle)
                 .on_key_down(on_key_down)
                 .child(
@@ -3189,7 +3329,7 @@ impl Render for OverviewPanel {
                         .bg(tint)
                         .rounded(corner)
                         .border_1()
-                        .border_color(materials::bar_edge(&tokens))
+                        .border_color(materials::bar_edge(tokens))
                         .track_focus(&self.focus_handle)
                         .on_key_down(on_key_down)
                         .child(
@@ -3222,7 +3362,7 @@ impl Render for OverviewPanel {
                 .bg(tint)
                 .rounded(corner)
                 .border_1()
-                .border_color(materials::bar_edge(&tokens))
+                .border_color(materials::bar_edge(tokens))
                 .track_focus(&self.focus_handle)
                 .on_key_down(on_key_down)
                 .child(
@@ -3267,7 +3407,7 @@ impl Render for OverviewPanel {
             .bg(tint)
             .rounded(corner)
             .border_1()
-            .border_color(materials::bar_edge(&tokens))
+            .border_color(materials::bar_edge(tokens))
             .track_focus(&self.focus_handle)
             .on_key_down(on_key_down)
             .child(
@@ -3281,6 +3421,15 @@ impl Render for OverviewPanel {
                     .text_size(px(14.0))
                     .child("Waiting for capture frame…"),
             )
+    }
+}
+
+impl Render for OverviewPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.shell.read(cx).tokens().clone();
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
+        let content = self.content(&tokens, cx);
+        self.motion.panel(window, &tokens, content)
     }
 }
 
@@ -3447,11 +3596,22 @@ fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
 }
 
 /// Open the real bar. This is the normal launch path.
-pub fn open_shell(cx: &mut App) {
+pub fn open_shell(
+    cx: &mut App,
+    commands: async_channel::Receiver<crate::services::command_server::DispatchRequest>,
+) {
     // The bar surface opens when the compositor reports its outputs. The
     // entity owns that decision, because the snapshot carries the output
     // scale that the layer surface needs.
-    let _entity = cx.new(ShellApp::new);
+    let shell = cx.new(ShellApp::new);
+    cx.spawn(async move |cx| {
+        while let Ok((command, reply)) = commands.recv().await {
+            shell.update(cx, |shell, cx| {
+                shell.dispatch_command_request(&command, reply, cx);
+            });
+        }
+    })
+    .detach();
 }
 
 /// Open the ordinary window. This is the smoke path.
@@ -3856,6 +4016,7 @@ impl Render for DiagnosticsView {
 /// entry, Delete clears the history, and Escape closes the window.
 pub struct ClipboardHistoryView {
     shell: Entity<ShellApp>,
+    motion: emerge::Emerge,
     tokens: crate::theme::Tokens,
     selected_index: usize,
     focus_handle: FocusHandle,
@@ -3892,6 +4053,7 @@ impl ClipboardHistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
         tokens: crate::theme::Tokens,
+        motion: emerge::Emerge,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -3913,6 +4075,7 @@ impl ClipboardHistoryView {
         });
         Self {
             shell,
+            motion,
             tokens,
             selected_index: 0,
             focus_handle,
@@ -3942,7 +4105,7 @@ impl ClipboardHistoryView {
     fn request_close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
-            shell.update(cx, |shell, cx| shell.close_clipboard_history(cx));
+            shell.update(cx, |shell, cx| shell.retract_clipboard_history(cx));
         });
     }
 
@@ -3965,9 +4128,16 @@ impl Focusable for ClipboardHistoryView {
     }
 }
 
+impl emerge::EmergeView for ClipboardHistoryView {
+    fn motion(&mut self) -> &mut emerge::Emerge {
+        &mut self.motion
+    }
+}
+
 impl Render for ClipboardHistoryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens.clone();
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let (entries, status, enabled) = {
             let shell = self.shell.read(cx);
@@ -4058,7 +4228,7 @@ impl Render for ClipboardHistoryView {
                 .on_click(on_clear)
                 .child("Clear history");
 
-        div()
+        let content = div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
             .bg(tint)
@@ -4103,7 +4273,8 @@ impl Render for ClipboardHistoryView {
                             .child("Up/Down select • Enter copy • Delete clear • Escape close"),
                     )
                     .child(clear_button),
-            )
+            );
+        self.motion.panel(window, &tokens, content)
     }
 }
 
@@ -4120,7 +4291,7 @@ pub struct LauncherView {
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
     selected_index: usize,
-    scroll: gpui_kit::ScrollHandle,
+    scroll: gpui_kit::UniformListScrollHandle,
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
 }
@@ -4163,12 +4334,12 @@ fn next_selection_index(current: usize, len: usize, delta: isize) -> usize {
 }
 
 impl LauncherView {
-    pub fn new(
+    fn new(
         shell: Entity<ShellApp>,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
         tokens: crate::theme::Tokens,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        motion: emerge::Emerge,
     ) -> Self {
         let search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         search.update(cx, |state, cx| {
@@ -4180,7 +4351,7 @@ impl LauncherView {
             |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
                 view.query = state.read(cx).value().to_string();
                 view.selected_index = 0;
-                view.scroll.scroll_to_top_of_item(0);
+                view.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
                 cx.notify();
             },
         )
@@ -4208,11 +4379,11 @@ impl LauncherView {
         Self {
             shell,
             tokens,
-            motion: emerge::Emerge::new(origin),
+            motion,
             search,
             query: String::new(),
             selected_index: 0,
-            scroll: gpui_kit::ScrollHandle::new(),
+            scroll: gpui_kit::UniformListScrollHandle::new(),
             _key_subscription: key_subscription,
         }
     }
@@ -4235,7 +4406,8 @@ impl LauncherView {
         let len = self.matching_items(cx).len();
         self.selected_index = next_selection_index(self.selected_index, len, delta);
         if len > 0 {
-            self.scroll.scroll_to_item(self.selected_index);
+            self.scroll
+                .scroll_to_item(self.selected_index, gpui_kit::ScrollStrategy::Nearest);
         }
     }
 
@@ -4278,20 +4450,7 @@ impl gpui_kit::Render for LauncherView {
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         let tokens = self.tokens.clone();
-        if self
-            .motion
-            .take_finished_retraction(tokens.preferences.reduced_motion)
-        {
-            let handle = window.window_handle();
-            let shell = self.shell.clone();
-            cx.defer(move |cx| {
-                shell.update(cx, |shell, cx| {
-                    if shell.launcher_window == Some(handle) {
-                        shell.close_launcher(cx);
-                    }
-                })
-            });
-        }
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
@@ -4300,102 +4459,99 @@ impl gpui_kit::Render for LauncherView {
         }
         let total = items.len();
 
-        let mut list = div()
-            .id("launcher-list")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1();
-        if items.is_empty() {
-            list = list.child(
-                div()
-                    .text_color(secondary)
-                    .text_size(px(12.0))
-                    .child("No matching application"),
-            );
-        }
-        for (index, item) in items.into_iter().enumerate() {
-            let selected = index == self.selected_index;
-            let state = if selected {
-                ControlState::Focused
-            } else {
-                ControlState::Resting
-            };
-            let (background, border, _) =
-                materials::resolve_style(state, MaterialType::Utility, &tokens);
-            let resting = gpui_kit::rgba(0xFFFFFF20);
-            let (hover_background, _, _) =
-                materials::resolve_style(ControlState::Hovered, MaterialType::Utility, &tokens);
-            let shell_entity = self.shell.clone();
-            let entry_id = item.id.clone();
-            let on_launch = cx.listener(move |_view, _, _, cx| {
-                shell_entity.update(cx, |shell, _cx| {
-                    shell.launch_desktop_entry(entry_id.clone());
-                });
-                cx.notify();
-            });
+        let row_tokens = tokens.clone();
+        let selection = self.selected_index;
+        let shell = self.shell.clone();
+        let list = gpui_kit::uniform_list("launcher-list", total, move |range, _, _| {
+            range
+                .map(|index| {
+                    let item = &items[index];
+                    let tokens = &row_tokens;
+                    let selected = index == selection;
+                    let state = if selected {
+                        ControlState::Focused
+                    } else {
+                        ControlState::Resting
+                    };
+                    let (background, border, _) =
+                        materials::resolve_style(state, MaterialType::Utility, tokens);
+                    let resting = gpui_kit::rgba(0xFFFFFF20);
+                    let (hover_background, _, _) = materials::resolve_style(
+                        ControlState::Hovered,
+                        MaterialType::Utility,
+                        tokens,
+                    );
+                    let shell_entity = shell.clone();
+                    let entry_id = item.id.clone();
+                    let on_launch =
+                        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                            shell_entity.update(cx, |shell, _cx| {
+                                shell.launch_desktop_entry(entry_id.clone())
+                            });
+                        };
 
-            let icon: gpui_kit::AnyElement = if let Some(path) = item.icon_path {
-                gpui_kit::img(gpui_kit::ImageSource::from(path))
-                    .size(px(28.0))
-                    .object_fit(gpui_kit::ObjectFit::Contain)
-                    .into_any_element()
-            } else {
-                let initial = item
-                    .name
-                    .chars()
-                    .next()
-                    .map(|character| character.to_ascii_uppercase())
-                    .unwrap_or('?');
-                div()
-                    .size(px(28.0))
-                    .rounded(px(6.0))
-                    .bg(materials::resolve_style(
-                        ControlState::Resting,
-                        MaterialType::Paper,
-                        &tokens,
-                    )
-                    .0)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(secondary)
-                    .text_size(px(12.0))
-                    .child(initial.to_string())
-                    .into_any_element()
-            };
+                    let icon: gpui_kit::AnyElement = if let Some(path) = item.icon_path.clone() {
+                        gpui_kit::img(gpui_kit::ImageSource::from(path))
+                            .size(px(28.0))
+                            .object_fit(gpui_kit::ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        let initial = item
+                            .name
+                            .chars()
+                            .next()
+                            .map(|character| character.to_ascii_uppercase())
+                            .unwrap_or('?');
+                        div()
+                            .size(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(materials::resolve_style(
+                                ControlState::Resting,
+                                MaterialType::Paper,
+                                tokens,
+                            )
+                            .0)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(secondary)
+                            .text_size(px(12.0))
+                            .child(initial.to_string())
+                            .into_any_element()
+                    };
 
-            let row = div()
-                .id(format!("launch-{}", item.id))
-                .px_2()
-                .py_1()
-                .flex_shrink_0()
-                .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
-                .flex()
-                .items_center()
-                .gap_2()
-                .bg(if selected { background } else { resting })
-                .border_1()
-                .border_color(if selected || tokens.preferences.high_contrast {
-                    border.unwrap_or(resting)
-                } else {
-                    gpui_kit::rgba(0)
+                    div()
+                        .id(format!("launch-{}", item.id))
+                        .px_2()
+                        .py_1()
+                        .flex_shrink_0()
+                        .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(if selected { background } else { resting })
+                        .border_1()
+                        .border_color(if selected || tokens.preferences.high_contrast {
+                            border.unwrap_or(resting)
+                        } else {
+                            gpui_kit::rgba(0)
+                        })
+                        .text_color(ink)
+                        .text_size(px(14.0))
+                        .when(selected, |row| {
+                            row.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        })
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_background))
+                        .on_click(on_launch)
+                        .child(icon)
+                        .child(div().truncate().child(item.name.clone()))
                 })
-                .text_color(ink)
-                .text_size(px(14.0))
-                .when(selected, |row| {
-                    row.font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                })
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_background))
-                .on_click(on_launch)
-                .child(icon)
-                .child(item.name);
-            list = list.child(row);
-        }
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h(px(0.));
 
         let content = div()
             .size_full()
@@ -4448,7 +4604,16 @@ impl gpui_kit::Render for LauncherView {
                         format!("{total} applications")
                     }),
             )
-            .child(list)
+            .when(total == 0, |panel| {
+                panel.child(
+                    div()
+                        .flex_1()
+                        .text_color(secondary)
+                        .text_size(px(12.))
+                        .child("No matching application"),
+                )
+            })
+            .when(total != 0, |panel| panel.child(list))
             .child(
                 div()
                     .text_color(secondary)

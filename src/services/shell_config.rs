@@ -106,7 +106,7 @@ impl Default for ShellSettings {
             show_media: true,
             show_tray: true,
             show_dock: true,
-            show_launcher: true,
+            show_launcher: false,
             clipboard_history: false,
         }
     }

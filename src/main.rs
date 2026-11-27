@@ -30,11 +30,6 @@ const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
 #[allow(clippy::type_complexity)]
-pub static COMMAND_RX: Mutex<
-    Option<std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<String>)>>,
-> = Mutex::new(None);
-
-#[allow(clippy::type_complexity)]
 pub static COMMAND_WORKER: Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 > = Mutex::new(None);
@@ -137,11 +132,6 @@ fn main() {
         }
     }
 
-    // Command server channel for dispatching to ShellApp.
-    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
-    // Store receiver in a global for ShellApp to poll.
-    COMMAND_RX.lock().unwrap().replace(cmd_rx);
-
     let layer_shell_failed = Rc::new(Cell::new(false));
     let capture_failed = Arc::new(AtomicBool::new(false));
     let capture_received_frame = Arc::new(AtomicBool::new(false));
@@ -175,17 +165,17 @@ fn main() {
                         // Own the shutdown sender and worker join handle before
                         // asynchronous binding begins, so an immediate exit still
                         // joins the worker.
-                        let cmd_tx2 = cmd_tx.clone();
+                        let (cmd_tx, cmd_rx) = async_channel::bounded(1);
                         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
                         let handle = std::thread::spawn(move || {
                             if let Ok(server) = services::command_server::CommandServer::bind() {
-                                let _ = server.serve(&cmd_tx2, shutdown_rx);
+                                let _ = server.serve(&cmd_tx, shutdown_rx);
                             }
                         });
                         if let Ok(mut guard) = COMMAND_WORKER.lock() {
                             *guard = Some((shutdown_tx, handle));
                         }
-                        app::open_shell(cx);
+                        app::open_shell(cx, cmd_rx);
                     }
                     RunMode::SmokeTest => {
                         app::open_smoke_window(cx);

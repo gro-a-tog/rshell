@@ -1,0 +1,207 @@
+//! Read-only NetworkManager status for the system bar.
+
+use std::{thread, time::Duration};
+use zbus::{
+    blocking::{Connection, Proxy, connection::Builder},
+    proxy::CacheProperties,
+    zvariant::OwnedObjectPath,
+};
+
+const SERVICE: &str = "org.freedesktop.NetworkManager";
+const ROOT: &str = "/org/freedesktop/NetworkManager";
+const REFRESH: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum NetworkStatus {
+    #[default]
+    Unavailable,
+    Disconnected,
+    Connecting,
+    LocalOnly,
+    Connected {
+        name: String,
+        kind: ConnectionKind,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectionKind {
+    Wifi(Option<u8>),
+    Ethernet,
+    Other,
+}
+
+fn proxy<'a>(
+    connection: &Connection,
+    path: &'a str,
+    interface: &'static str,
+) -> zbus::Result<Proxy<'a>> {
+    zbus::blocking::proxy::Builder::new(connection)
+        .destination(SERVICE)?
+        .path(path)?
+        .interface(interface)?
+        .cache_properties(CacheProperties::No)
+        .build()
+}
+
+fn read(connection: &Connection) -> zbus::Result<NetworkStatus> {
+    let manager = proxy(connection, ROOT, SERVICE)?;
+    let primary: OwnedObjectPath = manager.get_property("PrimaryConnection")?;
+    if primary.as_str() == "/" {
+        return Ok(match manager.get_property::<u32>("State")? {
+            40 => NetworkStatus::Connecting,
+            50..=70 => NetworkStatus::LocalOnly,
+            _ => NetworkStatus::Disconnected,
+        });
+    }
+
+    let active = proxy(
+        connection,
+        primary.as_str(),
+        "org.freedesktop.NetworkManager.Connection.Active",
+    )?;
+    let name = active.get_property("Id")?;
+    let connection_type: String = active.get_property("Type")?;
+    let kind = match connection_type.as_str() {
+        "802-11-wireless" => ConnectionKind::Wifi(wifi_strength(connection, &active).ok()),
+        "802-3-ethernet" => ConnectionKind::Ethernet,
+        _ => ConnectionKind::Other,
+    };
+    Ok(NetworkStatus::Connected { name, kind })
+}
+
+fn wifi_strength(connection: &Connection, active: &Proxy<'_>) -> zbus::Result<u8> {
+    let devices: Vec<OwnedObjectPath> = active.get_property("Devices")?;
+    let Some(device) = devices.first() else {
+        return Err(zbus::Error::Failure("Wi-Fi device unavailable".to_owned()));
+    };
+    let access_point: OwnedObjectPath = proxy(
+        connection,
+        device.as_str(),
+        "org.freedesktop.NetworkManager.Device.Wireless",
+    )?
+    .get_property("ActiveAccessPoint")?;
+    proxy(
+        connection,
+        access_point.as_str(),
+        "org.freedesktop.NetworkManager.AccessPoint",
+    )?
+    .get_property::<u8>("Strength")
+    .map(|strength| strength.min(100))
+}
+
+pub fn watch() -> async_channel::Receiver<NetworkStatus> {
+    let (tx, rx) = async_channel::bounded(1);
+    thread::spawn(move || {
+        let mut connection = None;
+        let mut previous = NetworkStatus::Unavailable;
+        while !tx.is_closed() {
+            if connection.is_none() {
+                connection = Builder::system()
+                    .and_then(|builder| builder.method_timeout(Duration::from_secs(1)).build())
+                    .ok();
+            }
+            let status = match connection.as_ref().map(read) {
+                Some(Ok(status)) => status,
+                _ => {
+                    connection = None;
+                    NetworkStatus::Unavailable
+                }
+            };
+            if status != previous {
+                previous = status.clone();
+                if tx.send_blocking(status).is_err() {
+                    break;
+                }
+            }
+            thread::sleep(REFRESH);
+        }
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+    const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
+    const ACCESS_POINT: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
+
+    struct Manager;
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager")]
+    impl Manager {
+        #[zbus(property)]
+        fn primary_connection(&self) -> OwnedObjectPath {
+            ACTIVE.try_into().unwrap()
+        }
+    }
+
+    struct ActiveConnection;
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+    impl ActiveConnection {
+        #[zbus(property)]
+        fn id(&self) -> &str {
+            "Fixture Wi-Fi"
+        }
+
+        #[zbus(property, name = "Type")]
+        fn connection_type(&self) -> &str {
+            "802-11-wireless"
+        }
+
+        #[zbus(property)]
+        fn devices(&self) -> Vec<OwnedObjectPath> {
+            vec![DEVICE.try_into().unwrap()]
+        }
+    }
+
+    struct Device;
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
+    impl Device {
+        #[zbus(property)]
+        fn active_access_point(&self) -> OwnedObjectPath {
+            ACCESS_POINT.try_into().unwrap()
+        }
+    }
+
+    struct AccessPoint;
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+    impl AccessPoint {
+        #[zbus(property)]
+        fn strength(&self) -> u8 {
+            61
+        }
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn reads_primary_wifi_and_active_access_point_on_private_bus() {
+        let _service = Builder::session()
+            .unwrap()
+            .name(SERVICE)
+            .unwrap()
+            .serve_at(ROOT, Manager)
+            .unwrap()
+            .serve_at(ACTIVE, ActiveConnection)
+            .unwrap()
+            .serve_at(DEVICE, Device)
+            .unwrap()
+            .serve_at(ACCESS_POINT, AccessPoint)
+            .unwrap()
+            .build()
+            .unwrap();
+        let client = Connection::session().unwrap();
+        assert_eq!(
+            read(&client).unwrap(),
+            NetworkStatus::Connected {
+                name: "Fixture Wi-Fi".to_owned(),
+                kind: ConnectionKind::Wifi(Some(61)),
+            }
+        );
+    }
+}

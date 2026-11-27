@@ -1,0 +1,273 @@
+//! Background blur clipped to the current overlay shape.
+
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex},
+};
+
+use uuid::Uuid;
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool,
+        wl_surface,
+    },
+};
+use wayland_protocols::{
+    ext::background_effect::v1::client::{
+        ext_background_effect_manager_v1 as effect_manager,
+        ext_background_effect_surface_v1 as effect_surface,
+    },
+    wp::viewporter::client::{wp_viewport, wp_viewporter},
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1 as layer_shell, zwlr_layer_surface_v1 as layer_surface,
+};
+
+use super::popup_backdrop::{run_with_control, transparent_buffer};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub output: Uuid,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub type Rectangle = (i32, i32, i32, i32);
+type PendingRegion = Arc<Mutex<Option<Vec<Rectangle>>>>;
+
+pub struct PopupBlur {
+    control: UnixStream,
+    pending: PendingRegion,
+}
+
+impl PopupBlur {
+    pub fn start(placement: Placement) -> std::io::Result<Self> {
+        let (control, worker) = UnixStream::pair()?;
+        control.set_nonblocking(true)?;
+        let pending = PendingRegion::default();
+        let worker_pending = pending.clone();
+        std::thread::Builder::new()
+            .name("rshell-popup-blur".to_owned())
+            .spawn(move || {
+                if let Err(error) = run(worker, placement, worker_pending) {
+                    eprintln!("rshell: popup blur unavailable: {error}");
+                }
+            })?;
+        Ok(Self { control, pending })
+    }
+
+    pub fn set_region(&self, region: Vec<Rectangle>) {
+        // Keep the latest mask if the compositor falls behind the animation.
+        *self.pending.lock().unwrap() = Some(region);
+        let _ = (&self.control).write(&[1]);
+    }
+}
+
+impl Drop for PopupBlur {
+    fn drop(&mut self) {
+        let _ = self.control.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+struct Blur {
+    outputs: HashMap<Uuid, wl_output::WlOutput>,
+}
+
+struct Surface {
+    surface: wl_surface::WlSurface,
+    viewport: wp_viewport::WpViewport,
+    buffer: wl_buffer::WlBuffer,
+}
+
+fn run(
+    control: UnixStream,
+    placement: Placement,
+    pending: PendingRegion,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Blur>(&connection)?;
+    let qh = queue.handle();
+    let Ok(manager) =
+        globals.bind::<effect_manager::ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ())
+    else {
+        return Ok(());
+    };
+    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 3..=4, ())?;
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
+    let shell: layer_shell::ZwlrLayerShellV1 = globals.bind(&qh, 1..=1, ())?;
+    let viewporter: wp_viewporter::WpViewporter = globals.bind(&qh, 1..=1, ())?;
+    let mut state = Blur {
+        outputs: HashMap::new(),
+    };
+    for global in globals.contents().clone_list() {
+        if global.interface == wl_output::WlOutput::interface().name && global.version >= 4 {
+            globals
+                .registry()
+                .bind::<wl_output::WlOutput, _, _>(global.name, 4, &qh, ());
+        }
+    }
+    queue.roundtrip(&mut state)?;
+    let Some(output) = state.outputs.get(&placement.output) else {
+        return Ok(());
+    };
+    let surface = compositor.create_surface(&qh, ());
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
+    let buffer = transparent_buffer(&shm, &qh)?;
+    let layer = shell.get_layer_surface(
+        &surface,
+        Some(output),
+        layer_shell::Layer::Top,
+        "rshell-popup-blur".to_owned(),
+        &qh,
+        Surface {
+            surface: surface.clone(),
+            viewport,
+            buffer,
+        },
+    );
+    layer.set_anchor(layer_surface::Anchor::Top | layer_surface::Anchor::Left);
+    layer.set_exclusive_zone(-1);
+    layer.set_margin(placement.y, 0, 0, placement.x);
+    layer.set_size(placement.width as u32, placement.height as u32);
+    let region = compositor.create_region(&qh, ());
+    surface.set_input_region(Some(&region));
+    region.destroy();
+    let effect = manager.get_background_effect(&surface, &qh, ());
+    surface.commit();
+
+    run_with_control(&mut queue, &mut state, control, |control| {
+        let mut signals = [0; 64];
+        if !matches!(control.read(&mut signals), Ok(count) if count > 0) {
+            return false;
+        }
+        if let Some(rectangles) = pending.lock().unwrap().take()
+            && surface.is_alive()
+        {
+            let region = compositor.create_region(&qh, ());
+            for (x, y, w, h) in rectangles {
+                region.add(x, y, w, h);
+            }
+            effect.set_blur_region(Some(&region));
+            region.destroy();
+            surface.commit();
+        }
+        true
+    })
+}
+
+pub fn rounded_region(
+    width: i32,
+    height: i32,
+    radius: i32,
+    mut add: impl FnMut(i32, i32, i32, i32),
+) {
+    let radius = radius.max(0).min(width / 2).min(height / 2);
+    for row in 0..radius {
+        let y = f64::from(radius - row) - 0.5;
+        let x = (f64::from(radius).powi(2) - y * y).sqrt();
+        let inset = (f64::from(radius) - x - 0.5).ceil() as i32;
+        add(inset, row, width - 2 * inset, 1);
+        add(inset, height - row - 1, width - 2 * inset, 1);
+    }
+    if height > radius * 2 {
+        add(0, radius, width, height - radius * 2);
+    }
+}
+
+delegate_noop!(Blur: ignore wl_compositor::WlCompositor);
+delegate_noop!(Blur: ignore wl_region::WlRegion);
+delegate_noop!(Blur: ignore wl_surface::WlSurface);
+delegate_noop!(Blur: ignore wl_shm::WlShm);
+delegate_noop!(Blur: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(Blur: ignore wl_buffer::WlBuffer);
+delegate_noop!(Blur: ignore wp_viewporter::WpViewporter);
+delegate_noop!(Blur: ignore wp_viewport::WpViewport);
+delegate_noop!(Blur: ignore layer_shell::ZwlrLayerShellV1);
+delegate_noop!(Blur: ignore effect_manager::ExtBackgroundEffectManagerV1);
+delegate_noop!(Blur: ignore effect_surface::ExtBackgroundEffectSurfaceV1);
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Blur {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for Blur {
+    fn event(
+        state: &mut Self,
+        output: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            state.outputs.insert(
+                Uuid::new_v5(&Uuid::NAMESPACE_DNS, name.as_bytes()),
+                output.clone(),
+            );
+        }
+    }
+}
+
+impl Dispatch<layer_surface::ZwlrLayerSurfaceV1, Surface> for Blur {
+    fn event(
+        _: &mut Self,
+        layer: &layer_surface::ZwlrLayerSurfaceV1,
+        event: layer_surface::Event,
+        data: &Surface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            layer_surface::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer.ack_configure(serial);
+                if width > 0 && height > 0 {
+                    data.viewport.set_destination(width as i32, height as i32);
+                    data.surface.attach(Some(&data.buffer), 0, 0);
+                    data.surface.damage(0, 0, width as i32, height as i32);
+                    data.surface.commit();
+                }
+            }
+            layer_surface::Event::Closed => {
+                layer.destroy();
+                data.viewport.destroy();
+                data.surface.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_region_omits_corners_and_keeps_the_center() {
+        let mut rows = Vec::new();
+        rounded_region(100, 70, 16, |x, y, w, h| rows.push((x, y, w, h)));
+        assert!(rows.iter().any(|&(x, y, _, _)| x > 0 && y == 0));
+        assert!(rows.contains(&(0, 16, 100, 38)));
+        assert!(
+            rows.iter()
+                .all(|&(x, y, w, h)| x >= 0 && y >= 0 && x + w <= 100 && y + h <= 70)
+        );
+    }
+}

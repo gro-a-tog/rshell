@@ -13,24 +13,30 @@ use crate::services::status_notifier::{NotifierItem, StatusNotifier};
 use crate::services::tray_dock_state::TrayItemIdentity;
 
 /// How long the worker waits before it scans the bus again.
-const SCAN_INTERVAL: Duration = Duration::from_secs(2);
+const SCAN_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Command sent to the tray worker.
 #[derive(Clone, Debug)]
 pub enum TrayCommand {
     /// Activate the item at this service and object path.
     Activate(TrayItemIdentity),
+    Menu(u64, TrayItemIdentity, i32),
+    Choose(TrayItemIdentity, i32),
 }
 
 /// Result of one tray worker step.
 #[derive(Clone, Debug)]
 pub enum TrayResult {
+    RegistrationFailed(String),
     /// The watcher registration result.
-    Registered { owns_service: bool },
+    Registered {
+        owns_service: bool,
+    },
     /// The confirmed tray items after a scan.
     Items(Vec<NotifierItem>),
     /// The item service confirmed the activation.
     Activated(TrayItemIdentity),
+    Menu(u64, Result<Vec<super::status_notifier::MenuItem>, String>),
     /// The activation failed.
     ActivateFailed(TrayItemIdentity, String),
 }
@@ -44,34 +50,57 @@ pub struct TrayWorker {
 impl TrayWorker {
     /// Spawn the worker and report watcher registration failures.
     pub fn spawn() -> Result<Self, String> {
-        let notifier = StatusNotifier::register().map_err(|error| error.to_string())?;
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();
         let (result_tx, result_rx) = mpsc::channel::<TrayResult>();
-        std::thread::spawn(move || {
-            let _ = result_tx.send(TrayResult::Registered {
-                owns_service: notifier.owns_service(),
-            });
-            loop {
-                match cmd_rx.recv_timeout(SCAN_INTERVAL) {
-                    Ok(TrayCommand::Activate(identity)) => {
-                        let result = match notifier.activate(&identity) {
-                            Ok(()) => TrayResult::Activated(identity),
-                            Err(message) => TrayResult::ActivateFailed(identity, message),
-                        };
-                        if result_tx.send(result).is_err() {
-                            break;
-                        }
+        std::thread::Builder::new()
+            .name("rshell-tray".into())
+            .spawn(move || {
+                let notifier = match StatusNotifier::register() {
+                    Ok(notifier) => notifier,
+                    Err(error) => {
+                        let _ = result_tx.send(TrayResult::RegistrationFailed(error.to_string()));
+                        return;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        notifier.scan_items();
-                        if result_tx.send(TrayResult::Items(notifier.items())).is_err() {
-                            break;
+                };
+                let _ = result_tx.send(TrayResult::Registered {
+                    owns_service: notifier.owns_service(),
+                });
+                let mut previous = Vec::new();
+                loop {
+                    match cmd_rx.recv_timeout(SCAN_INTERVAL) {
+                        Ok(TrayCommand::Activate(identity)) => {
+                            let result = match notifier.activate(&identity) {
+                                Ok(()) => TrayResult::Activated(identity),
+                                Err(message) => TrayResult::ActivateFailed(identity, message),
+                            };
+                            if result_tx.send(result).is_err() {
+                                break;
+                            }
                         }
+                        Ok(TrayCommand::Menu(request, item, parent)) => {
+                            let _ = result_tx
+                                .send(TrayResult::Menu(request, notifier.menu(&item, parent)));
+                        }
+                        Ok(TrayCommand::Choose(item, id)) => {
+                            if let Err(error) = notifier.choose_menu(&item, id) {
+                                let _ = result_tx.send(TrayResult::ActivateFailed(item, error));
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            notifier.scan_items();
+                            let items = notifier.items();
+                            if items != previous {
+                                previous.clone_from(&items);
+                                if result_tx.send(TrayResult::Items(items)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-        });
+            })
+            .map_err(|error| error.to_string())?;
         Ok(Self { cmd_tx, result_rx })
     }
 }

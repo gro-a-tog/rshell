@@ -317,10 +317,13 @@ fn readable_glass_inks(tint: Rgba, tokens: &Tokens) -> (Rgba, Rgba) {
     )
 }
 
+/// Use the same corner radius for the frost panel and its compositor blur.
+pub fn set_frost_backdrop(window: &mut gpui_kit::Window, tokens: &Tokens) {
+    window.set_client_corner_radii(px(radius(MaterialType::Frost, tokens)).into());
+    window.set_background_appearance(glass_window_background(tokens));
+}
+
 /// The compositor background treatment for a glass surface.
-///
-/// The compositor blurs what is behind the surface. Power saving and the
-/// solid fallbacks ask for no blur.
 pub fn glass_window_background(tokens: &Tokens) -> WindowBackgroundAppearance {
     if tokens.preferences.power_saver
         || tokens.preferences.reduced_transparency

@@ -6,6 +6,8 @@ use gpui_kit::assets::IconName;
 use std::time::Instant;
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);
+const TOAST_TOP: f32 = top_bar::BAR_HEIGHT + 8.;
+const TOAST_RIGHT: f32 = 12.;
 
 pub(super) struct Toast {
     notice: Notification,
@@ -85,7 +87,8 @@ impl ShellApp {
                 namespace: "rshell-notification-toast".to_owned(),
                 layer: layer_shell::Layer::Overlay,
                 anchor: layer_shell::Anchor::TOP | layer_shell::Anchor::RIGHT,
-                margin: Some((px(8.), px(12.), px(0.), px(0.))),
+                exclusive_zone: Some(px(-1.)),
+                margin: Some((px(TOAST_TOP), px(TOAST_RIGHT), px(0.), px(0.))),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
                 ..Default::default()
             }),
@@ -133,9 +136,10 @@ struct ToastView {
 }
 
 impl Render for ToastView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
         let tokens = shell.tokens().clone();
+        materials::set_frost_backdrop(window, &tokens);
         let (tint, ink, muted) = materials::frost_palette(&tokens);
         let card = div()
             .size_full()
@@ -165,38 +169,53 @@ impl Render for ToastView {
                 .child(system_menu::icon(IconName::Bell, ink)),
         )
         .child(
-            div()
-                .id("notification-toast-open")
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .cursor_pointer()
-                .on_click(cx.listener(move |_, _, _, cx| {
+            emerge::trigger(
+                div()
+                    .id("notification-toast-open")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .truncate()
+                            .child(app),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(summary),
+                    )
+                    .when(!body.is_empty(), |card| {
+                        card.child(div().line_clamp(2).child(body))
+                    }),
+                cx,
+                move |_, bounds, window, cx| {
+                    let viewport = window.viewport_size();
+                    let anchor = emerge::OverlayAnchor::new(bounds, window, cx, open.read(cx)).map(
+                        |anchor| {
+                            anchor.offset(|output| {
+                                gpui_kit::point(
+                                    output.width - viewport.width - px(TOAST_RIGHT),
+                                    px(TOAST_TOP),
+                                )
+                            })
+                        },
+                    );
                     let open = open.clone();
                     cx.defer(move |cx| {
-                        open.update(cx, |shell, cx| shell.open_notification_history(cx))
+                        open.update(cx, |shell, cx| shell.open_notification_history(anchor, cx))
                     });
-                }))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .truncate()
-                        .child(app),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(summary),
-                )
-                .when(!body.is_empty(), |card| {
-                    card.child(div().line_clamp(2).child(body))
-                }),
+                },
+            )
+            .flex_1()
+            .min_w(px(0.))
+            .h_full(),
         )
         .child(
             materials::control("notification-toast-close", &tokens, ControlState::Resting)

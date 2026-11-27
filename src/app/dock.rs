@@ -6,6 +6,7 @@ use std::path::Path;
 
 const TILE_WIDTH: u32 = 44;
 const DOCK_HEIGHT: f32 = 60.;
+const DOCK_BOTTOM: f32 = 12.;
 
 impl ShellApp {
     pub(super) fn sync_dock(&mut self, mode_dir: &Path, cx: &mut Context<Self>) {
@@ -59,7 +60,8 @@ impl ShellApp {
                 namespace: "rshell-dock".to_owned(),
                 layer: layer_shell::Layer::Top,
                 anchor: layer_shell::Anchor::BOTTOM,
-                margin: Some((px(0.), px(0.), px(12.), px(0.))),
+                exclusive_zone: Some(px(-1.)),
+                margin: Some((px(0.), px(0.), px(DOCK_BOTTOM), px(0.))),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
                 ..Default::default()
             }),
@@ -109,9 +111,10 @@ struct Dock {
 }
 
 impl Render for Dock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
         let tokens = shell.tokens().clone();
+        materials::set_frost_backdrop(window, &tokens);
         let show_launcher = shell.shell_config.shell.show_launcher;
         let entries: Vec<_> = shell
             .dock_apps
@@ -166,19 +169,33 @@ impl Render for Dock {
         }
         if show_launcher {
             let app = self.shell.clone();
-            dock = dock.child(
+            dock = dock.child(emerge::trigger(
                 materials::control("dock-apps", &tokens, ControlState::Resting)
                     .size(px(TILE_WIDTH as f32))
                     .justify_center()
                     .aria_label("Apps")
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx)
+                    .when(!shell.launcher_visible(), |button| {
+                        button.tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx)
+                        })
                     })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        app.update(cx, |shell, cx| shell.toggle_launcher(cx))
-                    }))
                     .child(system_menu::icon(IconName::Grid2x2, ink).size(px(22.))),
-            );
+                cx,
+                move |_, bounds, window, cx| {
+                    let viewport = window.viewport_size();
+                    let anchor = emerge::OverlayAnchor::new(bounds, window, cx, app.read(cx)).map(
+                        |anchor| {
+                            anchor.offset(|output| {
+                                gpui_kit::point(
+                                    (output.width - viewport.width) / 2.,
+                                    output.height - viewport.height - px(DOCK_BOTTOM),
+                                )
+                            })
+                        },
+                    );
+                    app.update(cx, |shell, cx| shell.toggle_launcher(anchor, cx));
+                },
+            ));
         }
         dock
     }

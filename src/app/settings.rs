@@ -856,7 +856,7 @@ impl SettingsPanel {
                 secondary,
             ))
             .child(toggle_row(
-                "Launcher button",
+                "Show Apps button",
                 self.shell_settings.show_launcher,
                 on_toggle_launcher,
                 ink,

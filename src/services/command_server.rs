@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn geteuid() -> u32;
 }
 
+pub type DispatchRequest = (String, std::sync::mpsc::Sender<String>);
+
 /// Maximum message size (64 KiB).
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
@@ -213,7 +215,7 @@ impl CommandServer {
     /// Each request gets a dedicated reply channel to avoid late-reply races.
     pub fn accept_one_with_dispatch(
         &self,
-        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
+        tx: &async_channel::Sender<DispatchRequest>,
     ) -> io::Result<()> {
         loop {
             match self.listener.accept() {
@@ -229,7 +231,7 @@ impl CommandServer {
     fn handle_stream(
         &self,
         mut stream: UnixStream,
-        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
+        tx: &async_channel::Sender<DispatchRequest>,
     ) -> io::Result<()> {
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
@@ -248,7 +250,7 @@ impl CommandServer {
             "ping" => CommandMessage::new(1, b"pong"),
             "settings" | "launcher" => {
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel::<String>();
-                if tx.send((cmd, reply_tx)).is_err() {
+                if tx.try_send((cmd, reply_tx)).is_err() {
                     CommandMessage::new(1, b"error: dispatch failed")
                 } else {
                     // Wait for bounded reply from shell
@@ -267,7 +269,7 @@ impl CommandServer {
     /// Serve until a shutdown signal is received.
     pub fn serve(
         &self,
-        tx: &std::sync::mpsc::Sender<(String, std::sync::mpsc::Sender<String>)>,
+        tx: &async_channel::Sender<DispatchRequest>,
         shutdown: std::sync::mpsc::Receiver<()>,
     ) -> io::Result<()> {
         loop {
@@ -507,7 +509,7 @@ mod tests {
         }
         let sock = tmp.join("idle.sock");
         let server = CommandServer::bind_at(sock.clone()).unwrap();
-        let (tx, _) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+        let (tx, _) = async_channel::bounded::<DispatchRequest>(1);
         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::spawn(move || server.serve(&tx, shutdown_rx));
         std::thread::sleep(std::time::Duration::from_millis(20));

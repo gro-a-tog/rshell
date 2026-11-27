@@ -1,7 +1,9 @@
 //! Meniscus Emerge for frost panels.
 
 use gpui_kit::{
-    AnyElement, IntoElement, PathBuilder, Pixels, Point, Window, canvas, div, point, prelude::*, px,
+    AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, DisplayId, Div, IntoElement,
+    PathBuilder, Pixels, Point, Render, Size, Stateful, Window, WindowBounds, WindowKind,
+    WindowOptions, canvas, div, layer_shell::Anchor, point, prelude::*, px, size,
 };
 use std::{
     cell::Cell,
@@ -9,49 +11,282 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::services::popup_blur::{
+    Placement as BlurPlacement, PopupBlur, Rectangle, rounded_region,
+};
 use crate::theme::{MaterialType, Tokens, materials};
 
-const OPEN_MS: f32 = 330.;
-const CLOSE_MS: f32 = 220.;
+const OPEN_MS: f32 = 370.;
+const CLOSE_MS: f32 = 360.;
 const REDUCED_MS: f32 = 120.;
 const SEED: f32 = 24.;
 
-/// Project a top-bar click into the new surface's local coordinates.
-pub(super) fn trigger_origin(
-    event: &gpui_kit::ClickEvent,
-    bar: &Window,
-    panel_width: f32,
-    right_aligned: bool,
-) -> Point<Pixels> {
-    let display_width = f32::from(bar.viewport_size().width);
-    let panel_width = panel_width.min((display_width - 24.).max(1.));
-    let left = if right_aligned {
-        display_width - 12. - panel_width
-    } else {
-        (display_width - panel_width) / 2.
-    };
-    point(event.position().x - px(left), px(12.))
+/// Use the laid-out control bounds for mouse and keyboard activation.
+pub(crate) fn trigger<V: 'static>(
+    control: Stateful<Div>,
+    cx: &Context<V>,
+    activate: impl Fn(&mut V, Bounds<Pixels>, &Window, &mut Context<V>) + 'static,
+) -> Div {
+    let bounds = Rc::new(Cell::new(None));
+    let click_bounds = bounds.clone();
+    div()
+        .flex_shrink_0()
+        .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+        .child(
+            control.on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                if let Some(bounds) = click_bounds.get() {
+                    activate(view, bounds, window, cx);
+                }
+            })),
+        )
+}
+
+/// Trigger bounds in logical pixels relative to a specific output.
+pub(crate) struct OverlayAnchor {
+    button: Bounds<Pixels>,
+    display_id: DisplayId,
+    output: Size<Pixels>,
+    output_uuid: Option<uuid::Uuid>,
+}
+
+impl OverlayAnchor {
+    pub fn from_bar(
+        button: Bounds<Pixels>,
+        window: &Window,
+        app: &gpui_kit::App,
+        shell: &super::ShellApp,
+    ) -> Option<Self> {
+        let mut anchor = Self::new(button, window, app, shell)?;
+        // The full-width bar has already been configured in the layer's
+        // coordinate space, even while the monitor snapshot is refreshing.
+        anchor.output.width = window.viewport_size().width;
+        Some(anchor)
+    }
+
+    pub fn new(
+        button: Bounds<Pixels>,
+        window: &Window,
+        app: &gpui_kit::App,
+        shell: &super::ShellApp,
+    ) -> Option<Self> {
+        let display = window.display(app)?;
+        let output = shell.logical_display_size(&*display);
+        Some(Self {
+            button,
+            display_id: display.id(),
+            output,
+            output_uuid: display.uuid().ok(),
+        })
+    }
+
+    pub fn offset(mut self, offset: impl FnOnce(Size<Pixels>) -> Point<Pixels>) -> Self {
+        self.button.origin += offset(self.output);
+        self
+    }
+
+    pub(super) fn place(self, options: &mut WindowOptions) -> Emerge {
+        let Some(bounds) = options.window_bounds else {
+            return Emerge::new(None);
+        };
+        let desired = bounds.get_bounds().size;
+        let popover = PopoverPlacement::new(self.button, self.output, desired);
+        options.display_id = Some(self.display_id);
+        popover.place(options);
+        let mut motion = popover.motion();
+        motion.blur_origin = self
+            .output_uuid
+            .map(|output| (output, popover.surface.origin));
+        motion
+    }
+}
+
+pub(super) trait EmergeView: Render {
+    fn motion(&mut self) -> &mut Emerge;
+}
+
+/// Redirect an existing overlay without losing the trigger used to open it.
+pub(super) fn retract<V: EmergeView + 'static>(
+    window: Option<AnyWindowHandle>,
+    toggle: bool,
+    reduced: bool,
+    cx: &mut gpui_kit::App,
+) -> bool {
+    window
+        .and_then(|window| window.downcast::<V>())
+        .is_some_and(|window| {
+            window
+                .update(cx, |view, _, cx| {
+                    if toggle {
+                        view.motion().toggle_retraction(reduced);
+                    } else {
+                        view.motion().retract(reduced);
+                    }
+                    cx.notify();
+                })
+                .is_ok()
+        })
 }
 
 pub(super) struct Emerge {
     origin: Option<Point<Pixels>>,
+    top_inset: Pixels,
+    opens_up: bool,
     started: Rc<Cell<Option<Instant>>>,
     armed: bool,
     from: f32,
     target: f32,
     close_ready: bool,
+    input_size: Option<(Size<Pixels>, Size<Pixels>)>,
+    size_limit: Option<Size<Pixels>>,
+    blur_origin: Option<(uuid::Uuid, Point<Pixels>)>,
+    blur: Option<(BlurPlacement, PopupBlur, Vec<Rectangle>)>,
+}
+
+/// Includes the transparent space that joins the button to the panel.
+struct PopoverPlacement {
+    surface: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    top_inset: Pixels,
+    opens_up: bool,
+}
+
+impl PopoverPlacement {
+    fn new(button: Bounds<Pixels>, output: Size<Pixels>, desired: Size<Pixels>) -> Self {
+        let center = button.center().x;
+        let margin = if desired.width + px(24.) <= output.width {
+            px(12.)
+        } else {
+            px(0.)
+        };
+        let width = if margin == px(0.) {
+            output.width.max(px(1.))
+        } else {
+            desired.width
+        };
+        let left = (center - width / 2.).clamp(margin, (output.width - width - margin).max(margin));
+        let below = output.height - button.bottom();
+        let above = button.top();
+        let opens_up = below < desired.height + px(24.) && above > below;
+        let edge = if opens_up {
+            button.top()
+        } else {
+            button.bottom()
+        };
+        let top_inset = if opens_up {
+            px(12.)
+        } else {
+            px(crate::top_bar::BAR_HEIGHT).max(edge) + px(12.) - edge
+        };
+        let available = if opens_up { above } else { below };
+        let height = desired
+            .height
+            .min((available - top_inset - px(12.)).max(px(1.)));
+        let surface_height = top_inset + height;
+        let top = if opens_up {
+            edge - surface_height
+        } else {
+            edge
+        };
+        Self {
+            surface: Bounds::new(point(left, top), size(width, surface_height)),
+            origin: point(center - left, px(0.)),
+            top_inset,
+            opens_up,
+        }
+    }
+
+    fn place(&self, options: &mut WindowOptions) {
+        options.window_bounds = Some(WindowBounds::Windowed(self.surface));
+        let WindowKind::LayerShell(layer) = &mut options.kind else {
+            return;
+        };
+        layer.anchor = Anchor::TOP | Anchor::LEFT;
+        // The origin is relative to the output, including the bar's space.
+        layer.exclusive_zone = Some(px(-1.));
+        layer.margin = Some((self.surface.origin.y, px(0.), px(0.), self.surface.origin.x));
+        options.window_background = gpui_kit::WindowBackgroundAppearance::Transparent;
+    }
+
+    fn motion(&self) -> Emerge {
+        Emerge {
+            top_inset: self.top_inset,
+            opens_up: self.opens_up,
+            size_limit: Some(self.surface.size),
+            ..Emerge::new(Some(self.origin))
+        }
+    }
 }
 
 impl Emerge {
     pub fn new(origin: Option<Point<Pixels>>) -> Self {
         Self {
             origin,
+            top_inset: px(0.),
+            opens_up: false,
             started: Rc::default(),
             armed: false,
             from: 0.,
             target: 1.,
             close_ready: false,
+            input_size: None,
+            size_limit: None,
+            blur_origin: None,
+            blur: None,
         }
+    }
+
+    pub fn settled() -> Self {
+        Self {
+            from: 1.,
+            ..Self::new(None)
+        }
+    }
+
+    pub fn centered(
+        options: &mut WindowOptions,
+        display: &dyn gpui_kit::PlatformDisplay,
+        output: Size<Pixels>,
+    ) -> Self {
+        let Some(bounds) = options.window_bounds else {
+            return Self::settled();
+        };
+        let desired = bounds.get_bounds().size;
+        let panel = size(
+            desired.width.min((output.width - px(24.)).max(px(1.))),
+            desired.height.min((output.height - px(24.)).max(px(1.))),
+        );
+        let top_left = point(
+            (output.width - panel.width) / 2.,
+            (output.height - panel.height) / 2.,
+        );
+        PopoverPlacement {
+            surface: Bounds::new(top_left, panel),
+            origin: point(px(0.), px(0.)),
+            top_inset: px(0.),
+            opens_up: false,
+        }
+        .place(options);
+        Self {
+            size_limit: Some(panel),
+            blur_origin: display.uuid().ok().map(|output| (output, top_left)),
+            ..Self::settled()
+        }
+    }
+
+    pub fn anchored(&self) -> bool {
+        self.top_inset > px(0.)
+    }
+
+    pub fn local_origin(&self, point: Point<Pixels>) -> Point<Pixels> {
+        point
+            - gpui_kit::point(
+                px(0.),
+                if self.opens_up {
+                    px(0.)
+                } else {
+                    self.top_inset
+                },
+            )
     }
 
     pub fn retract(&mut self, reduced: bool) {
@@ -88,7 +323,11 @@ impl Emerge {
         let duration = Duration::from_secs_f32((millis * distance / 1000.).max(0.001));
         let u = (now.duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
         let u = if self.target == 0. && !reduced {
-            smooth(u)
+            if u < 0.5 {
+                4. * u.powi(3)
+            } else {
+                1. - (-2. * u + 2.).powi(3) / 2.
+            }
         } else {
             u
         };
@@ -108,13 +347,174 @@ impl Emerge {
         }
     }
 
+    pub fn finish_popup<V: 'static>(
+        &mut self,
+        shell: &gpui_kit::Entity<super::ShellApp>,
+        window: &Window,
+        tokens: &Tokens,
+        cx: &mut Context<V>,
+    ) {
+        if self.take_finished_retraction(tokens.preferences.reduced_motion) {
+            let handle = window.window_handle();
+            let shell = shell.clone();
+            cx.defer(move |cx| shell.update(cx, |shell, cx| shell.dismiss_popup(handle, cx)));
+        }
+    }
+
     pub fn panel(
         &mut self,
         window: &mut Window,
         tokens: &Tokens,
         content: impl IntoElement,
     ) -> AnyElement {
-        if !self.armed {
+        self.panel_with_page(window, tokens, content, None)
+    }
+
+    pub fn panel_with_page(
+        &mut self,
+        window: &mut Window,
+        tokens: &Tokens,
+        content: impl IntoElement,
+        page_outline: Option<Vec<Point<Pixels>>>,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        let size = self.panel_size(viewport);
+        let progress = self.frame(window, tokens.preferences.reduced_motion);
+        let has_gutter = self.top_inset > px(0.);
+        let content_top = if self.opens_up {
+            px(0.)
+        } else {
+            self.top_inset
+        };
+        let content_bottom = if self.opens_up {
+            self.top_inset
+        } else {
+            px(0.)
+        };
+        if self.size_limit.is_some() && self.input_size != Some((viewport, size)) {
+            self.input_size = Some((viewport, size));
+            window.set_input_region(Some(&[Bounds::new(
+                point(px(0.), content_top),
+                gpui_kit::size(size.width, (size.height - self.top_inset).max(px(0.))),
+            )]));
+        }
+        // The panel's own Wayland surface includes the motion gutter.
+        // Only an unanchored panel can use GPUI's full-surface blur.
+        let outline = self.frame_outline(size, tokens, progress);
+        if has_gutter || self.blur_origin.is_some() {
+            let page_outline = page_outline.map(|mut points| {
+                for point in &mut points {
+                    point.y += content_top;
+                }
+                points
+            });
+            let mask = outline.as_deref().or(page_outline.as_deref());
+            self.sync_blur(size, content_top, tokens, progress, mask);
+        } else if self.armed {
+            if progress == 1. {
+                materials::set_frost_backdrop(window, tokens);
+            } else {
+                window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Transparent);
+            }
+        }
+        let content = div()
+            .size_full()
+            .pt(content_top)
+            .pb(content_bottom)
+            .child(content);
+        div()
+            .w(size.width)
+            .h(size.height)
+            .overflow_hidden()
+            .child(self.draw(tokens, progress, outline, content))
+            .into_any_element()
+    }
+
+    fn sync_blur(
+        &mut self,
+        size: Size<Pixels>,
+        inset: Pixels,
+        tokens: &Tokens,
+        progress: f32,
+        outline: Option<&[Point<Pixels>]>,
+    ) {
+        let Some((output, origin)) = self.blur_origin.filter(|_| {
+            matches!(
+                materials::glass_window_background(tokens),
+                gpui_kit::WindowBackgroundAppearance::Blurred
+            )
+        }) else {
+            self.blur = None;
+            return;
+        };
+        let placement = BlurPlacement {
+            output,
+            x: f32::from(origin.x) as i32,
+            y: f32::from(origin.y) as i32,
+            width: f32::from(size.width) as i32,
+            height: f32::from(size.height) as i32,
+        };
+        if placement.width <= 0 || placement.height <= 0 {
+            return;
+        }
+        if self
+            .blur
+            .as_ref()
+            .is_none_or(|(current, _, _)| *current != placement)
+        {
+            self.blur = PopupBlur::start(placement)
+                .ok()
+                .map(|blur| (placement, blur, Vec::new()));
+        }
+        let Some((_, blur, current)) = &mut self.blur else {
+            return;
+        };
+        let mut region = Vec::new();
+        if let Some(outline) = outline {
+            region = mask_rectangles(outline, placement.width, placement.height);
+        } else if progress > 0. {
+            let top = f32::from(inset) as i32;
+            let height = f32::from(size.height - self.top_inset) as i32;
+            let radius = materials::radius(MaterialType::Frost, tokens) as i32;
+            rounded_region(placement.width, height, radius, |x, y, w, h| {
+                region.push((x, y + top, w, h));
+            });
+        }
+        if *current != region {
+            current.clone_from(&region);
+            blur.set_region(region);
+        }
+    }
+
+    pub fn page(
+        &mut self,
+        window: &mut Window,
+        tokens: &Tokens,
+        size: Size<Pixels>,
+        content: impl IntoElement,
+    ) -> (AnyElement, Option<Vec<Point<Pixels>>>) {
+        let progress = self.frame(window, tokens.preferences.reduced_motion);
+        let outline = self.frame_outline(size, tokens, progress);
+        let page = self.draw(tokens, progress, outline.clone(), content);
+        (page, outline)
+    }
+
+    fn panel_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
+        self.size_limit.map_or(viewport, |limit| {
+            size(
+                viewport.width.min(limit.width),
+                viewport.height.min(limit.height),
+            )
+        })
+    }
+
+    pub fn content_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
+        let panel = self.panel_size(viewport);
+        size(panel.width, (panel.height - self.top_inset).max(px(0.)))
+    }
+
+    fn frame(&mut self, window: &mut Window, reduced: bool) -> f32 {
+        if !self.armed && self.from != self.target {
             self.armed = true;
             let started = self.started.clone();
             window.on_next_frame(move |window, _| {
@@ -124,109 +524,265 @@ impl Emerge {
                 window.refresh();
             });
         }
-
-        let reduced = tokens.preferences.reduced_motion;
         let progress = self.progress(Instant::now(), reduced);
-        // Wayland blur covers the whole surface. Enable it after the shape
-        // settles so the final rectangular backdrop does not appear early.
-        window.set_background_appearance(if progress == 1. {
-            materials::glass_window_background(tokens)
-        } else {
-            gpui_kit::WindowBackgroundAppearance::Transparent
-        });
         if progress != self.target {
             window.request_animation_frame();
         }
-        if progress == 1. {
-            return content.into_any_element();
+        progress
+    }
+
+    fn frame_outline(
+        &self,
+        size: Size<Pixels>,
+        tokens: &Tokens,
+        progress: f32,
+    ) -> Option<Vec<Point<Pixels>>> {
+        let from_bar = self.top_inset > px(0.);
+        if progress == 1.
+            || tokens.preferences.reduced_motion
+            || size.width <= px(0.)
+            || size.height <= self.top_inset
+        {
+            return None;
         }
-        if reduced {
+        let wide = f32::from(size.width);
+        let tall = f32::from(size.height);
+        let panel_top = f32::from(self.top_inset);
+        let origin = self.origin.unwrap_or(point(size.width / 2., px(8.)));
+        let (x, y) = if from_bar {
+            (f32::from(origin.x), f32::from(origin.y))
+        } else {
+            (
+                f32::from(origin.x).clamp(SEED / 2., (wide - SEED / 2.).max(SEED / 2.)),
+                f32::from(origin.y).clamp(4., tall.max(4.)),
+            )
+        };
+        let expansion = phase(progress, 0.12, 1.);
+        let growth = smooth(expansion);
+        let width = lerp(SEED.min(wide), wide, growth);
+        let left = (lerp(x, wide / 2., growth) - width / 2.).clamp(0., (wide - width).max(0.));
+        let seed_top = seed_top(y, from_bar, progress);
+        let top = lerp(seed_top, panel_top, growth).min(tall);
+        let height = lerp(SEED.min(tall), tall - panel_top, growth).min(tall - top);
+        let radius = lerp(
+            SEED / 2.,
+            materials::radius(MaterialType::Frost, tokens),
+            growth,
+        );
+        let neck_strength =
+            smooth(phase(top - y, 0., SEED / 2.)) * (1. - smooth(phase(progress, 0.46, 0.80)));
+        let neck = (!tokens.preferences.power_saver && neck_strength > 0.).then_some((
+            x,
+            y,
+            neck_strength,
+        ));
+
+        let blob = Blob {
+            left,
+            top,
+            width,
+            height,
+            radius,
+        };
+        Some(blob.outline(neck, |x, y| {
+            point(px(x), px(if self.opens_up { tall - y } else { y }))
+        }))
+    }
+
+    fn draw(
+        &self,
+        tokens: &Tokens,
+        progress: f32,
+        outline: Option<Vec<Point<Pixels>>>,
+        content: impl IntoElement,
+    ) -> AnyElement {
+        let Some(outline) = outline else {
             return div()
                 .size_full()
                 .opacity(progress)
                 .child(content)
                 .into_any_element();
-        }
-
-        let size = window.viewport_size();
-        let wide = f32::from(size.width);
-        let tall = f32::from(size.height);
+        };
         let (base, _, _) = materials::frost_palette(tokens);
-        let origin = self.origin.unwrap_or(point(size.width / 2., px(8.)));
-        let x = f32::from(origin.x).clamp(SEED / 2., (wide - SEED / 2.).max(SEED / 2.));
-        let y = f32::from(origin.y).clamp(4., tall.max(4.));
-        let u = (progress / 0.72).clamp(0., 1.);
-        let growth = overshoot(u);
-        let content_alpha = smooth(((progress - 0.60) / 0.40).clamp(0., 1.));
-        let shell_alpha = 1. - content_alpha;
-        // The last part of the growth settles into the real panel without
-        // scaling its input hitboxes or text.
-        let width = lerp(SEED.min(wide), wide, growth).min(wide);
-        let left = (lerp(x, wide / 2., growth) - width / 2.).clamp(0., wide - width);
-        // Keep the neck reachable from a bell inside the panel as well as
-        // from a trigger above its top edge.
-        let rise = (std::f32::consts::PI * u).sin() * (22. + y * 0.65);
-        let top = (lerp(y - SEED / 2., 0., growth) + rise).clamp(0., tall);
-        let height = lerp(SEED.min(tall), tall, growth).min(tall - top);
-        let radius = lerp(
-            SEED / 2.,
-            materials::radius(MaterialType::Frost, tokens),
-            smooth(u),
-        );
-        let neck = !tokens.preferences.power_saver && top > y + 2. && u > 0. && u < 0.84;
-
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .when(neck, |root| {
-                root.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            let center = x.clamp(left + 14., (left + width - 14.).max(left + 14.));
-                            let at = |x, y| bounds.origin + point(px(x), px(y));
-                            let mut path = PathBuilder::fill();
-                            path.move_to(at(x - 8., y - 4.));
-                            path.cubic_bezier_to(
-                                at(center - 14., top + 2.),
-                                at(x - 3., y + 6.),
-                                at(center - 4., top - 6.),
-                            );
-                            path.line_to(at(center + 14., top + 2.));
-                            path.cubic_bezier_to(
-                                at(x + 8., y - 4.),
-                                at(center + 4., top - 6.),
-                                at(x + 3., y + 6.),
-                            );
-                            path.close();
-                            if let Ok(path) = path.build() {
-                                window
-                                    .paint_path(path, base.opacity(shell_alpha * (1. - smooth(u))));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-                )
-            })
             .child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(radius))
-                    .bg(base)
-                    .border_1()
-                    .border_color(materials::bar_edge(tokens))
-                    .opacity(shell_alpha),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let mut path = PathBuilder::fill();
+                        if let Some((first, rest)) = outline.split_first() {
+                            path.move_to(bounds.origin + *first);
+                            for vertex in rest {
+                                path.line_to(bounds.origin + *vertex);
+                            }
+                            path.close();
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, base);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
             )
-            .child(div().size_full().opacity(content_alpha).child(content))
+            // Keep focused controls mounted so Escape still works mid-motion.
+            .child(div().size_full().opacity(0.).child(content))
             .into_any_element()
     }
+}
+
+struct Blob {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+}
+
+impl Blob {
+    /// The neck forms part of the top edge so the tint is drawn only once.
+    fn outline(
+        &self,
+        neck: Option<(f32, f32, f32)>,
+        at: impl Fn(f32, f32) -> Point<Pixels>,
+    ) -> Vec<Point<Pixels>> {
+        let Self {
+            left,
+            top,
+            width,
+            height,
+            radius,
+        } = *self;
+        let right = left + width;
+        let bottom = top + height;
+        let shoulder = neck.map_or(0., |(_, _, pinch)| (width * 0.32).min(28.) * pinch);
+        let radius = radius.min((width / 2. - shoulder).max(0.)).min(height / 2.);
+        let tangent = 0.552_284_8 * radius;
+        let mut path = Outline(vec![at(left + radius, top)]);
+        if let Some((x, y, pinch)) = neck {
+            let center = neck_center(x, left, width, radius + shoulder);
+            let stem = 6.5 * pinch;
+            let rise = top - y;
+            path.line_to(at(center - shoulder, top));
+            path.cubic_bezier_to(
+                at(x - stem, y),
+                at(center - shoulder + shoulder * 0.7, top),
+                at(x - stem, y + rise * 0.52),
+            );
+            path.line_to(at(x + stem, y));
+            path.cubic_bezier_to(
+                at(center + shoulder, top),
+                at(x + stem, y + rise * 0.52),
+                at(center + shoulder - shoulder * 0.7, top),
+            );
+        }
+        path.line_to(at(right - radius, top));
+        path.cubic_bezier_to(
+            at(right, top + radius),
+            at(right - radius + tangent, top),
+            at(right, top + radius - tangent),
+        );
+        path.line_to(at(right, bottom - radius));
+        path.cubic_bezier_to(
+            at(right - radius, bottom),
+            at(right, bottom - radius + tangent),
+            at(right - radius + tangent, bottom),
+        );
+        path.line_to(at(left + radius, bottom));
+        path.cubic_bezier_to(
+            at(left, bottom - radius),
+            at(left + radius - tangent, bottom),
+            at(left, bottom - radius + tangent),
+        );
+        path.line_to(at(left, top + radius));
+        path.cubic_bezier_to(
+            at(left + radius, top),
+            at(left, top + radius - tangent),
+            at(left + radius - tangent, top),
+        );
+        path.0
+    }
+}
+// Use one flattened outline for paint and for the compositor mask so the
+// background follows the neck as well as the rounded body.
+struct Outline(Vec<Point<Pixels>>);
+
+impl Outline {
+    fn line_to(&mut self, point: Point<Pixels>) {
+        self.0.push(point);
+    }
+
+    fn cubic_bezier_to(&mut self, end: Point<Pixels>, a: Point<Pixels>, b: Point<Pixels>) {
+        let start = *self.0.last().expect("outline has a starting point");
+        for step in 1..=12 {
+            let t = step as f32 / 12.;
+            let u = 1. - t;
+            self.0.push(
+                start * u.powi(3) + a * (3. * u * u * t) + b * (3. * u * t * t) + end * t.powi(3),
+            );
+        }
+    }
+}
+
+fn mask_rectangles(outline: &[Point<Pixels>], width: i32, height: i32) -> Vec<Rectangle> {
+    let mut rectangles: Vec<Rectangle> = Vec::new();
+    let mut intersections = Vec::new();
+    let edges = outline.iter().zip(outline.iter().cycle().skip(1));
+    for row in 0..height {
+        let y = row as f32 + 0.5;
+        intersections.clear();
+        for (a, b) in edges.clone() {
+            let ay = f32::from(a.y);
+            let by = f32::from(b.y);
+            if (ay <= y && y < by) || (by <= y && y < ay) {
+                intersections.push(lerp(f32::from(a.x), f32::from(b.x), (y - ay) / (by - ay)));
+            }
+        }
+        intersections.sort_unstable_by(f32::total_cmp);
+        for span in intersections.as_chunks::<2>().0 {
+            let left = (span[0].ceil() as i32).clamp(0, width);
+            let right = (span[1].floor() as i32).clamp(0, width);
+            if right <= left {
+                continue;
+            }
+            if let Some((x, top, w, h)) = rectangles.last_mut()
+                && *x == left
+                && *w == right - left
+                && *top + *h == row
+            {
+                *h += 1;
+            } else {
+                rectangles.push((left, row, right - left, 1));
+            }
+        }
+    }
+    rectangles
+}
+
+fn neck_center(x: f32, left: f32, width: f32, inset: f32) -> f32 {
+    // Work in local coordinates to keep a zero-width interval valid at
+    // fractional screen positions.
+    let inset = inset.min(width / 2.);
+    left + (x - left).clamp(inset, width - inset)
+}
+
+fn phase(progress: f32, start: f32, end: f32) -> f32 {
+    ((progress - start) / (end - start)).clamp(0., 1.)
+}
+
+fn seed_top(anchor: f32, at_surface_edge: bool, progress: f32) -> f32 {
+    // An anchored surface ends at the button edge. Tuck the entire seed
+    // behind that edge so retraction ends inside the button.
+    let depth = if at_surface_edge { SEED } else { SEED / 2. };
+    lerp(
+        anchor - depth,
+        anchor + 14.,
+        smooth(phase(progress, 0., 0.22)),
+    )
 }
 
 fn lerp(from: f32, to: f32, u: f32) -> f32 {
@@ -237,14 +793,86 @@ fn smooth(u: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
-fn overshoot(u: f32) -> f32 {
-    let v = u - 1.;
-    1. + 2.1 * v.powi(3) + 1.1 * v * v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_popover_keeps_the_button_anchor_when_the_panel_hits_an_edge() {
+        let output = size(px(1536.), px(864.));
+        for x in [px(44.), px(630.), px(1400.)] {
+            let button = Bounds::new(point(x, px(4.)), size(px(32.), px(28.)));
+            let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
+            assert_eq!(
+                popover.surface.origin + popover.origin,
+                button.bottom_center()
+            );
+            assert_eq!(popover.surface.origin.y + popover.top_inset, px(48.));
+            assert!(popover.surface.left() >= px(12.));
+            assert!(popover.surface.right() <= output.width - px(12.));
+        }
+    }
+
+    #[test]
+    fn dock_popover_opens_above_its_button() {
+        let output = size(px(1536.), px(864.));
+        let button = Bounds::new(point(px(780.), px(800.)), size(px(44.), px(44.)));
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
+        assert!(popover.opens_up);
+        assert_eq!(popover.surface.bottom(), button.top());
+        assert_eq!(popover.surface.left() + popover.origin.x, button.center().x);
+    }
+
+    #[test]
+    fn compositor_configure_cannot_expand_the_panel_past_its_placement() {
+        let display = size(px(1440.), px(900.));
+        let button = Bounds::new(point(px(1020.), px(3.)), size(px(32.), px(28.)));
+        let popover = PopoverPlacement::new(button, display, size(px(520.), px(440.)));
+        let motion = popover.motion();
+        let large_configure = size(px(1440.), px(864.));
+        assert_eq!(motion.panel_size(large_configure), popover.surface.size);
+        assert_eq!(
+            motion.content_size(large_configure),
+            size(px(520.), px(440.))
+        );
+    }
+
+    #[test]
+    fn neck_can_fit_a_seed_on_a_fractional_coordinate() {
+        // These inputs inverted the original screen-coordinate clamp bounds.
+        assert_eq!(neck_center(704., 677.5, 23.999_94, 12.), 689.5);
+    }
+
+    #[test]
+    fn anchored_seed_retracts_past_the_button_edge() {
+        // Both opening directions use these coordinates before mirroring.
+        assert_eq!(seed_top(0., true, 0.) + SEED, 0.);
+        assert!(seed_top(0., true, 0.07) + SEED > 0.);
+        assert_eq!(seed_top(0., true, 0.22), 14.);
+        assert_eq!(seed_top(32., false, 0.) + SEED / 2., 32.);
+    }
+
+    #[test]
+    fn moving_blur_region_covers_the_neck_and_leaves_the_gutter_clear() {
+        let blob = Blob {
+            left: 12.,
+            top: 20.,
+            width: 76.,
+            height: 48.,
+            radius: 12.,
+        };
+        let outline = blob.outline(Some((50., 0., 1.)), |x, y| point(px(x), px(y)));
+        let mask = mask_rectangles(&outline, 100, 80);
+        let covers = |x, y| {
+            mask.iter().any(|&(left, top, width, height)| {
+                x >= left && y >= top && x < left + width && y < top + height
+            })
+        };
+        assert!(covers(50, 5));
+        assert!(covers(50, 35));
+        assert!(!covers(28, 5));
+        assert!(!covers(12, 20));
+    }
 
     #[test]
     fn retraction_keeps_the_current_progress_when_reversed() {

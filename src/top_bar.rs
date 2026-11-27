@@ -15,6 +15,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px};
 
+use crate::app::emerge;
 use crate::app::{ShellApp, system_menu};
 use crate::domain::WorkspaceId;
 use crate::services::state_sync::ConnectionStatus;
@@ -93,14 +94,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                         .show_launcher
                         .then(|| render_launcher_button(shell, cx)),
                 )
-                .children(settings.show_tray.then(|| render_tray(shell, cx)))
-                .children(
-                    settings
-                        .clipboard_history
-                        .then(|| render_clipboard_button(shell, cx)),
-                )
-                .child(render_diagnostics_button(shell, cx))
-                .child(render_settings_button(shell, cx))
                 .child(render_status(
                     status,
                     command_error,
@@ -109,21 +102,6 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                     &tokens,
                     cx,
                 ))
-                .children(
-                    shell
-                        .device_state()
-                        .battery()
-                        .filter(|battery| {
-                            battery.discharging || settings.always_show_battery_on_bar
-                        })
-                        .map(|battery| {
-                            system_menu::battery_indicator(
-                                "bar-battery",
-                                battery,
-                                materials::bar_inks(&tokens).0,
-                            )
-                        }),
-                )
                 .child(system_menu::render_trigger(shell, cx)),
         )
 }
@@ -295,138 +273,51 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
     } else {
         ControlState::Resting
     };
-    let on_click = cx.listener(|shell, _, _, cx| shell.toggle_overview(cx));
-    materials::control("overview-toggle", shell.tokens(), state)
-        .aria_label("Overview")
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Overview").build(window, cx)
-        })
-        .on_click(on_click)
-        .child(icon(
-            IconName::LayoutDashboard,
-            materials::bar_inks(shell.tokens()).0,
-        ))
+    emerge::trigger(
+        materials::control("overview-toggle", shell.tokens(), state)
+            .aria_label("Overview")
+            .when(!shell.overview_visible(), |button| {
+                button.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Overview").build(window, cx)
+                })
+            })
+            .child(icon(
+                IconName::LayoutDashboard,
+                materials::bar_inks(shell.tokens()).0,
+            )),
+        cx,
+        |shell, bounds, window, cx| {
+            shell.toggle_overview(
+                emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+                cx,
+            )
+        },
+    )
 }
 
 /// Render the application launcher button.
 fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let on_click = cx.listener(move |shell, event, window, cx| {
-        shell.toggle_launcher_from_bar(event, window, cx);
-        cx.notify();
-    });
-
-    materials::control("launcher-button", shell.tokens(), ControlState::Resting)
-        .on_click(on_click)
-        .aria_label("Apps")
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx))
-        .child(icon(
-            IconName::Grid2x2,
-            materials::bar_inks(shell.tokens()).0,
-        ))
-}
-
-/// Render the system tray area.
-fn render_tray(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let (_ink, secondary) = materials::bar_inks(shell.tokens());
-    let entries: Vec<(
-        crate::services::tray_dock_state::TrayItemIdentity,
-        Option<String>,
-    )> = shell
-        .tray_dock()
-        .trays()
-        .filter(|entry| entry.visible)
-        .map(|entry| (entry.identity(), entry.title.clone()))
-        .collect();
-
-    let mut area = div().flex().items_center().gap_2();
-    for (identity, title) in entries {
-        let label = title.unwrap_or_else(|| identity.bus_name.clone());
-        let target = identity.clone();
-        let on_click = cx.listener(move |shell, _, _, cx| {
-            shell.activate_tray_item(target.clone());
+    emerge::trigger(
+        materials::control("launcher-button", shell.tokens(), ControlState::Resting)
+            .aria_label("Apps")
+            .when(!shell.launcher_visible(), |button| {
+                button.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx)
+                })
+            })
+            .child(icon(
+                IconName::Grid2x2,
+                materials::bar_inks(shell.tokens()).0,
+            )),
+        cx,
+        |shell, bounds, window, cx| {
+            shell.toggle_launcher(
+                emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+                cx,
+            );
             cx.notify();
-        });
-        area = area.child(
-            div()
-                .id(format!(
-                    "tray-item-{}-{}",
-                    identity.bus_name, identity.object_path
-                ))
-                .px_1()
-                .rounded(px(CHIP_RADIUS))
-                .text_color(secondary)
-                .text_size(px(BODY_SIZE))
-                .cursor_pointer()
-                .on_click(on_click)
-                .child(label),
-        );
-    }
-    area
-}
-
-/// Render the clipboard history button.
-fn render_clipboard_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let count = shell.clipboard_history().len();
-    let label = match shell.clipboard_status() {
-        crate::services::clipboard_history::ClipboardStatus::Unavailable(_) => {
-            "Clipboard unavailable".to_owned()
-        }
-        crate::services::clipboard_history::ClipboardStatus::Starting => {
-            "Clipboard starting".to_owned()
-        }
-        _ if count > 0 => format!("Clipboard {count}"),
-        _ => "Clipboard".to_owned(),
-    };
-
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_clipboard_history(cx);
-        cx.notify();
-    });
-
-    materials::control("clipboard-button", shell.tokens(), ControlState::Resting)
-        .on_click(on_click)
-        .gap_1()
-        .aria_label(label)
-        .child(icon(
-            IconName::Clipboard,
-            materials::bar_inks(shell.tokens()).0,
-        ))
-        .children((count > 0).then(|| count.to_string()))
-}
-
-/// Render the diagnostics button.
-fn render_diagnostics_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_diagnostics(cx);
-        cx.notify();
-    });
-
-    materials::control("diagnostics-button", shell.tokens(), ControlState::Resting)
-        .on_click(on_click)
-        .aria_label("Diagnostics")
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Diagnostics").build(window, cx)
-        })
-        .child(icon(IconName::Info, materials::bar_inks(shell.tokens()).0))
-}
-
-/// Render the settings button.
-fn render_settings_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let on_click = cx.listener(move |shell, _, _, cx| {
-        shell.toggle_settings(cx);
-        cx.notify();
-    });
-
-    materials::control("settings-button", shell.tokens(), ControlState::Resting)
-        .on_click(on_click)
-        .aria_label("Settings")
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Settings").build(window, cx)
-        })
-        .child(icon(
-            IconName::Settings,
-            materials::bar_inks(shell.tokens()).0,
-        ))
+        },
+    )
 }
 
 /// Render the status cluster.

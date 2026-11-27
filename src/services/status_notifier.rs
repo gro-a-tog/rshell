@@ -2,8 +2,10 @@
 //!
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use zbus::zvariant::{ObjectPath, OwnedValue};
 
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
@@ -32,13 +34,16 @@ pub struct NotifierItem {
     pub title: String,
     pub status: String,
     pub icon_name: String,
+    pub icon_path: Option<PathBuf>,
+    pub pixmap: Option<(u32, u32, Vec<u8>)>,
+    pub menu_only: bool,
     /// The object path of the item menu, when the item publishes one.
     pub menu_path: Option<String>,
 }
 
 impl NotifierItem {
     pub fn is_visible(&self) -> bool {
-        !self.title.is_empty() && self.status != "Passive"
+        self.status != "Passive"
     }
 
     pub fn identity(&self) -> TrayItemIdentity {
@@ -122,29 +127,87 @@ pub fn read_item_with(conn: &Connection, service: &str) -> Option<NotifierItem> 
         "org.freedesktop.DBus.Properties",
     )
     .ok()?;
-    let id = property_string(&proxy, "Id").unwrap_or_default();
-    let category = property_string(&proxy, "Category").unwrap_or_default();
-    let title = property_string(&proxy, "Title").unwrap_or_default();
-    let status = property_string(&proxy, "Status").unwrap_or_default();
-    let icon_name = property_string(&proxy, "IconName").unwrap_or_default();
-    let menu_path = property_string(&proxy, "Menu").filter(|path| !path.is_empty());
+    let properties = [
+        "org.kde.StatusNotifierItem",
+        "org.freedesktop.StatusNotifierItem",
+    ]
+    .into_iter()
+    .find_map(|interface| {
+        proxy
+            .call::<_, _, HashMap<String, OwnedValue>>("GetAll", &(interface,))
+            .ok()
+            .filter(|values| !values.is_empty())
+    })?;
+    let string = |key: &str| {
+        properties
+            .get(key)
+            .and_then(|value| value.downcast_ref::<String>().ok())
+            .unwrap_or_default()
+    };
+    let status = string("Status");
+    let mut icon_name = string("IconName");
+    let mut pixmap = read_pixmap(&properties, "IconPixmap");
+    if status == "NeedsAttention" {
+        let attention = string("AttentionIconName");
+        let attention_pixmap = read_pixmap(&properties, "AttentionIconPixmap");
+        if !attention.is_empty() || attention_pixmap.is_some() {
+            icon_name = attention;
+            pixmap = attention_pixmap;
+        }
+    }
+    let theme = string("IconThemePath");
+    let icon_path = (!theme.is_empty()
+        && std::path::Path::new(&theme).is_absolute()
+        && !icon_name.contains('/'))
+    .then(|| PathBuf::from(&theme))
+    .and_then(|dir| {
+        ["", ".png", ".svg"]
+            .into_iter()
+            .map(|ext| dir.join(format!("{icon_name}{ext}")))
+            .find(|p| p.is_file())
+    })
+    .or_else(|| super::desktop_entry::icon_path(&icon_name));
+    let menu_path = properties
+        .get("Menu")
+        .and_then(|value| {
+            value
+                .downcast_ref::<ObjectPath<'_>>()
+                .ok()
+                .map(|path| path.to_string())
+                .or_else(|| value.downcast_ref::<String>().ok())
+        })
+        .filter(|path| path != "/" && path != "/NO_DBUSMENU" && path.starts_with('/'));
     Some(NotifierItem {
         bus_name: bus_name.to_owned(),
         object_path: object_path.to_owned(),
-        id,
-        category,
-        title,
+        id: string("Id"),
+        category: string("Category"),
+        title: string("Title"),
         status,
         icon_name,
+        icon_path,
+        pixmap,
+        menu_only: properties
+            .get("ItemIsMenu")
+            .and_then(|v| v.downcast_ref::<bool>().ok())
+            .unwrap_or(false),
         menu_path,
     })
 }
 
-fn property_string(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> Option<String> {
-    let value: zbus::zvariant::OwnedValue = proxy
-        .call("Get", &("org.kde.StatusNotifierItem", name))
-        .ok()?;
-    value.downcast_ref::<String>().ok()
+fn read_pixmap(properties: &HashMap<String, OwnedValue>, key: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let images: Vec<(i32, i32, Vec<u8>)> =
+        properties.get(key)?.try_clone().ok()?.try_into().ok()?;
+    let (width, height, mut bytes) = images
+        .into_iter()
+        .filter(|(w, h, pixels)| {
+            (1..=512).contains(w) && (1..=512).contains(h) && pixels.len() == (w * h * 4) as usize
+        })
+        .min_by_key(|(w, h, _)| (w.max(h) - 24).abs())?;
+    for p in bytes.as_chunks_mut::<4>().0 {
+        *p = [p[3], p[2], p[1], p[0]];
+    }
+    Some((width as u32, height as u32, bytes))
 }
 
 /// Registry of confirmed tray entries with a watcher service.
@@ -157,7 +220,9 @@ pub struct StatusNotifier {
 impl StatusNotifier {
     /// Register the watcher service and start tracking items.
     pub fn register() -> zbus::Result<Self> {
-        let conn = Connection::session()?;
+        let conn = zbus::blocking::connection::Builder::session()?
+            .method_timeout(std::time::Duration::from_millis(750))
+            .build()?;
         let registry: Registry = Arc::new(Mutex::new(BTreeMap::new()));
         let interface = WatcherInterface {
             registry: registry.clone(),
@@ -186,14 +251,27 @@ impl StatusNotifier {
         let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else {
             return;
         };
-        for name in names {
-            if !name.starts_with(ITEM_PREFIX) {
-                continue;
+        let mut identities: std::collections::BTreeSet<_> =
+            self.registry.lock().unwrap().keys().cloned().collect();
+        for name in &names {
+            if name.starts_with(ITEM_PREFIX)
+                || name.starts_with("org.freedesktop.StatusNotifierItem-")
+            {
+                identities.insert(TrayItemIdentity::new(name, ITEM_PATH));
             }
-            if let Some(item) = read_item_with(&self.conn, &name) {
-                let identity = item.identity();
-                self.registry.lock().unwrap().insert(identity, item);
-            }
+        }
+        let active: std::collections::HashSet<_> = names.iter().collect();
+        let items: Vec<_> = identities
+            .into_iter()
+            .filter(|id| active.contains(&id.bus_name))
+            .filter_map(|id| {
+                read_item_with(&self.conn, &format!("{}{}", id.bus_name, id.object_path))
+            })
+            .collect();
+        let mut registry = self.registry.lock().unwrap();
+        registry.retain(|id, _| active.contains(&id.bus_name));
+        for item in items {
+            registry.insert(item.identity(), item);
         }
     }
 
@@ -207,12 +285,113 @@ impl StatusNotifier {
         self.owns_service
     }
 
+    pub fn menu(&self, identity: &TrayItemIdentity, parent: i32) -> Result<Vec<MenuItem>, String> {
+        let item = self
+            .registry
+            .lock()
+            .unwrap()
+            .get(identity)
+            .cloned()
+            .ok_or("Tray item disappeared")?;
+        let Some(path) = item.menu_path else {
+            let proxy = zbus::blocking::Proxy::new(
+                &self.conn,
+                identity.bus_name.as_str(),
+                identity.object_path.as_str(),
+                "org.kde.StatusNotifierItem",
+            )
+            .map_err(|e| e.to_string())?;
+            proxy
+                .call::<_, _, ()>("ContextMenu", &(0_i32, 0_i32))
+                .map_err(|e| e.to_string())?;
+            return Ok(Vec::new());
+        };
+        let proxy = menu_proxy(&self.conn, identity, &path)?;
+        let _ = proxy.call::<_, _, bool>("AboutToShow", &(parent,));
+        let (_, (_, _, children)): (u32, MenuLayout) = proxy
+            .call("GetLayout", &(parent, 1_i32, Vec::<String>::new()))
+            .map_err(|e| e.to_string())?;
+        Ok(children
+            .into_iter()
+            .take(256)
+            .filter_map(|child| {
+                let layout: zbus::zvariant::Structure = child.try_into().ok()?;
+                let (id, props, _): MenuLayout = layout.try_into().ok()?;
+                let flag = |key, default| {
+                    props
+                        .get(key)
+                        .and_then(|v| v.downcast_ref::<bool>().ok())
+                        .unwrap_or(default)
+                };
+                let text = |key| {
+                    props
+                        .get(key)
+                        .and_then(|v| v.downcast_ref::<String>().ok())
+                        .unwrap_or_default()
+                };
+                flag("visible", true).then(|| MenuItem {
+                    id,
+                    label: text("label")
+                        .replace("__", "\u{0}")
+                        .replace('_', "")
+                        .replace('\u{0}', "_"),
+                    enabled: flag("enabled", true),
+                    submenu: text("children-display") == "submenu",
+                    separator: text("type") == "separator",
+                    checked: props
+                        .get("toggle-state")
+                        .and_then(|v| v.downcast_ref::<i32>().ok())
+                        .map(|v| v == 1),
+                })
+            })
+            .collect())
+    }
+
+    pub fn choose_menu(&self, identity: &TrayItemIdentity, id: i32) -> Result<(), String> {
+        let path = self
+            .registry
+            .lock()
+            .unwrap()
+            .get(identity)
+            .and_then(|item| item.menu_path.clone())
+            .ok_or("Tray menu disappeared")?;
+        menu_proxy(&self.conn, identity, &path)?
+            .call("Event", &(id, "clicked", Value::new(0_i32), 0_u32))
+            .map_err(|e| e.to_string())
+    }
+
     /// Activate one tray item.
     ///
     /// The item owns the activation, so the call goes to the item service.
     pub fn activate(&self, identity: &TrayItemIdentity) -> Result<(), String> {
         activate_item_with_identity(&self.conn, identity)
     }
+}
+
+type MenuLayout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub submenu: bool,
+    pub separator: bool,
+    pub checked: Option<bool>,
+}
+
+fn menu_proxy<'a>(
+    conn: &Connection,
+    identity: &'a TrayItemIdentity,
+    path: &'a str,
+) -> Result<zbus::blocking::Proxy<'a>, String> {
+    zbus::blocking::Proxy::new(
+        conn,
+        identity.bus_name.as_str(),
+        path,
+        "com.canonical.dbusmenu",
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Activate one tray item on the session bus.
@@ -264,6 +443,9 @@ pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::T
     if !item.id.is_empty() {
         entry.tooltip = Some(item.id.clone());
     }
+    entry.icon_path = item.icon_path.clone();
+    entry.pixmap = item.pixmap.clone();
+    entry.menu_only = item.menu_only;
     entry.visible = item.is_visible();
     entry
 }
@@ -288,6 +470,9 @@ mod tests {
             status: "Active".to_owned(),
             icon_name: "fixture-icon".to_owned(),
             menu_path: None,
+            icon_path: None,
+            pixmap: None,
+            menu_only: false,
         };
         assert!(item.is_visible());
 
@@ -301,7 +486,7 @@ mod tests {
             title: String::new(),
             ..item
         };
-        assert!(!untitled.is_visible());
+        assert!(untitled.is_visible());
     }
 
     #[test]
@@ -315,6 +500,9 @@ mod tests {
             status: "Active".to_owned(),
             icon_name: "fixture-icon".to_owned(),
             menu_path: None,
+            icon_path: None,
+            pixmap: None,
+            menu_only: false,
         };
         let entry = to_tray_entry(&item);
         assert_eq!(entry.app_id, "org.kde.StatusNotifierItem-1-1");
@@ -376,6 +564,76 @@ mod dbus_tests {
         fn activate(&self, _x: i32, _y: i32) {
             self.activate_calls.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    struct FixtureMenu(Arc<AtomicUsize>);
+
+    #[zbus::interface(name = "com.canonical.dbusmenu")]
+    impl FixtureMenu {
+        fn get_layout(
+            &self,
+            parent: i32,
+            depth: i32,
+            _properties: Vec<String>,
+        ) -> (u32, MenuLayout) {
+            assert_eq!(depth, 1);
+            let row = zbus::zvariant::Structure::from((
+                9_i32,
+                HashMap::from([(
+                    "label".to_owned(),
+                    OwnedValue::try_from(Value::new("_Record")).unwrap(),
+                )]),
+                Vec::<OwnedValue>::new(),
+            ));
+            (
+                1,
+                (
+                    parent,
+                    HashMap::new(),
+                    vec![OwnedValue::try_from(Value::from(row)).unwrap()],
+                ),
+            )
+        }
+
+        fn event(&self, id: i32, action: &str, _data: Value<'_>, _timestamp: u32) {
+            if id == 9 && action == "clicked" {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn tray_menu_loads_and_dispatches_to_the_item() {
+        let name = format!("org.kde.StatusNotifierItem-{}-7", std::process::id());
+        let events = Arc::new(AtomicUsize::new(0));
+        let _item = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name(name.clone())
+            .unwrap()
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "menu-fixture".into(),
+                    category: "ApplicationStatus".into(),
+                    title: "Menu fixture".into(),
+                    status: "Active".into(),
+                    icon_name: String::new(),
+                    activate_calls: Arc::new(AtomicUsize::new(0)),
+                },
+            )
+            .unwrap()
+            .serve_at("/MenuBar", FixtureMenu(events.clone()))
+            .unwrap()
+            .build()
+            .unwrap();
+        let notifier = StatusNotifier::register().unwrap();
+        let identity = TrayItemIdentity::new(name, ITEM_PATH);
+        let menu = notifier.menu(&identity, 0).unwrap();
+        assert_eq!(menu.len(), 1);
+        assert_eq!(menu[0].label, "Record");
+        notifier.choose_menu(&identity, menu[0].id).unwrap();
+        assert_eq!(events.load(Ordering::SeqCst), 1);
     }
 
     #[test]

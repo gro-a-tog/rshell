@@ -566,14 +566,12 @@ impl IconResolver {
                         } else {
                             format!("{icon}.{extension}")
                         };
-                        let candidate = root
-                            .join("icons")
-                            .join(theme)
-                            .join(size)
-                            .join("apps")
-                            .join(file_name);
-                        if candidate.is_file() {
-                            return Some(candidate);
+                        let folder = root.join("icons").join(theme).join(size);
+                        for context in ["apps", "status", "panel", "actions"] {
+                            let candidate = folder.join(context).join(&file_name);
+                            if candidate.is_file() {
+                                return Some(candidate);
+                            }
                         }
                     }
                 }

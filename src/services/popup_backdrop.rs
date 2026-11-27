@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
@@ -62,13 +62,7 @@ fn run(
     let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=1, ())?;
     let viewporter: wp_viewporter::WpViewporter = globals.bind(&qh, 1..=1, ())?;
 
-    // The viewporter scales one transparent pixel instead of allocating a
-    // GPU render target for every output.
-    let file = File::from(memfd_create("rshell-popup", MemfdFlags::CLOEXEC)?);
-    file.set_len(4)?;
-    let pool = shm.create_pool(file.as_fd(), 4, &qh, ());
-    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, &qh, ());
-    pool.destroy();
+    let buffer = transparent_buffer(&shm, &qh)?;
     let registry = globals.registry();
     let devices = globals.contents().clone_list();
     for global in devices {
@@ -100,8 +94,42 @@ fn run(
         }
     }
     let mut state = Backdrop { buffer, dismiss };
+    run_until_closed(&mut queue, &mut state, cancel)
+}
+
+// The viewporter scales one transparent pixel instead of allocating a GPU
+// render target for an input or effect surface.
+pub(super) fn transparent_buffer<State>(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<State>,
+) -> std::io::Result<wl_buffer::WlBuffer>
+where
+    State: Dispatch<wl_shm_pool::WlShmPool, ()> + Dispatch<wl_buffer::WlBuffer, ()> + 'static,
+{
+    let file = File::from(memfd_create("rshell-popup", MemfdFlags::CLOEXEC)?);
+    file.set_len(4)?;
+    let pool = shm.create_pool(file.as_fd(), 4, qh, ());
+    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, ());
+    pool.destroy();
+    Ok(buffer)
+}
+
+pub(super) fn run_until_closed<State>(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    cancel: UnixStream,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_control(queue, state, cancel, |_| false)
+}
+
+pub(super) fn run_with_control<State>(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    mut control: UnixStream,
+    mut update: impl FnMut(&mut UnixStream) -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     loop {
-        queue.dispatch_pending(&mut state)?;
+        queue.dispatch_pending(state)?;
         queue.flush()?;
         let Some(read) = queue.prepare_read() else {
             continue;
@@ -109,10 +137,14 @@ fn run(
         let connection_fd = read.connection_fd();
         let mut fds = [
             PollFd::new(&connection_fd, PollFlags::IN),
-            PollFd::new(&cancel, PollFlags::IN),
+            PollFd::new(&control, PollFlags::IN),
         ];
         match poll(&mut fds, None) {
-            Ok(_) if !fds[1].revents().is_empty() => return Ok(()),
+            Ok(_) if !fds[1].revents().is_empty() => {
+                if !update(&mut control) {
+                    return Ok(());
+                }
+            }
             Ok(_) => {
                 read.read()?;
             }

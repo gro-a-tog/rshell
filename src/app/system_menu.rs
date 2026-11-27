@@ -1,14 +1,50 @@
 //! The bar's clock and quick controls.
 
 use super::*;
+use crate::services::network::{ConnectionKind, NetworkStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
+use std::time::Instant;
 
 pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
     gpui_kit::svg()
         .path(name.path())
         .size(px(15.))
         .text_color(ink)
+}
+
+fn volume_icon(value: Option<u8>, muted: bool) -> IconName {
+    match (value, muted) {
+        (_, true) | (None, _) => IconName::VolumeX,
+        (Some(0), _) => IconName::Volume,
+        (Some(1..=49), _) => IconName::Volume1,
+        (Some(_), _) => IconName::Volume2,
+    }
+}
+
+fn network_indicator(status: &NetworkStatus) -> (IconName, String) {
+    match status {
+        NetworkStatus::Unavailable => (IconName::WifiOff, "Network status unavailable".into()),
+        NetworkStatus::Disconnected => (IconName::Unplug, "Network disconnected".into()),
+        NetworkStatus::Connecting => (IconName::WifiSync, "Connecting to network".into()),
+        NetworkStatus::LocalOnly => (IconName::Network, "Local network connected".into()),
+        NetworkStatus::Connected { name, kind } => match kind {
+            ConnectionKind::Wifi(strength) => (
+                match strength {
+                    Some(0..=19) => IconName::WifiZero,
+                    Some(20..=44) => IconName::WifiLow,
+                    Some(45..=69) => IconName::WifiHigh,
+                    _ => IconName::Wifi,
+                },
+                match strength {
+                    Some(percent) => format!("{name} · Wi-Fi {percent}%"),
+                    None => format!("{name} · Wi-Fi"),
+                },
+            ),
+            ConnectionKind::Ethernet => (IconName::EthernetPort, format!("{name} · Ethernet")),
+            ConnectionKind::Other => (IconName::Network, name.clone()),
+        },
+    }
 }
 
 pub(crate) fn battery_indicator(
@@ -29,22 +65,16 @@ pub(crate) fn battery_indicator(
     };
     div()
         .id(id)
-        .group(id)
         .h(px(28.))
         .px_1()
         .flex()
         .items_center()
         .gap_1()
-        .aria_label(label)
+        .aria_label(label.clone())
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+        })
         .child(icon(symbol, ink))
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(ink)
-                .opacity(0.)
-                .group_hover(id, |style| style.opacity(1.))
-                .child(format!("{}%", battery.percentage)),
-        )
 }
 
 #[derive(Clone, Copy)]
@@ -70,10 +100,12 @@ impl Control {
 
     fn reading(self, shell: &ShellApp) -> (IconName, Option<u8>, bool) {
         match self {
-            Self::Volume => match shell.device_state().volumes().next() {
-                Some(volume) if volume.is_muted() => (IconName::VolumeX, Some(volume.volume), true),
-                volume => (IconName::Volume2, volume.map(|value| value.volume), false),
-            },
+            Self::Volume => {
+                let volume = shell.device_state().volumes().next();
+                let value = volume.map(|volume| volume.volume);
+                let muted = volume.is_some_and(|volume| volume.is_muted());
+                (volume_icon(value, muted), value, muted)
+            }
             Self::Brightness => (IconName::Sun, shell.brightness_level(), false),
         }
     }
@@ -86,6 +118,33 @@ impl Control {
             Self::Volume => shell.adjust_volume(5 * steps),
             Self::Brightness => shell.adjust_brightness(10 * steps),
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ControlFeedback {
+    volume: Option<Instant>,
+    brightness: Option<Instant>,
+}
+
+impl ControlFeedback {
+    pub fn show_volume(&mut self, now: Instant) {
+        self.volume = Some(now + OSD_DURATION);
+    }
+
+    pub fn show_brightness(&mut self, now: Instant) {
+        self.brightness = Some(now + OSD_DURATION);
+    }
+
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let mut expired = false;
+        for deadline in [&mut self.volume, &mut self.brightness] {
+            if deadline.is_some_and(|deadline| now >= deadline) {
+                *deadline = None;
+                expired = true;
+            }
+        }
+        expired
     }
 }
 
@@ -142,29 +201,33 @@ impl ShellApp {
 
     pub(super) fn toggle_system_menu(
         &mut self,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
     ) {
         if self.system_menu_window.is_some() || self.system_menu_request.is_some() {
-            if origin.is_some() {
+            if anchor.is_some() {
                 self.retract_system_menu(true, cx);
             } else {
                 self.close_system_menu(cx);
             }
             return;
         }
-        self.show_system_menu(false, origin, cx);
+        self.show_system_menu(false, anchor, cx);
     }
 
-    pub(super) fn open_notification_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_notification_history(
+        &mut self,
+        anchor: Option<emerge::OverlayAnchor>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_system_menu(cx);
-        self.show_system_menu(true, None, cx);
+        self.show_system_menu(true, anchor, cx);
     }
 
     fn show_system_menu(
         &mut self,
         notifications: bool,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
     ) {
         self.close_notification_toast(cx);
@@ -179,7 +242,7 @@ impl ShellApp {
         let shell = cx.entity();
         let show_keyboard = self.shell_config.shell.show_keyboard_layout;
         let show_battery = self.shell_config.shell.show_battery;
-        let height = 124_f32
+        let height = 214_f32
             + 66.
                 * [Control::Volume, Control::Brightness]
                     .into_iter()
@@ -198,22 +261,20 @@ impl ShellApp {
             focus: true,
             ..Default::default()
         };
-        if self.availability.command_session().is_some() {
-            self.configure_frost_overlay(
-                &mut options,
-                "rshell-system-menu",
-                self.bar_target.as_ref().map(|target| target.display_id),
-                true,
-            );
-            options.window_background = WindowBackgroundAppearance::Transparent;
-        }
+        let motion = self.overlay_motion(
+            &mut options,
+            "rshell-system-menu",
+            self.bar_target.as_ref().map(|target| target.display_id),
+            true,
+            anchor,
+        );
         defer_window_open(
             cx,
             request,
             "system menu",
             options,
             move |window, cx| {
-                cx.new(|cx| SystemMenu::new(shell, notifications, origin, window, cx))
+                cx.new(|cx| SystemMenu::new(shell, notifications, motion, window, cx))
             },
             |shell, handle| {
                 shell.system_menu_request = None;
@@ -227,27 +288,18 @@ impl ShellApp {
     }
 
     pub(super) fn retract_system_menu(&mut self, toggle: bool, cx: &mut Context<Self>) {
-        let reduced = self.tokens.preferences.reduced_motion;
-        if let Some(window) = self
-            .system_menu_window
-            .and_then(|window| window.downcast::<SystemMenu>())
-            && window
-                .update(cx, |view, _, cx| {
-                    if toggle {
-                        view.motion.toggle_retraction(reduced);
-                    } else {
-                        view.motion.retract(reduced);
-                    }
-                    cx.notify();
-                })
-                .is_ok()
-        {
-            return;
+        if !emerge::retract::<SystemMenu>(
+            self.system_menu_window,
+            toggle,
+            self.tokens.preferences.reduced_motion,
+            cx,
+        ) {
+            self.close_system_menu(cx);
         }
-        self.close_system_menu(cx);
     }
 
     pub(super) fn close_system_menu(&mut self, cx: &mut Context<Self>) {
+        self.tray_menu = None;
         if let Some(request) = self.system_menu_request.take() {
             request.cancel();
         }
@@ -255,6 +307,26 @@ impl ShellApp {
             self.remove_popup(window, cx);
         }
         cx.notify();
+    }
+}
+
+fn tray_icon(
+    shell: &ShellApp,
+    entry: &crate::services::tray_dock_state::TrayEntry,
+    ink: gpui_kit::Rgba,
+) -> gpui_kit::AnyElement {
+    let source = shell
+        .tray_images
+        .get(&entry.identity())
+        .cloned()
+        .map(gpui_kit::ImageSource::Render)
+        .or_else(|| entry.icon_path.clone().map(gpui_kit::ImageSource::from));
+    match source {
+        Some(source) => img(source)
+            .size(px(17.))
+            .object_fit(gpui_kit::ObjectFit::Contain)
+            .into_any_element(),
+        None => icon(IconName::AppWindow, ink).into_any_element(),
     }
 }
 
@@ -267,19 +339,24 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
     } else {
         ControlState::Resting
     };
-    let toggle = cx.listener(|shell, event, window, cx| {
-        let origin = emerge::trigger_origin(event, window, 352., true);
-        shell.toggle_system_menu(Some(origin), cx);
-    });
     let indicators = [Control::Volume, Control::Brightness]
         .into_iter()
         .filter(|control| control.enabled(shell))
+        .filter(|control| {
+            matches!(control, Control::Volume)
+                || (shell.control_feedback.brightness.is_some()
+                    && shell.brightness_level().is_some())
+        })
         .map(|control| {
             let (symbol, value, muted) = control.reading(shell);
             let label = match (value, muted) {
                 (_, true) => "Muted".to_owned(),
                 (Some(value), false) => format!("{value}%"),
                 (None, false) => "Unavailable".to_owned(),
+            };
+            let show_value = match control {
+                Control::Volume => shell.control_feedback.volume.is_some(),
+                Control::Brightness => true,
             };
             div()
                 .id(control.label())
@@ -292,14 +369,65 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                     shell.scroll_system_control(control, event);
                 }))
                 .child(icon(symbol, ink))
-                .children(value.filter(|_| !muted).map(|value| format!("{value}%")))
+                .children(show_value.then_some(label))
         })
         .collect::<Vec<_>>();
     let date = top_bar::current_date(shell.shell_config.shell.date_display);
-    materials::control("system-menu", tokens, state)
+    let (network_symbol, network_label) = network_indicator(&shell.network_status);
+    let control = materials::control("system-menu", tokens, state)
         .gap_2()
         .aria_label("System menu")
-        .on_click(toggle)
+        .child(
+            div()
+                .id("network-status")
+                .aria_label(network_label.clone())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(network_label.clone())
+                        .build(window, cx)
+                })
+                .child(icon(network_symbol, ink)),
+        )
+        .children(
+            shell
+                .device_state()
+                .battery()
+                .filter(|battery| {
+                    shell.shell_config.shell.show_battery
+                        && (battery.discharging
+                            || shell.shell_config.shell.always_show_battery_on_bar)
+                })
+                .map(|battery| battery_indicator("bar-battery", battery, ink)),
+        )
+        .children(shell.clipboard_history_enabled().then(|| {
+            div()
+                .id("bar-clipboard")
+                .aria_label("Clipboard history")
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|shell, event: &gpui_kit::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let bounds = Bounds::new(
+                            gpui_kit::point(event.position.x - px(8.), px(4.)),
+                            size(px(16.), px(28.)),
+                        );
+                        shell.toggle_clipboard_history(
+                            emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+                            cx,
+                        );
+                    }),
+                )
+                .child(icon(IconName::Clipboard, ink))
+        }))
+        .children(shell.shell_config.shell.show_tray.then(|| {
+            div().flex().items_center().gap_1().children(
+                shell
+                    .tray_dock
+                    .trays()
+                    .filter(|entry| entry.visible)
+                    .take(6)
+                    .map(|entry| tray_icon(shell, entry, ink)),
+            )
+        }))
         .children(indicators)
         .child(
             div()
@@ -313,7 +441,45 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 )
                 .child(shell.time().to_owned())
                 .children(date),
-        )
+        );
+    emerge::trigger(control, cx, |shell, bounds, window, cx| {
+        shell.toggle_system_menu(
+            emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+            cx,
+        );
+    })
+}
+
+use crate::services::{
+    status_notifier::MenuItem, tray_dock_state::TrayItemIdentity, tray_worker::TrayCommand,
+};
+
+pub(super) struct TrayMenu {
+    identity: TrayItemIdentity,
+    parents: Vec<i32>,
+    pub(super) items: Option<Result<Vec<MenuItem>, String>>,
+}
+
+impl ShellApp {
+    fn request_tray_menu(&mut self, identity: TrayItemIdentity, parents: Vec<i32>) {
+        self.tray_menu_request = self.tray_menu_request.wrapping_add(1);
+        let parent = parents.last().copied().unwrap_or(0);
+        let sent = self.tray_worker.as_ref().is_some_and(|worker| {
+            worker
+                .cmd_tx
+                .send(TrayCommand::Menu(
+                    self.tray_menu_request,
+                    identity.clone(),
+                    parent,
+                ))
+                .is_ok()
+        });
+        self.tray_menu = Some(TrayMenu {
+            identity,
+            parents,
+            items: (!sent).then(|| Err("Tray worker unavailable".into())),
+        });
+    }
 }
 
 struct SystemMenu {
@@ -321,14 +487,21 @@ struct SystemMenu {
     focus: FocusHandle,
     showing_notifications: bool,
     motion: emerge::Emerge,
+    page_motion: emerge::Emerge,
     _observe_shell: Subscription,
+}
+
+impl emerge::EmergeView for SystemMenu {
+    fn motion(&mut self) -> &mut emerge::Emerge {
+        &mut self.motion
+    }
 }
 
 impl SystemMenu {
     fn new(
         shell: Entity<ShellApp>,
         notifications: bool,
-        origin: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+        motion: emerge::Emerge,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -339,7 +512,8 @@ impl SystemMenu {
             shell,
             focus,
             showing_notifications: notifications,
-            motion: emerge::Emerge::new(origin),
+            motion,
+            page_motion: emerge::Emerge::settled(),
             _observe_shell: observe_shell,
         }
     }
@@ -471,6 +645,183 @@ impl SystemMenu {
             .child(list)
     }
 
+    fn shortcuts_and_tray(&self, tokens: &Tokens, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let (_, ink, _) = materials::frost_palette(tokens);
+        let shell = self.shell.read(cx);
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for (id, label, symbol) in [
+            ("settings", "Settings", IconName::Settings),
+            ("diagnostics", "Diagnostics", IconName::Info),
+            ("clipboard", "Clipboard history", IconName::Clipboard),
+        ] {
+            if id == "clipboard" && !shell.clipboard_history_enabled() {
+                continue;
+            }
+            row = row.child(
+                materials::control(id, tokens, ControlState::Resting)
+                    .aria_label(label)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let shell = view.shell.clone();
+                        cx.defer(move |cx| {
+                            shell.update(cx, |shell, cx| match id {
+                                "settings" => {
+                                    shell.toggle_settings(cx);
+                                }
+                                "diagnostics" => shell.toggle_diagnostics(cx),
+                                _ => shell.toggle_clipboard_history(None, cx),
+                            })
+                        });
+                    }))
+                    .child(icon(symbol, ink)),
+            );
+        }
+        if shell.shell_config.shell.show_tray {
+            for entry in shell.tray_dock.trays().filter(|entry| entry.visible) {
+                let identity = entry.identity();
+                let title = entry
+                    .title
+                    .as_ref()
+                    .or(entry.tooltip.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| identity.bus_name.clone());
+                let image = tray_icon(shell, entry, ink);
+                let menu_only = entry.menu_only;
+                let right = identity.clone();
+                row = row.child(
+                    materials::control(
+                        format!("tray-{}{}", identity.bus_name, identity.object_path),
+                        tokens,
+                        ControlState::Resting,
+                    )
+                    .aria_label(title.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.shell.update(cx, |shell, cx| {
+                            if menu_only {
+                                shell.request_tray_menu(identity.clone(), Vec::new());
+                            } else {
+                                shell.activate_tray_item(identity.clone());
+                            }
+                            cx.notify();
+                        });
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, _, _, cx| {
+                            view.shell.update(cx, |shell, cx| {
+                                shell.request_tray_menu(right.clone(), Vec::new());
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .child(image),
+                );
+            }
+        }
+        row
+    }
+
+    fn tray_menu(&self, tokens: &Tokens, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let shell = self.shell.read(cx);
+        let Some(menu) = &shell.tray_menu else {
+            return div();
+        };
+        let identity = menu.identity.clone();
+        let parents = menu.parents.clone();
+        let history = parents.clone();
+        let back = identity.clone();
+        let (_, ink, secondary) = materials::frost_palette(tokens);
+        let mut list = div()
+            .id("tray-menu-list")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                materials::control("tray-menu-back", tokens, ControlState::Resting)
+                    .child(icon(IconName::ArrowLeft, ink))
+                    .child("Back")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.shell.update(cx, |shell, cx| {
+                            let mut previous = history.clone();
+                            if previous.pop().is_some() {
+                                shell.request_tray_menu(back.clone(), previous);
+                            } else {
+                                shell.tray_menu = None;
+                            }
+                            cx.notify();
+                        });
+                    })),
+            );
+        match &menu.items {
+            None => list = list.child("Loading menu…"),
+            Some(Err(message)) => list = list.child(message.clone()),
+            Some(Ok(items)) if items.is_empty() => list = list.child("No menu entries"),
+            Some(Ok(items)) => {
+                for item in items {
+                    if item.separator {
+                        list = list.child(
+                            div()
+                                .h(px(1.))
+                                .flex_shrink_0()
+                                .bg(materials::bar_edge(tokens)),
+                        );
+                        continue;
+                    }
+                    let target = identity.clone();
+                    let path = parents.clone();
+                    let id = item.id;
+                    let submenu = item.submenu;
+                    let label = format!(
+                        "{}{}{}",
+                        match item.checked {
+                            Some(true) => "✓ ",
+                            Some(false) => "○ ",
+                            None => "",
+                        },
+                        item.label,
+                        if submenu { " ›" } else { "" }
+                    );
+                    let row = materials::control(
+                        format!("tray-menu-{id}"),
+                        tokens,
+                        ControlState::Resting,
+                    )
+                    .child(label);
+                    list = list.child(if item.enabled {
+                        row.on_click(cx.listener(move |view, _, _, cx| {
+                            view.shell.update(cx, |shell, cx| {
+                                if submenu {
+                                    let mut path = path.clone();
+                                    path.push(id);
+                                    shell.request_tray_menu(target.clone(), path);
+                                } else {
+                                    if let Some(worker) = &shell.tray_worker {
+                                        let _ = worker
+                                            .cmd_tx
+                                            .send(TrayCommand::Choose(target.clone(), id));
+                                    }
+                                    shell.tray_menu = None;
+                                }
+                                cx.notify();
+                            });
+                        }))
+                    } else {
+                        row.text_color(secondary).opacity(0.65)
+                    });
+                }
+            }
+        }
+        div().flex_1().min_h(px(0.)).flex().flex_col().child(list)
+    }
+
     fn system_status(&self, tokens: &Tokens, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         let shell = self.shell.read(cx);
         let config = &shell.shell_config.shell;
@@ -512,6 +863,18 @@ impl SystemMenu {
                         .child(layout)
                 })),
         )
+    }
+
+    fn network_status(&self, tokens: &Tokens, cx: &App) -> gpui_kit::Div {
+        let (symbol, label) = network_indicator(&self.shell.read(cx).network_status);
+        let secondary = materials::frost_palette(tokens).2;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(secondary)
+            .child(icon(symbol, secondary))
+            .child(div().min_w(px(0.)).truncate().child(label))
     }
 
     fn row(
@@ -600,20 +963,8 @@ impl Render for SystemMenu {
         let tokens = shell.tokens().clone();
         let time = shell.time().to_owned();
         let unread = shell.notification_unread_count();
-        if self
-            .motion
-            .take_finished_retraction(tokens.preferences.reduced_motion)
-        {
-            let handle = window.window_handle();
-            let shell = self.shell.clone();
-            cx.defer(move |cx| {
-                shell.update(cx, |shell, cx| {
-                    if shell.system_menu_window == Some(handle) {
-                        shell.close_system_menu(cx);
-                    }
-                })
-            });
-        }
+        let showing_tray = shell.tray_menu.is_some();
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let showing_notifications = self.showing_notifications;
         let controls = [Control::Volume, Control::Brightness]
@@ -663,7 +1014,7 @@ impl Render for SystemMenu {
                                 time
                             }),
                     )
-                    .child(
+                    .child(emerge::trigger(
                         materials::control(
                             "toggle-system-notifications",
                             &tokens,
@@ -675,11 +1026,6 @@ impl Render for SystemMenu {
                         } else {
                             format!("Notifications, {unread} unread")
                         })
-                        .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, _, cx| {
-                            view.showing_notifications = !view.showing_notifications;
-                            view.motion = emerge::Emerge::new(Some(event.position()));
-                            cx.notify();
-                        }))
                         .child(icon(
                             if showing_notifications {
                                 IconName::ArrowLeft
@@ -691,7 +1037,14 @@ impl Render for SystemMenu {
                         .children(
                             (!showing_notifications && unread > 0).then(|| unread.to_string()),
                         ),
-                    )
+                        cx,
+                        |view, bounds, _, cx| {
+                            let origin = view.motion.local_origin(bounds.center());
+                            view.showing_notifications = !view.showing_notifications;
+                            view.page_motion = emerge::Emerge::new(Some(origin));
+                            cx.notify();
+                        },
+                    ))
                     .child(
                         materials::control("close-system-menu", &tokens, ControlState::Resting)
                             .aria_label("Close system menu")
@@ -702,7 +1055,10 @@ impl Render for SystemMenu {
             .when(showing_notifications, |menu| {
                 menu.child(self.notifications(&tokens, cx))
             })
-            .when(!showing_notifications, |menu| {
+            .when(!showing_notifications && showing_tray, |menu| {
+                menu.child(self.tray_menu(&tokens, cx))
+            })
+            .when(!showing_notifications && !showing_tray, |menu| {
                 menu.child(
                     div()
                         .flex()
@@ -720,6 +1076,8 @@ impl Render for SystemMenu {
                         .map(|control| self.row(*control, &tokens, cx)),
                 )
                 .children(self.system_status(&tokens, cx))
+                .child(self.network_status(&tokens, cx))
+                .child(self.shortcuts_and_tray(&tokens, cx))
                 .children((!controls.is_empty()).then(|| {
                     div()
                         .text_color(secondary)
@@ -727,13 +1085,33 @@ impl Render for SystemMenu {
                         .child("Scroll over a control to adjust it")
                 }))
             });
-        self.motion.panel(window, &tokens, content)
+        let page_size = self.motion.content_size(window.viewport_size());
+        let (content, outline) = self.page_motion.page(window, &tokens, page_size, content);
+        self.motion
+            .panel_with_page(window, &tokens, content, outline)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjustment_feedback_expires_independently_and_restarts_on_change() {
+        let mut feedback = ControlFeedback::default();
+        let now = Instant::now();
+        let shortly_after = now + Duration::from_millis(300);
+        feedback.show_volume(now);
+        feedback.show_brightness(shortly_after);
+        assert!(!feedback.expire(now));
+        feedback.show_volume(shortly_after + Duration::from_millis(300));
+        assert!(!feedback.expire(now + OSD_DURATION));
+        assert!(feedback.expire(shortly_after + OSD_DURATION));
+        assert!(feedback.volume.is_some());
+        assert!(feedback.brightness.is_none());
+        assert!(feedback.expire(shortly_after + OSD_DURATION + Duration::from_millis(300)));
+        assert!(feedback.volume.is_none());
+    }
     use gpui_kit::point;
 
     #[test]
