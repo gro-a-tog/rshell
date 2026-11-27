@@ -1,7 +1,6 @@
 //! Noninteractive tooltip surfaces below the top bar.
 
 use super::*;
-use crate::services::popup_blur::{Placement, PopupBlur, rounded_region};
 use gpui_kit::{Div, Pixels, Stateful};
 
 #[derive(Default)]
@@ -52,7 +51,6 @@ impl ShellApp {
             return;
         };
         let display_id = display.id();
-        let output = display.uuid().ok();
         let width = window.viewport_size().width;
         let x = window.mouse_position().x;
         self.bar_tooltip.target = Some(id);
@@ -105,31 +103,7 @@ impl ShellApp {
                         tokens: tokens.clone(),
                         label,
                         width: w,
-                        _blur: output
-                            .filter(|_| {
-                                materials::glass_window_background(&tokens)
-                                    == WindowBackgroundAppearance::Blurred
-                            })
-                            .and_then(|output| {
-                                let width = f32::from(w) as i32;
-                                let blur = PopupBlur::start(Placement {
-                                    output,
-                                    x: f32::from(left) as i32,
-                                    y: f32::from(top) as i32,
-                                    width,
-                                    height: 30,
-                                })
-                                .ok()?;
-                                let mut region = Vec::new();
-                                rounded_region(
-                                    width,
-                                    30,
-                                    materials::radius(MaterialType::Frost, &tokens) as i32,
-                                    |x, y, w, h| region.push((x, y, w, h)),
-                                );
-                                blur.set_region(region);
-                                Some(blur)
-                            }),
+                        layer: true,
                     })
                 }) {
                     shell.update(cx, |shell, _| {
@@ -146,11 +120,19 @@ struct Tooltip {
     tokens: Tokens,
     label: String,
     width: Pixels,
-    _blur: Option<PopupBlur>,
+    layer: bool,
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.layer {
+            let size = window.viewport_size();
+            if size.width <= self.width && size.height <= px(30.) {
+                materials::set_frost_backdrop(window, &self.tokens);
+            } else {
+                window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+            }
+        }
         let (tint, ink, _) = materials::frost_palette(&self.tokens);
         div()
             .w(self.width)
@@ -168,4 +150,16 @@ impl Render for Tooltip {
             .border_color(materials::bar_edge(&self.tokens))
             .child(div().min_w(px(0.)).truncate().child(self.label.clone()))
     }
+}
+
+/// A tooltip drawn inside an existing frost panel.
+pub(super) fn inline(label: String, tokens: &Tokens, cx: &mut App) -> gpui_kit::AnyView {
+    let width = px((24. + label.chars().count() as f32 * 7.).clamp(56., 280.));
+    cx.new(|_| Tooltip {
+        tokens: tokens.clone(),
+        label,
+        width,
+        layer: false,
+    })
+    .into()
 }

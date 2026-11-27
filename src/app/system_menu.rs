@@ -663,8 +663,9 @@ impl SystemMenu {
             row = row.child(
                 materials::control(id, tokens, ControlState::Resting)
                     .aria_label(label)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    .tooltip({
+                        let tokens = tokens.clone();
+                        move |_, cx| super::bar_tooltip::inline(label.into(), &tokens, cx)
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let shell = view.shell.clone();
@@ -700,8 +701,9 @@ impl SystemMenu {
                         ControlState::Resting,
                     )
                     .aria_label(title.clone())
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    .tooltip({
+                        let tokens = tokens.clone();
+                        move |_, cx| super::bar_tooltip::inline(title.clone(), &tokens, cx)
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.shell.update(cx, |shell, cx| {

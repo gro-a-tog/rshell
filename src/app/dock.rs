@@ -149,8 +149,9 @@ impl Render for Dock {
                 .size(px(TILE_WIDTH as f32))
                 .justify_center()
                 .aria_label(name)
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                .tooltip({
+                    let tokens = tokens.clone();
+                    move |_, cx| super::bar_tooltip::inline(tooltip.clone(), &tokens, cx)
                 })
                 .on_click(cx.listener(move |_, _, _, cx| {
                     app.update(cx, |shell, cx| {
@@ -175,8 +176,9 @@ impl Render for Dock {
                     .justify_center()
                     .aria_label("Apps")
                     .when(!shell.launcher_visible(), |button| {
-                        button.tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx)
+                        let tokens = tokens.clone();
+                        button.tooltip(move |_, cx| {
+                            super::bar_tooltip::inline("Apps".into(), &tokens, cx)
                         })
                     })
                     .child(system_menu::icon(IconName::Grid2x2, ink).size(px(22.))),
