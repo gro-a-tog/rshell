@@ -283,7 +283,7 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
         Event::MonitorRemoved { name } => {
             state.remove_output(&OutputIdentity::new(name.clone()));
         }
-        Event::WorkspaceDragStarted | Event::WorkspaceDragEnded => {}
+        Event::WorkspaceDragStarted { .. } | Event::WorkspaceDragEnded { .. } => {}
         Event::ConfigReloaded => {
             // Monitor geometry is reconciled from a fresh compositor snapshot.
         }

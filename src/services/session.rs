@@ -91,11 +91,19 @@ fn resolve_dispatch_syntax(paths: &SocketPaths, known: &AtomicU8) -> DispatchSyn
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
     /// A new connection exists. The view resets compositor state on a new id.
-    Connected { session: u64 },
+    Connected {
+        session: u64,
+    },
     /// The first confirmed picture of the new connection.
-    Snapshot { session: u64, snapshot: Snapshot },
+    Snapshot {
+        session: u64,
+        snapshot: Snapshot,
+    },
     /// One compositor event that followed the snapshot.
-    Event { session: u64, event: Event },
+    Event {
+        session: u64,
+        event: Event,
+    },
     /// The connection ended. `retrying` says whether another attempt follows.
     Disconnected {
         session: u64,
@@ -122,6 +130,10 @@ pub enum SessionUpdate {
         session: u64,
         drag: u64,
         rectangles: Vec<hyprland::WorkspaceRectangle>,
+    },
+    WorkspaceDropFailed {
+        session: u64,
+        reason: String,
     },
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
@@ -161,6 +173,19 @@ enum Command {
     },
     RefreshMonitors {
         session: u64,
+    },
+    ShrinkDragWindow {
+        session: u64,
+        drag: u64,
+        address: String,
+    },
+    RestoreDragWindow {
+        drag: u64,
+    },
+    DropWindow {
+        session: u64,
+        address: String,
+        workspace: WorkspaceId,
     },
     RefreshDragLayout {
         session: u64,
@@ -279,6 +304,42 @@ impl Session {
         self.try_send(Command::FocusWorkspace {
             session,
             action,
+            workspace,
+        })
+    }
+
+    pub fn set_drag_shrunk(
+        &self,
+        session: u64,
+        drag: u64,
+        address: Option<String>,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(match address {
+            Some(address) => Command::ShrinkDragWindow {
+                session,
+                drag,
+                address,
+            },
+            None => Command::RestoreDragWindow { drag },
+        })
+    }
+
+    pub fn restore_drag_window(&self, drag: u64) -> impl Future<Output = ()> + use<> {
+        let commands = self.commands.clone();
+        async move {
+            let _ = commands.send(Command::RestoreDragWindow { drag }).await;
+        }
+    }
+
+    pub fn drop_window(
+        &self,
+        session: u64,
+        address: String,
+        workspace: WorkspaceId,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::DropWindow {
+            session,
+            address,
             workspace,
         })
     }
@@ -544,6 +605,7 @@ fn command_worker(
     current_session: Arc<AtomicU64>,
     dispatch_syntax: Arc<AtomicU8>,
 ) {
+    let mut drag_resize = None;
     loop {
         let Ok(command) = commands.recv_blocking() else {
             return;
@@ -626,6 +688,56 @@ fn command_worker(
                     .is_err()
                 {
                     return;
+                }
+            }
+            Command::ShrinkDragWindow {
+                session,
+                drag,
+                address,
+            } => {
+                if live == session
+                    && drag_resize.is_none()
+                    && let Some(paths) = config.paths.as_ref()
+                    && resolve_dispatch_syntax(paths, &dispatch_syntax) == DispatchSyntax::Lua
+                {
+                    match hyprland::DragResize::start(paths, &address) {
+                        Ok(resize) => drag_resize = resize.map(|resize| (drag, resize)),
+                        Err(error) => eprintln!("rshell: could not shrink drag window: {error}"),
+                    }
+                }
+            }
+            Command::RestoreDragWindow { drag } => {
+                if drag_resize
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == drag)
+                {
+                    drop(drag_resize.take());
+                }
+            }
+            Command::DropWindow {
+                session,
+                address,
+                workspace,
+            } => {
+                drop(drag_resize.take());
+                if live == session
+                    && let Some(paths) = config.paths.as_ref()
+                {
+                    let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
+                    if let Err(error) = hyprland::move_window_to_workspace(
+                        paths,
+                        &address,
+                        workspace.value(),
+                        syntax,
+                    ) && updates
+                        .send_blocking(SessionUpdate::WorkspaceDropFailed {
+                            session,
+                            reason: error.to_string(),
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
             }
             Command::RefreshDragLayout { session, drag } => {
@@ -805,7 +917,9 @@ mod tests {
                                 } else {
                                     r#"{"id":1,"name":"1"}"#
                                 };
-                                format!(r#"[{{"address":"0xabc","workspace":{workspace}}}]"#)
+                                format!(
+                                    r#"[{{"address":"0xabc","workspace":{workspace},"size":[1000,600],"floating":true}}]"#
+                                )
                             }
                             "j/clients" => CLIENTS.to_owned(),
                             "j/devices" if switched => {
@@ -821,6 +935,9 @@ mod tests {
                                 r#"{"address":"0xabc","workspace":{"id":1,"name":"1"}}"#.to_owned()
                             }
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
+                            request if request.starts_with("dispatch hl.dsp.window.resize(") => {
+                                "ok".to_owned()
+                            }
                             request if request.starts_with("dispatch hl.dsp.window.move(") => {
                                 minimized = request.contains("special:rshell-minimized");
                                 "ok".to_owned()
@@ -1246,6 +1363,34 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn drag_resize_restores_size_before_the_window_moves() {
+        let fixture = Fixture::start_with_options("0.57.1", false, true);
+        let paths = fixture.paths();
+        let resized = hyprland::DragResize::start(&paths, "0xabc")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.next_request(), "j/clients");
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" })"#
+        );
+
+        drop(resized);
+        assert_eq!(fixture.next_request(), "j/clients");
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.resize({ x = 1000, y = 600, window = "address:0xabc" })"#
+        );
+
+        hyprland::move_window_to_workspace(&paths, "0xabc", 2, DispatchSyntax::Lua).unwrap();
+        assert_eq!(fixture.next_request(), "j/clients");
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.move({ workspace = "2", window = "address:0xabc", follow = false })"#
+        );
     }
 
     #[test]

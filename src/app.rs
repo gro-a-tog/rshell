@@ -2821,12 +2821,12 @@ impl ShellApp {
                 }
 
                 match &event {
-                    crate::services::hyprland::Event::WorkspaceDragStarted => {
-                        self.show_workspace_drag(session, cx);
+                    crate::services::hyprland::Event::WorkspaceDragStarted { address } => {
+                        self.show_workspace_drag(session, address.clone(), cx);
                         return;
                     }
-                    crate::services::hyprland::Event::WorkspaceDragEnded => {
-                        self.close_workspace_drag(cx);
+                    crate::services::hyprland::Event::WorkspaceDragEnded { position } => {
+                        self.finish_workspace_drag(session, *position, cx);
                         return;
                     }
                     crate::services::hyprland::Event::ConfigReloaded
@@ -2891,7 +2891,13 @@ impl ShellApp {
                 if self.availability.is_runtime_session(session)
                     && self.workspace_drag.accepts(drag)
                 {
-                    self.workspace_drag.rectangles = rectangles;
+                    self.update_drag_rectangles(rectangles, cx);
+                    cx.notify();
+                }
+            }
+            SessionUpdate::WorkspaceDropFailed { session, reason } => {
+                if self.availability.is_runtime_session(session) {
+                    self.osd.set(format!("Could not move window: {reason}"));
                     cx.notify();
                 }
             }

@@ -1,8 +1,10 @@
 //! Input-transparent workspace thumbnails shown during a compositor drag.
 
 use super::*;
-use crate::services::hyprland::WorkspaceRectangle;
-use std::time::Instant;
+use crate::capture::frame_to_thumbnail;
+use crate::services::hyprland::{self, WorkspaceRectangle};
+use gpui_kit::RenderImage;
+use std::{sync::Arc, time::Instant};
 
 const PANE_HEIGHT_RATIO: f32 = 0.20;
 const CARD_ASPECT_RATIO: f32 = 1.6;
@@ -15,7 +17,15 @@ pub(super) struct WorkspaceDrag {
     generation: u64,
     pending: Option<DeferredWindowRequest>,
     window: Option<AnyWindowHandle>,
-    pub(super) rectangles: Vec<WorkspaceRectangle>,
+    rectangles: Vec<WorkspaceRectangle>,
+    images: HashMap<String, Arc<RenderImage>>,
+    address: Option<String>,
+    origin: Option<[f32; 2]>,
+    pointer: Option<[f32; 2]>,
+    pane_size: [f32; 2],
+    requested_shrink: bool,
+    started: Option<Instant>,
+    cards: Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)>,
 }
 
 impl WorkspaceDrag {
@@ -25,7 +35,12 @@ impl WorkspaceDrag {
 }
 
 impl ShellApp {
-    pub(super) fn show_workspace_drag(&mut self, session: u64, cx: &mut Context<Self>) {
+    pub(super) fn show_workspace_drag(
+        &mut self,
+        session: u64,
+        address: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.workspace_drag.accepts(self.workspace_drag.generation) {
             return;
         }
@@ -45,6 +60,26 @@ impl ShellApp {
         if self.state().workspace_count() == 0 || width <= 2. * PADDING || height <= 2. * PADDING {
             return;
         }
+        let cards = card_layout(
+            width,
+            height,
+            self.state()
+                .workspaces()
+                .map(|workspace| workspace.id())
+                .collect(),
+        );
+        let origin = self
+            .output_router
+            .outputs()
+            .find(|route| target.monitor_name.as_deref() == Some(route.name()))
+            .and_then(|route| route.origin());
+        let display_id = target.display_id;
+        self.workspace_drag.address = address;
+        let started = Instant::now();
+        self.workspace_drag.started = (!self.tokens.preferences.reduced_motion).then_some(started);
+        self.workspace_drag.pane_size = [width, height];
+        self.workspace_drag.origin = origin;
+        self.workspace_drag.cards = cards;
         let request = DeferredWindowRequest::new();
         self.workspace_drag.generation = self.workspace_drag.generation.wrapping_add(1);
         let generation = self.workspace_drag.generation;
@@ -54,7 +89,7 @@ impl ShellApp {
                 gpui_kit::point(px(0.), px(0.)),
                 size(px(width), px(height)),
             ))),
-            display_id: Some(target.display_id),
+            display_id: Some(display_id),
             titlebar: None,
             focus: false,
             window_background: WindowBackgroundAppearance::Transparent,
@@ -82,7 +117,7 @@ impl ShellApp {
                     shell,
                     width,
                     height,
-                    started: Instant::now(),
+                    started,
                 })
             },
             |shell, handle| {
@@ -92,6 +127,51 @@ impl ShellApp {
             |shell| shell.workspace_drag.pending = None,
         );
         let _ = self.session.refresh_drag_layout(session, generation);
+        if let Some(paths) = hyprland::SocketPaths::from_env() {
+            cx.spawn(async move |shell, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(32))
+                        .await;
+                    let paths = paths.clone();
+                    let pointer = cx
+                        .background_executor()
+                        .spawn(async move { hyprland::cursor_position(&paths).ok() })
+                        .await;
+                    let active = shell.update(cx, |shell, cx| {
+                        if !shell.workspace_drag.accepts(generation) {
+                            return false;
+                        }
+                        let pointer = shell.workspace_drag.local_point(pointer);
+                        let drag = &mut shell.workspace_drag;
+                        let shrink = drag.address.is_some()
+                            && pointer.is_some_and(|[x, y]| {
+                                (0. ..drag.pane_size[0]).contains(&x)
+                                    && (0. ..drag.pane_size[1]).contains(&y)
+                            });
+                        if drag.requested_shrink != shrink {
+                            let address = if shrink { drag.address.clone() } else { None };
+                            if shell
+                                .session
+                                .set_drag_shrunk(session, generation, address)
+                                .is_ok()
+                            {
+                                drag.requested_shrink = shrink;
+                            }
+                        }
+                        if shell.workspace_drag.pointer != pointer {
+                            shell.workspace_drag.pointer = pointer;
+                            cx.notify();
+                        }
+                        true
+                    });
+                    if !matches!(active, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     pub(super) fn close_workspace_drag(&mut self, cx: &mut Context<Self>) {
@@ -101,8 +181,200 @@ impl ShellApp {
         if let Some(handle) = self.workspace_drag.window.take() {
             self.remove_popup(handle, cx);
         }
+        if self.workspace_drag.requested_shrink {
+            let generation = self.workspace_drag.generation;
+            if self.session.set_drag_shrunk(0, generation, None)
+                == Err(crate::services::session::CommandQueueError::Full)
+            {
+                cx.background_executor()
+                    .spawn(self.session.restore_drag_window(generation))
+                    .detach();
+            }
+            self.workspace_drag.requested_shrink = false;
+        }
         self.workspace_drag.rectangles.clear();
+        self.workspace_drag.cards.clear();
+        self.workspace_drag.address = None;
+        self.workspace_drag.pointer = None;
+        for (_, image) in self.workspace_drag.images.drain() {
+            cx.drop_image(image, None);
+        }
     }
+
+    pub(super) fn finish_workspace_drag(
+        &mut self,
+        session: u64,
+        position: Option<[f32; 2]>,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = &self.workspace_drag;
+        if drag.window.is_some()
+            && let Some(address) = drag.address.clone()
+            && let Some(point) = drag.local_point(position)
+            && let Some(workspace) = drag.hit(point)
+            && self.state().has_workspace(workspace)
+            && self
+                .state()
+                .window(&WindowId::new(address.clone()))
+                .is_some_and(|window| window.workspace() != Some(workspace))
+            && let Err(error) = self.session.drop_window(session, address, workspace)
+        {
+            self.osd.set(format!("Could not move window: {error}"));
+        }
+        self.close_workspace_drag(cx);
+    }
+
+    pub(super) fn update_drag_rectangles(
+        &mut self,
+        rectangles: Vec<WorkspaceRectangle>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.workspace_drag.generation;
+        let mut addresses: Vec<_> = self.workspace_drag.address.iter().cloned().collect();
+        for rect in &rectangles {
+            if addresses.len() == 12 {
+                break;
+            }
+            if !addresses.contains(&rect.address) {
+                addresses.push(rect.address.clone());
+            }
+        }
+        self.workspace_drag.rectangles = rectangles;
+        cx.notify();
+        // Keep the number of compositor capture sessions bounded. Each worker
+        // stops after the first frame, and all workers stop when the drag ends.
+        cx.spawn(async move |shell, cx| {
+            let mut pending = Vec::new();
+            for address in addresses {
+                let Some(window) = address
+                    .strip_prefix("0x")
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                else {
+                    continue;
+                };
+                if let Ok((controller, frames, statuses)) =
+                    CaptureController::start(CaptureOptions {
+                        target_address: Some(window),
+                        ..Default::default()
+                    })
+                {
+                    pending.push((address, controller, frames, statuses));
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !pending.is_empty() && Instant::now() < deadline {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                let mut ready = Vec::new();
+                pending.retain(|(address, _, frames, statuses)| {
+                    if let Ok(frame) = frames.try_recv() {
+                        ready.push((address.clone(), frame));
+                        return false;
+                    }
+                    !statuses.try_iter().any(|status| {
+                        matches!(
+                            status,
+                            CaptureStatus::Unavailable { .. }
+                                | CaptureStatus::Error(_)
+                                | CaptureStatus::SourceClosed
+                        )
+                    })
+                });
+                let images = if ready.is_empty() {
+                    Vec::new()
+                } else {
+                    cx.background_executor()
+                        .spawn(async move {
+                            ready
+                                .into_iter()
+                                .filter_map(|(address, frame)| {
+                                    frame_to_thumbnail(&frame)
+                                        .ok()
+                                        .map(|image| (address, image))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await
+                };
+                let result = shell.update(cx, |shell, cx| {
+                    if !shell.workspace_drag.accepts(generation) {
+                        return false;
+                    }
+                    if !images.is_empty() {
+                        shell.workspace_drag.images.extend(images);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl WorkspaceDrag {
+    fn local_point(&self, point: Option<[f32; 2]>) -> Option<[f32; 2]> {
+        let [x, y] = point?;
+        let [left, top] = self.origin?;
+        Some([x - left, y - top])
+    }
+
+    fn hit(&self, [x, y]: [f32; 2]) -> Option<WorkspaceId> {
+        if !(0. ..self.pane_size[1]).contains(&y) {
+            return None;
+        }
+        let offset = self.started.map_or(0., |started| {
+            slide_offset(self.pane_size[1], slide_progress(started))
+        });
+        self.cards
+            .iter()
+            .find(|(_, card)| card.contains(&gpui_kit::point(px(x), px(y - offset))))
+            .map(|(id, _)| *id)
+    }
+}
+
+fn slide_progress(started: Instant) -> f32 {
+    (started.elapsed().as_secs_f32() / MOTION_SECONDS).min(1.)
+}
+
+fn slide_offset(height: f32, progress: f32) -> f32 {
+    -height * (1. - progress).powi(3)
+}
+
+fn card_layout(
+    width: f32,
+    height: f32,
+    ids: Vec<WorkspaceId>,
+) -> Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)> {
+    let (w, h) = thumbnail_size(width, height, ids.len());
+    if w <= 0. || h <= 0. {
+        return Vec::new();
+    }
+    let columns = (((width - 2. * PADDING + GAP + 0.01) / (w + GAP)).floor() as usize).max(1);
+    let rows = ids.len().div_ceil(columns);
+    let top = (height - (rows as f32 * (h + GAP) - GAP)) / 2.;
+    ids.chunks(columns)
+        .enumerate()
+        .flat_map(|(row, ids)| {
+            let left = (width - (ids.len() as f32 * (w + GAP) - GAP)) / 2.;
+            ids.iter().enumerate().map(move |(column, id)| {
+                (
+                    *id,
+                    Bounds::new(
+                        gpui_kit::point(
+                            px(left + column as f32 * (w + GAP)),
+                            px(top + row as f32 * (h + GAP)),
+                        ),
+                        size(px(w), px(h)),
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
 fn thumbnail_size(width: f32, height: f32, count: usize) -> (f32, f32) {
@@ -136,33 +408,43 @@ impl Render for DragStrip {
         let progress = if tokens.preferences.reduced_motion {
             1.0
         } else {
-            (self.started.elapsed().as_secs_f32() / MOTION_SECONDS).min(1.0)
+            slide_progress(self.started)
         };
         if progress < 1.0 {
             window.request_animation_frame();
         }
-        let (card_width, card_height) =
-            thumbnail_size(self.width, self.height, state.workspace_count());
-        let vertical_offset = -self.height * (1.0 - progress).powi(3);
+        let drag = &shell.workspace_drag;
+        let vertical_offset = slide_offset(self.height, progress);
+        if progress == 1. {
+            window.set_background_appearance(materials::glass_window_background(tokens));
+        }
+        let mut bar_fill = tint;
+        bar_fill.a = 1.;
         let mut pane = div()
             .absolute()
             .top(px(vertical_offset))
             .left_0()
             .w(px(self.width))
             .h(px(self.height))
-            .p(px(PADDING))
             .bg(tint)
             .border_b_1()
             .border_color(materials::bar_edge(tokens))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .content_center()
-            .justify_center()
-            .gap(px(GAP));
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(top_bar::BAR_HEIGHT))
+                    .bg(bar_fill),
+            );
 
-        for workspace in state.workspaces() {
-            let id = workspace.id();
+        let hovered = drag.pointer.and_then(|point| drag.hit(point));
+        for (id, card) in &drag.cards {
+            let id = *id;
+            let Some(workspace) = state.workspace(id) else {
+                continue;
+            };
             let label = workspace
                 .name()
                 .map(str::to_owned)
@@ -189,19 +471,31 @@ impl Render for DragStrip {
                         .text_color(secondary)
                         .text_size(px(6.))
                         .overflow_hidden()
-                        .child(div().truncate().child(rect.title.clone())),
+                        .when_some(drag.images.get(&rect.address).cloned(), |tile, image| {
+                            tile.child(
+                                img(gpui_kit::ImageSource::Render(image))
+                                    .size_full()
+                                    .object_fit(gpui_kit::ObjectFit::Fill),
+                            )
+                        })
+                        .when(!drag.images.contains_key(&rect.address), |tile| {
+                            tile.child(div().truncate().child(rect.title.clone()))
+                        }),
                 );
             }
             pane = pane.child(
                 div()
-                    .w(px(card_width))
-                    .h(px(card_height))
+                    .absolute()
+                    .left(card.origin.x)
+                    .top(card.origin.y)
+                    .w(card.size.width)
+                    .h(card.size.height)
                     .flex()
                     .flex_col()
                     .bg(gpui_kit::rgba(0xffffff16))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(if active {
+                    .border_color(if hovered == Some(id) || active {
                         materials::focus_color(tokens)
                     } else {
                         materials::bar_edge(tokens)
@@ -218,6 +512,33 @@ impl Render for DragStrip {
                     ),
             );
         }
+        if let Some([x, y]) = drag.pointer
+            && (0. ..self.width).contains(&x)
+            && (0. ..self.height).contains(&y)
+            && let Some(address) = &drag.address
+        {
+            let preview = div()
+                .absolute()
+                .left(px((x + 12.).min((self.width - 106.).max(0.))))
+                .top(px(
+                    (y - vertical_offset + 10.).min((self.height - 70.).max(0.))
+                ))
+                .w(px(100.))
+                .h(px(64.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(materials::focus_color(tokens))
+                .bg(materials::to_rgba(tokens.paper.background))
+                .overflow_hidden()
+                .when_some(drag.images.get(address).cloned(), |preview, image| {
+                    preview.child(
+                        img(gpui_kit::ImageSource::Render(image))
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    )
+                });
+            pane = pane.child(preview);
+        }
         div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
@@ -230,6 +551,26 @@ impl Render for DragStrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_uses_the_cards_on_the_bar_output_and_excludes_gaps() {
+        let ids = [WorkspaceId::new(1), WorkspaceId::new(2)];
+        let drag = WorkspaceDrag {
+            cards: card_layout(1200., 180., ids.to_vec()),
+            origin: Some([-1200., 200.]),
+            pane_size: [1200., 180.],
+            ..Default::default()
+        };
+        let card = drag.cards[1].1;
+        let x = f32::from(card.origin.x);
+        let y = f32::from(card.origin.y);
+        assert_eq!(
+            drag.hit(drag.local_point(Some([x - 1199., y + 201.])).unwrap()),
+            Some(ids[1])
+        );
+        assert_eq!(drag.hit([x - GAP / 2., y + 1.]), None);
+        assert_eq!(drag.hit([x + 1., 181.]), None);
+    }
 
     #[test]
     fn thumbnails_share_the_pane_and_wrap_when_needed() {

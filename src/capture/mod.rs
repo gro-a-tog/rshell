@@ -446,6 +446,25 @@ pub fn open(
 pub(crate) fn frame_to_render_image(
     frame: &CapturedFrame,
 ) -> Result<Arc<gpui_kit::RenderImage>, String> {
+    let image = captured_pixels(frame)?;
+    Ok(Arc::new(gpui_kit::RenderImage::new(vec![Frame::new(
+        image,
+    )])))
+}
+
+pub(crate) fn frame_to_thumbnail(
+    frame: &CapturedFrame,
+) -> Result<Arc<gpui_kit::RenderImage>, String> {
+    let image = captured_pixels(frame)?;
+    let image = image::DynamicImage::ImageRgba8(image)
+        .thumbnail(256, 160)
+        .into_rgba8();
+    Ok(Arc::new(gpui_kit::RenderImage::new(vec![Frame::new(
+        image,
+    )])))
+}
+
+fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage, String> {
     let width = usize::try_from(frame.width).map_err(|_| "frame width does not fit usize")?;
     let height = usize::try_from(frame.height).map_err(|_| "frame height does not fit usize")?;
     let stride = usize::try_from(frame.stride).map_err(|_| "frame stride does not fit usize")?;
@@ -482,11 +501,8 @@ pub(crate) fn frame_to_render_image(
 
     // GPUI render images use BGRA byte order. Wayland ARGB8888 and XRGB8888
     // shared-memory buffers already use that byte order on little-endian hosts.
-    let image = RgbaImage::from_raw(width as u32, height as u32, pixels)
-        .ok_or_else(|| "failed to construct the GPUI render image".to_owned())?;
-    Ok(Arc::new(gpui_kit::RenderImage::new(vec![Frame::new(
-        image,
-    )])))
+    RgbaImage::from_raw(width as u32, height as u32, pixels)
+        .ok_or_else(|| "failed to construct the GPUI render image".to_owned())
 }
 
 #[cfg(test)]

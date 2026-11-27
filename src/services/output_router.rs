@@ -13,6 +13,7 @@ use crate::services::hyprland::Monitor;
 pub struct OutputRoute {
     name: String,
     focused: bool,
+    origin: Option<[f32; 2]>,
     logical_width: Option<f32>,
     logical_height: Option<f32>,
 }
@@ -28,6 +29,10 @@ impl OutputRoute {
     }
 
     /// The compositor's logical width, when a snapshot has supplied it.
+    pub fn origin(&self) -> Option<[f32; 2]> {
+        self.origin
+    }
+
     pub fn logical_width(&self) -> Option<f32> {
         self.logical_width
     }
@@ -51,6 +56,7 @@ impl OutputRouter {
             let route = OutputRoute {
                 name: monitor.name.clone(),
                 focused: monitor.focused,
+                origin: Some([monitor.x as f32, monitor.y as f32]),
                 logical_width: Some(logical_dimension(monitor.width, monitor.scale)),
                 logical_height: Some(logical_dimension(monitor.height, monitor.scale)),
             };
@@ -68,6 +74,7 @@ impl OutputRouter {
             OutputRoute {
                 name: name.to_owned(),
                 focused: false,
+                origin: None,
                 logical_width: None,
                 logical_height: None,
             },

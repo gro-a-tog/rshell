@@ -204,6 +204,7 @@ pub fn fetch_keyboard_layout(paths: &SocketPaths) -> Result<Option<KeyboardLayou
 /// A window rectangle in workspace coordinates, normalized to the output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceRectangle {
+    pub address: String,
     pub workspace: u64,
     pub position: [f32; 2],
     pub size: [f32; 2],
@@ -246,6 +247,7 @@ pub fn fetch_workspace_rectangles(
                 monitor.scale,
             )?;
             Some(WorkspaceRectangle {
+                address: valid_address(&client.address)?,
                 workspace,
                 position: [x.0, y.0],
                 size: [x.1, y.1],
@@ -360,6 +362,103 @@ fn valid_workspace_id(id: i64) -> Option<i64> {
     (id > 0).then_some(id)
 }
 
+fn parse_drag_position(value: &str) -> Option<[f32; 2]> {
+    let (x, y) = value.split_once(',')?;
+    let point = [x.parse::<f32>().ok()?, y.parse::<f32>().ok()?];
+    point.iter().all(|value| value.is_finite()).then_some(point)
+}
+
+pub fn cursor_position(paths: &SocketPaths) -> Result<[f32; 2], IpcError> {
+    #[derive(Deserialize)]
+    struct Cursor {
+        x: f32,
+        y: f32,
+    }
+    let Cursor { x, y } = query_json(paths, "cursorpos")?;
+    Ok([x, y])
+}
+
+/// A temporary resize of a floating window. The command worker owns this so
+/// leaving the drag area, dropping, or stopping the worker restores the size.
+pub struct DragResize {
+    paths: SocketPaths,
+    address: String,
+    original: [i64; 2],
+}
+
+impl DragResize {
+    pub fn start(paths: &SocketPaths, address: &str) -> Result<Option<Self>, IpcError> {
+        let address = valid_address(address)
+            .ok_or_else(|| IpcError::Protocol("invalid drag window address".to_owned()))?;
+        let clients: Vec<RawClient> = query_json(paths, "clients")?;
+        let Some(client) = clients
+            .iter()
+            .find(|window| window.address == address && window.floating)
+        else {
+            return Ok(None);
+        };
+        let [width, height] = client.size;
+        if width <= 0 || height <= 0 {
+            return Ok(None);
+        }
+        let scale = (220. / width as f64).min(145. / height as f64);
+        if scale >= 1. {
+            return Ok(None);
+        }
+        let resize = Self {
+            paths: paths.clone(),
+            address,
+            original: client.size,
+        };
+        resize.apply([
+            (width as f64 * scale).round().max(1.) as i64,
+            (height as f64 * scale).round().max(1.) as i64,
+        ])?;
+        Ok(Some(resize))
+    }
+
+    fn apply(&self, [width, height]: [i64; 2]) -> Result<(), IpcError> {
+        dispatch_window_command(
+            &self.paths,
+            &format!(
+                "dispatch hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"address:{}\" }})",
+                self.address
+            ),
+        )
+    }
+}
+
+impl Drop for DragResize {
+    fn drop(&mut self) {
+        // A native drag can put a temporarily floating tile back in its layout.
+        if let Ok(clients) = query_json::<Vec<RawClient>>(&self.paths, "clients")
+            && !clients
+                .iter()
+                .any(|window| window.address == self.address && window.floating)
+        {
+            return;
+        }
+        if let Err(error) = self.apply(self.original) {
+            eprintln!("rshell: could not restore drag window size: {error}");
+        }
+    }
+}
+
+pub fn move_window_to_workspace(
+    paths: &SocketPaths,
+    address: &str,
+    workspace: u64,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    let address = valid_address(address)
+        .ok_or_else(|| IpcError::Protocol("invalid drag window address".to_owned()))?;
+    let clients: Vec<RawClient> = query_json(paths, "clients")?;
+    if !clients.iter().any(|window| window.address == address) {
+        return Err(IpcError::Protocol("the dragged window closed".to_owned()));
+    }
+    dispatch_window_move(paths, &address, &workspace.to_string(), syntax)
+}
+
 /// A compositor window address.
 ///
 /// The JSON queries report the address with a `0x` prefix. The event stream
@@ -437,8 +536,12 @@ pub enum Event {
     },
     /// The compositor configuration changed. Monitor geometry may have changed.
     ConfigReloaded,
-    WorkspaceDragStarted,
-    WorkspaceDragEnded,
+    WorkspaceDragStarted {
+        address: Option<String>,
+    },
+    WorkspaceDragEnded {
+        position: Option<[f32; 2]>,
+    },
     FloatChanged {
         address: String,
         floating: bool,
@@ -602,8 +705,19 @@ pub fn parse_event(line: &str) -> Option<Event> {
             })
         }
         "configreloaded" => Some(Event::ConfigReloaded),
-        "custom" if payload == "rshell:workspace-drag:begin" => Some(Event::WorkspaceDragStarted),
-        "custom" if payload == "rshell:workspace-drag:end" => Some(Event::WorkspaceDragEnded),
+        "custom" => {
+            let payload = payload.strip_prefix("rshell:workspace-drag:")?;
+            let (phase, args) = payload.split_once(':').unwrap_or((payload, ""));
+            match phase {
+                "begin" => Some(Event::WorkspaceDragStarted {
+                    address: valid_address(args),
+                }),
+                "end" => Some(Event::WorkspaceDragEnded {
+                    position: parse_drag_position(args),
+                }),
+                _ => None,
+            }
+        }
         "changefloatingmode" => {
             let (address, floating) = payload.split_once(',')?;
             Some(Event::FloatChanged {
@@ -800,17 +914,17 @@ pub fn toggle_dock_window(
                 "no active numbered workspace to restore to".to_owned(),
             ));
         }
-        move_dock_window(paths, &address, &workspace.id.to_string(), syntax)?;
+        dispatch_window_move(paths, &address, &workspace.id.to_string(), syntax)?;
     } else {
         let focused: RawClient = query_json(paths, "activewindow")?;
         if valid_address(&focused.address).as_ref() == Some(&address) {
-            return move_dock_window(paths, &address, DOCK_MINIMIZED_WORKSPACE, syntax);
+            return dispatch_window_move(paths, &address, DOCK_MINIMIZED_WORKSPACE, syntax);
         }
     }
     dispatch_activate_window_compatible(paths, &address, syntax)
 }
 
-fn move_dock_window(
+fn dispatch_window_move(
     paths: &SocketPaths,
     address: &str,
     workspace: &str,
