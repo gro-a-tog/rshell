@@ -2,7 +2,7 @@
 
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
 
-use super::ShellApp;
+use super::{ShellApp, emerge};
 use crate::theme::materials;
 
 /// Settings panel surface.
@@ -36,6 +36,8 @@ pub(super) struct SettingsPanel {
     pub(super) pending: bool,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
+    motion: emerge::Emerge,
+    _key_subscription: gpui_kit::Subscription,
 }
 
 impl SettingsPanel {
@@ -46,6 +48,7 @@ impl SettingsPanel {
         settings: crate::services::wallpaper::WallpaperSettings,
         config: crate::services::shell_config::ShellConfig,
         tokens: crate::theme::Tokens,
+        motion: emerge::Emerge,
     ) -> Self {
         let static_path_state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
@@ -67,8 +70,20 @@ impl SettingsPanel {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(config.shell.bar_output.clone().unwrap_or_default())
         });
+        let popup = window.window_handle();
+        let key_shell = shell.clone();
+        let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == popup && event.keystroke.key.eq_ignore_ascii_case("escape")
+            {
+                let shell = key_shell.clone();
+                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_popup(popup, cx)));
+                cx.stop_propagation();
+            }
+        });
         Self {
             shell,
+            motion,
+            _key_subscription: key_subscription,
             tokens,
             static_path_state,
             slideshow_folder_state,
@@ -112,6 +127,12 @@ impl SettingsPanel {
     }
 }
 
+impl emerge::EmergeView for SettingsPanel {
+    fn motion(&mut self) -> &mut emerge::Emerge {
+        &mut self.motion
+    }
+}
+
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(path) = self.pending_browse_path.take() {
@@ -125,6 +146,7 @@ impl Render for SettingsPanel {
             });
         }
         let tokens = self.tokens.clone();
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (ink, secondary) = (
             materials::to_rgba(tokens.paper.text),
             materials::to_rgba(tokens.ink_secondary),
@@ -152,7 +174,7 @@ impl Render for SettingsPanel {
             SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
         };
 
-        div()
+        let content = div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
             .bg(materials::to_rgba(tokens.paper.background))
@@ -213,7 +235,8 @@ impl Render for SettingsPanel {
                     } else {
                         self.status.clone().unwrap_or_else(|| "Ready".to_owned())
                     }),
-            )
+            );
+        self.motion.panel(window, &tokens, content)
     }
 }
 

@@ -349,8 +349,8 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
 
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
-            shell.toggle_settings(cx);
-            shell.toggle_diagnostics(cx);
+            shell.dismiss_popup(shell.settings_window.unwrap(), cx);
+            shell.dismiss_popup(shell.diagnostics_window.unwrap(), cx);
             shell.toggle_launcher(None, cx);
             shell.toggle_clipboard_history(None, cx);
             shell.toggle_overview(None, cx);
