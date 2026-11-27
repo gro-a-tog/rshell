@@ -3403,7 +3403,6 @@ impl OverviewPanel {
         // Waiting for the first capture frame.
         div()
             .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
             .bg(tint)
             .rounded(corner)
             .border_1()
@@ -3428,7 +3427,10 @@ impl Render for OverviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.shell.read(cx).tokens().clone();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let content = self.content(&tokens, cx);
+        let content = div()
+            .size_full()
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .child(self.content(&tokens, cx));
         self.motion.panel(window, &tokens, content)
     }
 }
