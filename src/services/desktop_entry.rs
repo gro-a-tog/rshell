@@ -274,7 +274,7 @@ pub fn discover() -> Vec<DesktopEntry> {
             let Some(mut entry) = parse_desktop_file(&id, &body) else {
                 continue;
             };
-            if let Some(icon) = entry.icon.as_ref() {
+            for icon in entry.icon.iter().chain(std::iter::once(&entry.id)) {
                 let resolved = match icon_cache.get(icon) {
                     Some(path) => path.clone(),
                     None => {
@@ -283,7 +283,10 @@ pub fn discover() -> Vec<DesktopEntry> {
                         path
                     }
                 };
-                entry.icon_path = resolved;
+                if resolved.is_some() {
+                    entry.icon_path = resolved;
+                    break;
+                }
             }
             entry.desktop_file = Some(path);
             found.entry(id).or_insert(entry);
@@ -548,7 +551,10 @@ impl IconResolver {
             return None;
         }
 
-        let extensions = if direct.extension().is_some() {
+        let extensions = if matches!(
+            direct.extension().and_then(|ext| ext.to_str()),
+            Some("png" | "svg" | "xpm")
+        ) {
             vec![String::new()]
         } else {
             vec!["png".to_owned(), "svg".to_owned(), "xpm".to_owned()]
@@ -557,8 +563,22 @@ impl IconResolver {
         for theme in &self.themes {
             for root in &self.data_dirs {
                 for size in [
-                    "48x48", "32x32", "24x24", "22x22", "16x16", "scalable", "64x64", "128x128",
-                    "256x256", "512x512",
+                    "48x48",
+                    "32x32",
+                    "24x24",
+                    "22x22",
+                    "16x16",
+                    "scalable",
+                    "64x64",
+                    "128x128",
+                    "256x256",
+                    "512x512",
+                    "192x192",
+                    "96x96",
+                    "1024x1024",
+                    "48x48@2",
+                    "32x32@2",
+                    "scalable@2",
                 ] {
                     for extension in &extensions {
                         let file_name = if extension.is_empty() {
@@ -791,10 +811,10 @@ Terminal=false
             std::env::temp_dir().join(format!("rshell-icon-test-{}-{unique}", std::process::id()));
         let icon_dir = root.join("icons/hicolor/48x48/apps");
         fs::create_dir_all(&icon_dir).expect("create icon directory");
-        let icon = icon_dir.join("example-app.png");
+        let icon = icon_dir.join("org.example.App.png");
         fs::write(&icon, b"fixture").expect("write icon");
 
-        let resolved = resolve_icon_path_in("example-app", std::slice::from_ref(&root), None);
+        let resolved = resolve_icon_path_in("org.example.App", std::slice::from_ref(&root), None);
         fs::remove_dir_all(&root).expect("remove icon directory");
         assert_eq!(resolved, Some(icon));
     }

@@ -232,11 +232,14 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
             class,
             title,
         } => {
-            let workspace = workspace_id_from_name(workspace);
+            let workspace_id = workspace_id_from_name(workspace);
+            if let Some(id) = workspace_id {
+                ensure_workspace(state, id, workspace);
+            }
             let mut window = Window::new(
                 WindowId::new(address.clone()),
                 title.clone(),
-                workspace,
+                workspace_id,
                 None,
             );
             if !class.is_empty() {
@@ -255,6 +258,9 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
             let workspace = workspace
                 .and_then(workspace_id)
                 .or_else(|| workspace_id_from_name(workspace_name));
+            if let Some(id) = workspace {
+                ensure_workspace(state, id, workspace_name);
+            }
             state.set_window_workspace(&WindowId::new(address.clone()), workspace);
         }
         Event::WindowTitle { address, title } => {

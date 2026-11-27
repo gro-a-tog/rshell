@@ -1164,6 +1164,10 @@ impl ShellApp {
     /// The confirmed selection does not move here. It moves when the
     /// compositor reports the new active window.
     pub fn request_window(&mut self, id: WindowId) -> bool {
+        self.request_window_action(id, false)
+    }
+
+    fn request_window_action(&mut self, id: WindowId, toggle_dock: bool) -> bool {
         let Some(runtime_session) = self.availability.command_session() else {
             self.coordinator.record_failure(
                 Action::ActivateWindow(id.clone()),
@@ -1184,10 +1188,12 @@ impl ShellApp {
             }
         };
 
-        match self
-            .session
-            .activate_window(runtime_session, request.id, id.as_str().to_owned())
-        {
+        match self.session.activate_window(
+            runtime_session,
+            request.id,
+            id.as_str().to_owned(),
+            toggle_dock,
+        ) {
             Ok(()) => true,
             Err(error) => {
                 self.coordinator.apply_result(ActionResult::Failed {
@@ -1632,8 +1638,14 @@ impl ShellApp {
         let Some(app) = app else {
             return;
         };
-        if let Some(window) = app.windows.first() {
-            self.request_window(WindowId::new(window.address.clone()));
+        let focused = self.state().focused_window();
+        let target = app
+            .windows
+            .iter()
+            .find(|window| focused.is_some_and(|id| id.as_str() == window.address))
+            .or_else(|| app.windows.first());
+        if let Some(window) = target {
+            self.request_window_action(WindowId::new(window.address.clone()), true);
             return;
         }
         if let Some(entry) = &app.desktop_entry {
@@ -2766,7 +2778,17 @@ impl ShellApp {
                     _ => false,
                 };
 
+                let previous_workspace = self.state().active_workspace();
                 apply_event(self.coordinator.state_mut(), &event);
+                if matches!(
+                    event,
+                    crate::services::hyprland::Event::WorkspaceActivated { .. }
+                        | crate::services::hyprland::Event::FocusedMonitor { .. }
+                ) && let Some(workspace) = self.state().active_workspace()
+                    && Some(workspace) != previous_workspace
+                {
+                    let _ = self.session.refresh_workspace_focus(session, workspace);
+                }
                 self.refresh_dock();
                 if monitor_change {
                     self.request_monitor_refresh();
@@ -2774,6 +2796,28 @@ impl ShellApp {
                     self.reconcile_background_surfaces(cx);
                 }
                 cx.notify();
+            }
+            SessionUpdate::WorkspaceFocus {
+                session,
+                workspace,
+                address,
+            } => {
+                if self.availability.is_runtime_session(session)
+                    && self.state().active_workspace() == Some(workspace)
+                    && !self
+                        .state()
+                        .focused_window()
+                        .and_then(|id| self.state().window(id))
+                        .is_some_and(|window| window.workspace() == Some(workspace))
+                    && let Some(id) = address.map(WindowId::new)
+                    && self
+                        .state()
+                        .window(&id)
+                        .is_some_and(|window| window.workspace() == Some(workspace))
+                {
+                    self.coordinator.state_mut().set_focused_window(Some(id));
+                    cx.notify();
+                }
             }
             SessionUpdate::Disconnected {
                 session,
@@ -4528,6 +4572,7 @@ impl gpui_kit::Render for LauncherView {
 
                     div()
                         .id(format!("launch-{}", item.id))
+                        .w_full()
                         .px_2()
                         .py_1()
                         .flex_shrink_0()
@@ -4551,11 +4596,18 @@ impl gpui_kit::Render for LauncherView {
                         .hover(move |style| style.bg(hover_background))
                         .on_click(on_launch)
                         .child(icon)
-                        .child(div().truncate().child(item.name.clone()))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .flex_1()
+                                .truncate()
+                                .child(item.name.clone()),
+                        )
                 })
                 .collect::<Vec<_>>()
         })
         .track_scroll(&self.scroll)
+        .w_full()
         .flex_1()
         .min_h(px(0.));
 

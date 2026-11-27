@@ -136,7 +136,11 @@ fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
 /// The focused window title and its application display name.
 fn focused_window(shell: &ShellApp) -> (Option<String>, Option<String>) {
     let state = shell.state();
-    let Some(window) = state.focused_window().and_then(|id| state.window(id)) else {
+    let Some(window) = state
+        .focused_window()
+        .and_then(|id| state.window(id))
+        .filter(|window| window.workspace() == state.active_workspace())
+    else {
         return (None, None);
     };
     let title = truncate_title(window.title());

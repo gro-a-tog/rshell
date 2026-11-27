@@ -647,8 +647,13 @@ pub fn dispatch_activate_window(
     address: &str,
     syntax: DispatchSyntax,
 ) -> Result<(), IpcError> {
-    let command = activate_window_dispatch_request(address, syntax);
-    let reply = request(paths, &command)?;
+    let address = valid_address(address)
+        .ok_or_else(|| IpcError::Protocol("invalid window address".to_owned()))?;
+    dispatch_window_command(paths, &activate_window_dispatch_request(&address, syntax))
+}
+
+fn dispatch_window_command(paths: &SocketPaths, command: &str) -> Result<(), IpcError> {
+    let reply = request(paths, command)?;
     let reply = reply.trim();
     if reply == "ok" {
         Ok(())
@@ -660,9 +665,9 @@ pub fn dispatch_activate_window(
 /// The request text that asks the compositor to focus a window.
 fn activate_window_dispatch_request(address: &str, syntax: DispatchSyntax) -> String {
     match syntax {
-        DispatchSyntax::Legacy => format!("dispatch focuswindow {address}"),
+        DispatchSyntax::Legacy => format!("dispatch focuswindow address:{address}"),
         DispatchSyntax::Lua => {
-            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
+            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
         }
     }
 }
@@ -683,6 +688,73 @@ pub fn dispatch_activate_window_compatible(
             Err(_) => Err(primary),
         },
     }
+}
+
+/// Read the active window only if it belongs to the requested workspace.
+pub fn focused_address_on_workspace(
+    paths: &SocketPaths,
+    workspace: u64,
+) -> Result<Option<String>, IpcError> {
+    let window: RawClient = query_json(paths, "activewindow")?;
+    Ok(window
+        .workspace
+        .filter(|current| u64::try_from(current.id) == Ok(workspace))
+        .and_then(|_| valid_address(&window.address)))
+}
+
+const DOCK_MINIMIZED_WORKSPACE: &str = "special:rshell-minimized";
+
+/// Hide the focused dock window, or restore and focus the selected window.
+pub fn toggle_dock_window(
+    paths: &SocketPaths,
+    address: &str,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    let address = valid_address(address)
+        .ok_or_else(|| IpcError::Protocol("invalid window address".to_owned()))?;
+    let clients: Vec<RawClient> = query_json(paths, "clients")?;
+    let client = clients
+        .iter()
+        .find(|client| valid_address(&client.address).as_ref() == Some(&address))
+        .ok_or_else(|| IpcError::Protocol("the dock window is no longer available".to_owned()))?;
+    if client
+        .workspace
+        .as_ref()
+        .is_some_and(|workspace| workspace.name == DOCK_MINIMIZED_WORKSPACE)
+    {
+        let workspace: RawWorkspace = query_json(paths, "activeworkspace")?;
+        if workspace.id <= 0 {
+            return Err(IpcError::Protocol(
+                "no active numbered workspace to restore to".to_owned(),
+            ));
+        }
+        move_dock_window(paths, &address, &workspace.id.to_string(), syntax)?;
+    } else {
+        let focused: RawClient = query_json(paths, "activewindow")?;
+        if valid_address(&focused.address).as_ref() == Some(&address) {
+            return move_dock_window(paths, &address, DOCK_MINIMIZED_WORKSPACE, syntax);
+        }
+    }
+    dispatch_activate_window_compatible(paths, &address, syntax)
+}
+
+fn move_dock_window(
+    paths: &SocketPaths,
+    address: &str,
+    workspace: &str,
+    syntax: DispatchSyntax,
+) -> Result<(), IpcError> {
+    let command = |syntax| match syntax {
+        DispatchSyntax::Legacy => {
+            format!("dispatch movetoworkspacesilent {workspace},address:{address}")
+        }
+        DispatchSyntax::Lua => format!(
+            "dispatch hl.dsp.window.move({{ workspace = \"{workspace}\", window = \"address:{address}\", follow = false }})"
+        ),
+    };
+    dispatch_window_command(paths, &command(syntax)).or_else(|primary| {
+        dispatch_window_command(paths, &command(syntax.other())).map_err(|_| primary)
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -735,6 +807,8 @@ fn default_scale() -> f64 {
 struct RawWorkspaceId {
     #[serde(default)]
     id: i64,
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1113,11 +1187,11 @@ mod tests {
         let address = "0x55d1c3f0a2a0";
         assert_eq!(
             activate_window_dispatch_request(address, DispatchSyntax::Legacy),
-            format!("dispatch focuswindow {address}")
+            format!("dispatch focuswindow address:{address}")
         );
         assert_eq!(
             activate_window_dispatch_request(address, DispatchSyntax::Lua),
-            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
+            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
         );
     }
 }

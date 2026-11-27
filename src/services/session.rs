@@ -113,6 +113,11 @@ pub enum SessionUpdate {
         session: u64,
         result: Result<hyprland::KeyboardLayout, String>,
     },
+    WorkspaceFocus {
+        session: u64,
+        workspace: WorkspaceId,
+        address: Option<String>,
+    },
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
         session: u64,
@@ -147,9 +152,14 @@ enum Command {
         session: u64,
         action: ActionId,
         address: String,
+        toggle_dock: bool,
     },
     RefreshMonitors {
         session: u64,
+    },
+    RefreshWorkspaceFocus {
+        session: u64,
+        workspace: WorkspaceId,
     },
     SwitchKeyboardLayout {
         session: u64,
@@ -264,6 +274,15 @@ impl Session {
         })
     }
 
+    /// Refresh focus after a workspace switch.
+    pub fn refresh_workspace_focus(
+        &self,
+        session: u64,
+        workspace: WorkspaceId,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::RefreshWorkspaceFocus { session, workspace })
+    }
+
     /// Queue a monitor geometry refresh.
     pub fn refresh_monitors(&self, session: u64) -> Result<(), CommandQueueError> {
         self.try_send(Command::RefreshMonitors { session })
@@ -275,11 +294,13 @@ impl Session {
         session: u64,
         action: ActionId,
         address: String,
+        toggle_dock: bool,
     ) -> Result<(), CommandQueueError> {
         self.try_send(Command::ActivateWindow {
             session,
             action,
             address,
+            toggle_dock,
         })
     }
 
@@ -560,6 +581,7 @@ fn command_worker(
                 session,
                 action,
                 address,
+                toggle_dock,
             } => {
                 let result = if live != session {
                     Err(format!(
@@ -569,8 +591,14 @@ fn command_worker(
                     match config.paths.as_ref() {
                         Some(paths) => {
                             let syntax = resolve_dispatch_syntax(paths, &dispatch_syntax);
-                            hyprland::dispatch_activate_window_compatible(paths, &address, syntax)
-                                .map_err(|error| error.to_string())
+                            if toggle_dock {
+                                hyprland::toggle_dock_window(paths, &address, syntax)
+                            } else {
+                                hyprland::dispatch_activate_window_compatible(
+                                    paths, &address, syntax,
+                                )
+                            }
+                            .map_err(|error| error.to_string())
                         }
                         None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
                     }
@@ -583,6 +611,22 @@ fn command_worker(
                         result,
                     })
                     .is_err()
+                {
+                    return;
+                }
+            }
+            Command::RefreshWorkspaceFocus { session, workspace } => {
+                if live == session
+                    && let Some(paths) = config.paths.as_ref()
+                    && let Ok(address) =
+                        hyprland::focused_address_on_workspace(paths, workspace.value())
+                    && updates
+                        .send_blocking(SessionUpdate::WorkspaceFocus {
+                            session,
+                            workspace,
+                            address,
+                        })
+                        .is_err()
                 {
                     return;
                 }
@@ -661,18 +705,18 @@ mod tests {
 
     impl Fixture {
         fn start() -> Self {
-            Self::start_with_options("0.56.1", false)
+            Self::start_with_options("0.56.1", false, false)
         }
 
         fn start_with_version(version: &str) -> Self {
-            Self::start_with_options(version, false)
+            Self::start_with_options(version, false, false)
         }
 
         fn start_rejecting_commands() -> Self {
-            Self::start_with_options("0.56.1", true)
+            Self::start_with_options("0.56.1", true, false)
         }
 
-        fn start_with_options(version: &str, reject_commands: bool) -> Self {
+        fn start_with_options(version: &str, reject_commands: bool, has_dock_window: bool) -> Self {
             // Unix socket paths are short. Keep the fixture root short too.
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
@@ -709,6 +753,7 @@ mod tests {
                 let stop = Arc::clone(&stop);
                 thread::spawn(move || {
                     let mut switched = false;
+                    let mut minimized = false;
                     for connection in command_listener.incoming() {
                         if stop.load(Ordering::Acquire) {
                             return;
@@ -726,6 +771,14 @@ mod tests {
                         let reply: String = match request.as_str() {
                             "j/workspaces" => WORKSPACES.to_owned(),
                             "j/monitors" => MONITORS.to_owned(),
+                            "j/clients" if has_dock_window => {
+                                let workspace = if minimized {
+                                    r#"{"id":-99,"name":"special:rshell-minimized"}"#
+                                } else {
+                                    r#"{"id":1,"name":"1"}"#
+                                };
+                                format!(r#"[{{"address":"0xabc","workspace":{workspace}}}]"#)
+                            }
                             "j/clients" => CLIENTS.to_owned(),
                             "j/devices" if switched => {
                                 DEVICES.replace(r#""activeKeymap":"de""#, r#""activeKeymap":"us""#)
@@ -736,7 +789,14 @@ mod tests {
                                 "ok".to_owned()
                             }
                             "j/activeworkspace" => ACTIVE_WORKSPACE.to_owned(),
+                            "j/activewindow" if has_dock_window && !minimized => {
+                                r#"{"address":"0xabc","workspace":{"id":1,"name":"1"}}"#.to_owned()
+                            }
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
+                            request if request.starts_with("dispatch hl.dsp.window.move(") => {
+                                minimized = request.contains("special:rshell-minimized");
+                                "ok".to_owned()
+                            }
                             "j/version" => format!("{{\"version\": \"{version}\"}}"),
                             request if request.starts_with("dispatch workspace ") => {
                                 if reject_commands {
@@ -753,13 +813,6 @@ mod tests {
                                 }
                             }
                             request if request.starts_with("dispatch focuswindow ") => {
-                                if reject_commands {
-                                    "invalid window".to_owned()
-                                } else {
-                                    "ok".to_owned()
-                                }
-                            }
-                            request if request.starts_with("dispatch hl.dsp.focuswindow(") => {
                                 if reject_commands {
                                     "invalid window".to_owned()
                                 } else {
@@ -1144,14 +1197,14 @@ mod tests {
         let address = "0x55d1c3f0a2a0";
         assert!(
             session
-                .activate_window(session_id, ActionId::new(11), address.to_owned())
+                .activate_window(session_id, ActionId::new(11), address.to_owned(), false)
                 .is_ok()
         );
         assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
-            format!("dispatch focuswindow {address}")
+            format!("dispatch focuswindow address:{address}")
         );
         match recv(&updates) {
             SessionUpdate::CommandFinished {
@@ -1165,6 +1218,46 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dock_hides_the_focused_window_and_restores_it_on_the_active_workspace() {
+        let fixture = Fixture::start_with_options("0.57.1", false, true);
+        let paths = fixture.paths();
+        let syntax = DispatchSyntax::Lua;
+
+        assert_eq!(
+            hyprland::focused_address_on_workspace(&paths, 2).unwrap(),
+            None
+        );
+        assert_eq!(fixture.next_request(), "j/activewindow");
+        assert_eq!(
+            hyprland::focused_address_on_workspace(&paths, 1)
+                .unwrap()
+                .as_deref(),
+            Some("0xabc")
+        );
+        assert_eq!(fixture.next_request(), "j/activewindow");
+
+        hyprland::toggle_dock_window(&paths, "0xabc", syntax).unwrap();
+        assert_eq!(fixture.next_request(), "j/clients");
+        assert_eq!(fixture.next_request(), "j/activewindow");
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.move({ workspace = "special:rshell-minimized", window = "address:0xabc", follow = false })"#
+        );
+
+        hyprland::toggle_dock_window(&paths, "0xabc", syntax).unwrap();
+        assert_eq!(fixture.next_request(), "j/clients");
+        assert_eq!(fixture.next_request(), "j/activeworkspace");
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.move({ workspace = "1", window = "address:0xabc", follow = false })"#
+        );
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.focus({ window = "address:0xabc" })"#
+        );
     }
 
     #[test]
@@ -1194,14 +1287,14 @@ mod tests {
         let address = "0x55d1c3f0a2a0";
         assert!(
             session
-                .activate_window(session_id, ActionId::new(12), address.to_owned())
+                .activate_window(session_id, ActionId::new(12), address.to_owned(), false)
                 .is_ok()
         );
         assert_eq!(fixture.next_request(), "j/devices");
         assert_eq!(fixture.next_request(), "j/version");
         assert_eq!(
             fixture.next_request(),
-            format!("dispatch hl.dsp.focuswindow({{ address = \"{address}\" }})")
+            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
         );
         match recv(&updates) {
             SessionUpdate::CommandFinished { result, .. } => {
@@ -1243,7 +1336,12 @@ mod tests {
 
         assert!(
             session
-                .activate_window(session_id, ActionId::new(13), "0xdeadbeef".to_owned())
+                .activate_window(
+                    session_id,
+                    ActionId::new(13),
+                    "0xdeadbeef".to_owned(),
+                    false
+                )
                 .is_ok()
         );
         match recv(&updates) {
@@ -1284,6 +1382,7 @@ mod tests {
                 session: 1,
                 action: ActionId::new(14),
                 address: "0x55d1c3f0a2a0".to_owned(),
+                toggle_dock: false,
             })
             .unwrap();
 
