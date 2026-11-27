@@ -81,6 +81,10 @@
         }
       );
 
+      overlays.default = final: _prev: {
+        rshell = self.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+
       apps = forAllSystems (system: {
         default = {
           type = "app";

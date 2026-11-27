@@ -37,6 +37,7 @@ use crate::services::state_sync::{
 };
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
+pub(crate) mod bar_tooltip;
 mod dock;
 pub(crate) mod emerge;
 mod settings;
@@ -259,6 +260,7 @@ pub struct ShellApp {
     /// frames and statuses from replaced workers.
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
+    bar_tooltip: bar_tooltip::BarTooltip,
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces: std::collections::BTreeMap<
@@ -1084,6 +1086,7 @@ impl ShellApp {
             overview_identifier: None,
             capture_instance: 0,
             bar_window: None,
+            bar_tooltip: Default::default(),
             bar_target: None,
             background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
@@ -2948,6 +2951,7 @@ impl ShellApp {
 
     /// Close the bar surface.
     fn close_bar_surface(&mut self, cx: &mut Context<Self>) {
+        self.close_bar_tooltip(cx);
         self.close_notification_toast(cx);
         self.close_system_menu(cx);
         if let Some(window) = self.bar_window.take()

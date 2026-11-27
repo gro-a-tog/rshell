@@ -71,9 +71,6 @@ pub(crate) fn battery_indicator(
         .items_center()
         .gap_1()
         .aria_label(label.clone())
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
-        })
         .child(icon(symbol, ink))
 }
 
@@ -377,16 +374,15 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
     let control = materials::control("system-menu", tokens, state)
         .gap_2()
         .aria_label("System menu")
-        .child(
+        .child(super::bar_tooltip::attach(
             div()
                 .id("network-status")
                 .aria_label(network_label.clone())
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(network_label.clone())
-                        .build(window, cx)
-                })
                 .child(icon(network_symbol, ink)),
-        )
+            "network",
+            network_label,
+            cx,
+        ))
         .children(
             shell
                 .device_state()
@@ -396,7 +392,14 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                         && (battery.discharging
                             || shell.shell_config.shell.always_show_battery_on_bar)
                 })
-                .map(|battery| battery_indicator("bar-battery", battery, ink)),
+                .map(|battery| {
+                    super::bar_tooltip::attach(
+                        battery_indicator("bar-battery", battery, ink),
+                        "battery",
+                        format!("Battery {}%", battery.percentage),
+                        cx,
+                    )
+                }),
         )
         .children(shell.clipboard_history_enabled().then(|| {
             div()

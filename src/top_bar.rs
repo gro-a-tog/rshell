@@ -277,9 +277,7 @@ fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         materials::control("overview-toggle", shell.tokens(), state)
             .aria_label("Overview")
             .when(!shell.overview_visible(), |button| {
-                button.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Overview").build(window, cx)
-                })
+                crate::app::bar_tooltip::attach(button, "overview", "Overview".into(), cx)
             })
             .child(icon(
                 IconName::LayoutDashboard,
@@ -301,9 +299,7 @@ fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
         materials::control("launcher-button", shell.tokens(), ControlState::Resting)
             .aria_label("Apps")
             .when(!shell.launcher_visible(), |button| {
-                button.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Apps").build(window, cx)
-                })
+                crate::app::bar_tooltip::attach(button, "apps", "Apps".into(), cx)
             })
             .child(icon(
                 IconName::Grid2x2,
