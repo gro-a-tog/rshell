@@ -585,6 +585,36 @@ impl ShellState {
         true
     }
 
+    /// Rekey a workspace whose compositor ID also serves as its domain ID.
+    pub fn change_workspace_id(&mut self, old_id: WorkspaceId, new_number: u32) -> bool {
+        let new_id = WorkspaceId::new(u64::from(new_number));
+        if new_number == 0 || self.has_workspace(new_id) {
+            return false;
+        }
+        let Some(mut workspace) = self.workspaces.remove(&old_id) else {
+            return false;
+        };
+        if workspace.name() == Some(workspace.number.to_string().as_str()) {
+            workspace.name = Some(new_number.to_string());
+        }
+        workspace.id = new_id;
+        workspace.number = new_number;
+        self.add_workspace(workspace);
+
+        for window in self.windows.values_mut() {
+            if window.workspace == Some(old_id) {
+                window.workspace = Some(new_id);
+            }
+        }
+        if self.active_workspace == Some(old_id) {
+            self.active_workspace = Some(new_id);
+        }
+        if self.float_mode.is_owned_by(old_id) {
+            self.float_mode.assign(new_id);
+        }
+        true
+    }
+
     pub fn remove_workspace(&mut self, id: WorkspaceId) -> bool {
         if self.workspaces.remove(&id).is_none() {
             return false;

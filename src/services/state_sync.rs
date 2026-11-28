@@ -191,6 +191,9 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
                 state.remove_workspace(id);
             }
         }
+        Event::WorkspaceIdChanged { old_id, new_id } => {
+            state.change_workspace_id(WorkspaceId::new(u64::from(*old_id)), *new_id);
+        }
         Event::WorkspaceRenamed { id, name } => {
             if let Some(id) = workspace_id(*id) {
                 ensure_workspace(state, id, name);
@@ -528,6 +531,67 @@ mod tests {
             },
         );
         assert_eq!(state.active_workspace(), Some(WorkspaceId::new(1)));
+    }
+
+    #[test]
+    fn workspace_id_change_preserves_windows_focus_and_float_mode() {
+        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
+        let old_id = WorkspaceId::new(5);
+        let new_id = WorkspaceId::new(3);
+        let window_id = WindowId::new("0xabc123");
+
+        for name in ["5", "Notes", "05"] {
+            let mut snapshot = snapshot();
+            snapshot.workspaces[1].id = 5;
+            snapshot.workspaces[1].name = name.to_owned();
+            snapshot.clients[0].workspace = Some(5);
+            snapshot.active_workspace = Some(5);
+            let mut state = ShellState::new();
+            apply_snapshot(&mut state, &snapshot);
+            assert!(state.toggle_float(old_id));
+
+            apply_event(&mut state, &event);
+            apply_event(&mut state, &event);
+            assert!(!state.has_workspace(old_id));
+            assert_eq!(state.workspace_count(), 2);
+            let workspace = state.workspace(new_id).unwrap();
+            assert_eq!(workspace.number(), 3);
+            assert_eq!(workspace.name(), Some(if name == "5" { "3" } else { name }));
+            assert_eq!(state.window_count(), 1);
+            assert_eq!(state.window(&window_id).unwrap().workspace(), Some(new_id));
+            assert_eq!(state.active_workspace(), Some(new_id));
+            assert_eq!(state.focused_window(), Some(&window_id));
+            assert_eq!(state.float_mode_owner(), Some(new_id));
+        }
+    }
+
+    #[test]
+    fn workspace_id_change_leaves_an_already_updated_snapshot_intact() {
+        let mut snapshot = snapshot();
+        snapshot.workspaces[1].id = 3;
+        snapshot.workspaces[1].name = "3".to_owned();
+        snapshot.clients[0].workspace = Some(3);
+        snapshot.active_workspace = Some(3);
+        let mut state = ShellState::new();
+        apply_snapshot(&mut state, &snapshot);
+        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
+
+        apply_event(&mut state, &event);
+        assert!(!state.has_workspace(WorkspaceId::new(5)));
+        assert!(state.has_workspace(WorkspaceId::new(3)));
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
+        assert_eq!(
+            state.focused_window().map(WindowId::as_str),
+            Some("0xabc123")
+        );
+
+        // A newer snapshot can also contain a different workspace at the old ID.
+        let reused_id = WorkspaceId::new(5);
+        state.add_workspace(Workspace::new(reused_id, 5));
+        apply_event(&mut state, &event);
+        assert!(state.has_workspace(reused_id));
+        assert_eq!(state.window_count(), 1);
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
     }
 
     #[test]

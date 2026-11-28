@@ -493,6 +493,10 @@ pub enum Event {
         id: i64,
         name: String,
     },
+    WorkspaceIdChanged {
+        old_id: u32,
+        new_id: u32,
+    },
     WorkspaceMoved {
         id: i64,
         name: String,
@@ -595,6 +599,13 @@ pub fn parse_event(line: &str) -> Option<Event> {
                 id: (id > 0).then_some(id),
                 name: name.to_owned(),
             })
+        }
+        "changeworkspaceid" => {
+            let (old_id, new_id) = payload.split_once(',')?;
+            let old_id = old_id.parse().ok()?;
+            let new_id = new_id.parse().ok()?;
+            (old_id > 0 && new_id > 0 && old_id != new_id)
+                .then_some(Event::WorkspaceIdChanged { old_id, new_id })
         }
         "renameworkspace" => {
             let (id, name) = payload.split_once(',')?;
@@ -1186,6 +1197,22 @@ mod tests {
         assert_eq!(valid_workspace_id(-99), None);
         assert_eq!(valid_workspace_id(0), None);
         assert_eq!(valid_workspace_id(3), Some(3));
+    }
+
+    #[test]
+    fn malformed_workspace_id_changes_are_ignored() {
+        for line in [
+            "changeworkspaceid>>5",
+            "changeworkspaceid>>5,",
+            "changeworkspaceid>>5,3,1",
+            "changeworkspaceid>>five,3",
+            "changeworkspaceid>>0,3",
+            "changeworkspaceid>>5,-3",
+            "changeworkspaceid>>5,4294967296",
+            "changeworkspaceid>>5,5",
+        ] {
+            assert_eq!(parse_event(line), None, "{line}");
+        }
     }
 
     #[test]
