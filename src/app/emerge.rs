@@ -290,18 +290,17 @@ impl Emerge {
     }
 
     pub fn retract(&mut self, reduced: bool) {
-        self.redirect(0., reduced);
+        self.redirect(0., reduced, Instant::now());
     }
 
     pub fn toggle_retraction(&mut self, reduced: bool) {
-        self.redirect(1. - self.target, reduced);
+        self.redirect(1. - self.target, reduced, Instant::now());
     }
 
-    fn redirect(&mut self, target: f32, reduced: bool) {
+    fn redirect(&mut self, target: f32, reduced: bool, now: Instant) {
         if self.target == target {
             return;
         }
-        let now = Instant::now();
         self.from = self.progress(now, reduced);
         self.target = target;
         self.started.set(Some(now));
@@ -877,13 +876,15 @@ mod tests {
     #[test]
     fn retraction_keeps_the_current_progress_when_reversed() {
         let mut motion = Emerge::new(None);
-        motion
-            .started
-            .set(Some(Instant::now() - Duration::from_millis(100)));
-        let opening = motion.progress(Instant::now(), false);
-        motion.retract(false);
-        assert!((motion.progress(Instant::now(), false) - opening).abs() < 0.01);
-        motion.toggle_retraction(false);
-        assert!((motion.progress(Instant::now(), false) - opening).abs() < 0.01);
+        let start = Instant::now();
+        motion.started.set(Some(start));
+        let close_at = start + Duration::from_millis(100);
+        let opening = motion.progress(close_at, false);
+        motion.redirect(0., false, close_at);
+        assert_eq!(motion.progress(close_at, false), opening);
+        let reopen_at = close_at + Duration::from_millis(20);
+        let closing = motion.progress(reopen_at, false);
+        motion.redirect(1., false, reopen_at);
+        assert_eq!(motion.progress(reopen_at, false), closing);
     }
 }

@@ -194,6 +194,11 @@ pub struct ShellApp {
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
     network_status: crate::services::network::NetworkStatus,
+    keep_awake: Option<zbus::zvariant::OwnedFd>,
+    keep_awake_pending: bool,
+    night_light: Option<crate::services::night_light::NightLight>,
+    night_light_status: Option<crate::services::night_light::Status>,
+    night_light_generation: u64,
     control_feedback: system_menu::ControlFeedback,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
@@ -217,6 +222,8 @@ pub struct ShellApp {
     launcher_catalog_loaded: bool,
     /// The serialized launcher worker. It owns the catalog and starts apps.
     launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
+    next_launch_id: u64,
+    pending_picker_launch: Option<u64>,
     /// The launcher window, when it is open.
     launcher_window: Option<AnyWindowHandle>,
     launcher_entity: Option<Entity<LauncherView>>,
@@ -659,17 +666,22 @@ impl ShellApp {
                                 }
                                 cx.notify();
                             }
-                            crate::services::app_launcher::LauncherResult::Started { id, .. } => {
+                            crate::services::app_launcher::LauncherResult::Started { id, request, .. } => {
                                 let name = shell
                                     .app_catalog
                                     .get(&id)
                                     .map(|entry| entry.name.clone())
                                     .unwrap_or_else(|| id.clone());
                                 shell.osd.set(format!("Launched {name}"));
-                                shell.close_launcher(cx);
+                                if shell.pending_picker_launch == Some(request) {
+                                    shell.close_launcher(cx);
+                                }
                                 cx.notify();
                             }
-                            crate::services::app_launcher::LauncherResult::Failed { id, message } => {
+                            crate::services::app_launcher::LauncherResult::Failed { id, message, request } => {
+                                if shell.pending_picker_launch == Some(request) {
+                                    shell.pending_picker_launch = None;
+                                }
                                 shell.failure_history
                                     .record("Launch application", message.clone());
                                 let name = shell
@@ -1038,6 +1050,11 @@ impl ShellApp {
             keyboard_switch_pending: false,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             network_status: crate::services::network::NetworkStatus::default(),
+            keep_awake: None,
+            keep_awake_pending: false,
+            night_light: None,
+            night_light_status: None,
+            night_light_generation: 0,
             control_feedback: system_menu::ControlFeedback::default(),
             volume_worker: None,
             osd: OsdState::default(),
@@ -1054,6 +1071,8 @@ impl ShellApp {
             app_catalog: crate::services::app_launcher::AppCatalog::default(),
             launcher_catalog_loaded: false,
             launcher_worker: None,
+            next_launch_id: 0,
+            pending_picker_launch: None,
             launcher_window: None,
             launcher_entity: None,
             launcher_window_request: None,
@@ -1631,7 +1650,42 @@ impl ShellApp {
                 title: window.title().to_owned(),
             })
             .collect();
-        self.dock_apps = crate::services::dock::build_dock(&windows, &self.app_catalog);
+        self.dock_apps = crate::services::dock::build_dock(
+            &windows,
+            &self.app_catalog,
+            &self.shell_config.shell.dock_pins,
+        );
+    }
+
+    fn toggle_dock_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let pinned = self
+            .shell_config_runtime
+            .desired()
+            .shell
+            .dock_pins
+            .iter()
+            .any(|pin| pin == id);
+        self.set_dock_pin(id, !pinned, cx);
+    }
+
+    fn set_dock_pin(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        let mut next = self.shell_config_runtime.desired().clone();
+        let pins = &mut next.shell.dock_pins;
+        if pinned {
+            if self.app_catalog.get(id).is_none() || pins.iter().any(|pin| pin == id) {
+                return;
+            }
+            pins.push(id.to_owned());
+        } else {
+            let Some(index) = pins.iter().position(|pin| pin == id) else {
+                return;
+            };
+            pins.remove(index);
+        }
+        if let Err(error) = self.shell_config_runtime.apply(next) {
+            self.osd.set(format!("Dock favorites: {error}"));
+            cx.notify();
+        }
     }
 
     /// Activate one dock application.
@@ -1654,27 +1708,114 @@ impl ShellApp {
             return;
         }
         if let Some(entry) = &app.desktop_entry {
-            self.launch_desktop_entry(entry.clone());
+            self.launch_desktop_entry(entry.clone(), false);
         }
     }
 
+    fn toggle_night_light(&mut self, cx: &mut Context<Self>) {
+        use crate::services::night_light::{NightLight, Status};
+
+        self.night_light_generation = self.night_light_generation.wrapping_add(1);
+        let generation = self.night_light_generation;
+        self.night_light_status = None;
+        if self.night_light.take().is_some() {
+            cx.notify();
+            return;
+        }
+        match NightLight::start() {
+            Ok((worker, updates)) => {
+                self.night_light = Some(worker);
+                self.night_light_status = Some(Status::Starting);
+                cx.spawn(async move |shell, cx| {
+                    while let Ok(status) = updates.recv().await {
+                        let active = shell.update(cx, |shell, cx| {
+                            if shell.night_light_generation != generation {
+                                return false;
+                            }
+                            shell.night_light_status = Some(status);
+                            cx.notify();
+                            true
+                        });
+                        if !matches!(active, Ok(true)) {
+                            return;
+                        }
+                    }
+                    let _ = shell.update(cx, |shell, cx| {
+                        if shell.night_light_generation == generation {
+                            shell.night_light = None;
+                            if !matches!(shell.night_light_status, Some(Status::Unavailable(_))) {
+                                shell.night_light_status = Some(Status::Unavailable(
+                                    "Compositor connection closed".into(),
+                                ));
+                            }
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Err(error) => self.night_light_status = Some(Status::Unavailable(error.to_string())),
+        }
+        cx.notify();
+    }
+
+    fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
+        if self.keep_awake.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.keep_awake_pending {
+            return;
+        }
+        self.keep_awake_pending = true;
+        let result = cx
+            .background_executor()
+            .spawn(async { crate::services::keep_awake::acquire() });
+        cx.spawn(async move |shell, cx| {
+            let result = result.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.keep_awake_pending = false;
+                match result {
+                    Ok(inhibitor) => shell.keep_awake = Some(inhibitor),
+                    Err(error) => {
+                        shell
+                            .failure_history
+                            .record("Keep Awake", error.to_string());
+                        shell.osd.set(format!("Keep Awake failed: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Start one desktop entry through the launcher worker.
-    pub fn launch_desktop_entry(&mut self, id: String) {
-        if let Some(worker) = &self.launcher_worker {
-            if let Err(error) =
+    fn launch_desktop_entry(&mut self, id: String, from_picker: bool) {
+        if from_picker && self.pending_picker_launch.is_some() {
+            return;
+        }
+        self.next_launch_id = self.next_launch_id.wrapping_add(1);
+        let request = self.next_launch_id;
+        let result = self
+            .launcher_worker
+            .as_ref()
+            .ok_or_else(|| "the launcher worker is not running".to_owned())
+            .and_then(|worker| {
                 worker
                     .cmd_tx
                     .send(crate::services::app_launcher::LauncherCommand::Launch {
                         id,
                         args: Vec::new(),
+                        request,
                     })
-            {
-                self.failure_history
-                    .record("Launch application", error.to_string());
-            }
-        } else {
-            self.failure_history
-                .record("Launch application", "the launcher worker is not running");
+                    .map_err(|error| error.to_string())
+            });
+        match result {
+            Ok(()) if from_picker => self.pending_picker_launch = Some(request),
+            Ok(()) => {}
+            Err(error) => self.failure_history.record("Launch application", error),
         }
     }
 
@@ -2003,8 +2144,12 @@ impl ShellApp {
     /// configuration changes only after the settings are saved.
     pub fn apply_shell_config(
         &mut self,
-        config: crate::services::shell_config::ShellConfig,
+        mut config: crate::services::shell_config::ShellConfig,
     ) -> Result<u64, String> {
+        config
+            .shell
+            .dock_pins
+            .clone_from(&self.shell_config_runtime.desired().shell.dock_pins);
         match self.shell_config_runtime.apply(config) {
             Ok(generation) => Ok(generation),
             Err(error) => {
@@ -2029,6 +2174,10 @@ impl ShellApp {
                 let clipboard_enabled = config.shell.clipboard_history;
                 let was_clipboard_enabled = self.shell_config.shell.clipboard_history;
                 self.shell_config = config.clone();
+                self.refresh_dock();
+                if let Some(launcher) = &self.launcher_entity {
+                    launcher.update(cx, |_, cx| cx.notify());
+                }
                 self.tokens.preferences = appearance.to_preferences();
                 self.time = top_bar::current_time_with(clock_format);
                 self.preferred_output = bar_output;
@@ -2040,8 +2189,10 @@ impl ShellApp {
                 }
                 if let Some(entity) = &self.settings_entity {
                     entity.update(cx, |panel, cx| {
-                        panel.pending = false;
-                        panel.status = Some("Applied".to_owned());
+                        if panel.pending {
+                            panel.pending = false;
+                            panel.status = Some("Applied".to_owned());
+                        }
                         cx.notify();
                     });
                 }
@@ -2222,6 +2373,7 @@ impl ShellApp {
 
     /// Close the application launcher window.
     fn close_launcher(&mut self, cx: &mut Context<Self>) {
+        self.pending_picker_launch = None;
         if let Some(request) = self.launcher_window_request.take() {
             request.cancel();
         }
@@ -4480,7 +4632,7 @@ pub struct LauncherView {
     motion: emerge::Emerge,
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
-    selected_index: usize,
+    selected_id: Option<String>,
     scroll: gpui_kit::UniformListScrollHandle,
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
@@ -4540,7 +4692,7 @@ impl LauncherView {
             &search,
             |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
                 view.query = state.read(cx).value().to_string();
-                view.selected_index = 0;
+                view.selected_id = None;
                 view.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
                 cx.notify();
             },
@@ -4572,7 +4724,7 @@ impl LauncherView {
             motion,
             search,
             query: String::new(),
-            selected_index: 0,
+            selected_id: None,
             scroll: gpui_kit::UniformListScrollHandle::new(),
             _key_subscription: key_subscription,
         }
@@ -4592,26 +4744,30 @@ impl LauncherView {
             .collect()
     }
 
+    fn selected_position(&self, items: &[LauncherItem]) -> usize {
+        self.selected_id
+            .as_ref()
+            .and_then(|id| items.iter().position(|item| &item.id == id))
+            .unwrap_or(0)
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.matching_items(cx).len();
-        self.selected_index = next_selection_index(self.selected_index, len, delta);
-        if len > 0 {
+        let items = self.matching_items(cx);
+        let selection = next_selection_index(self.selected_position(&items), items.len(), delta);
+        if let Some(item) = items.get(selection) {
+            self.selected_id = Some(item.id.clone());
             self.scroll
-                .scroll_to_item(self.selected_index, gpui_kit::ScrollStrategy::Nearest);
+                .scroll_to_item(selection, gpui_kit::ScrollStrategy::Nearest);
         }
     }
 
     fn launch_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .matching_items(cx)
-            .get(self.selected_index)
-            .map(|item| item.id.clone())
-        else {
-            return;
-        };
-        self.shell.update(cx, |shell, _cx| {
-            shell.launch_desktop_entry(id);
-        });
+        let items = self.matching_items(cx);
+        if let Some(item) = items.get(self.selected_position(&items)) {
+            self.shell.update(cx, |shell, _cx| {
+                shell.launch_desktop_entry(item.id.clone(), true);
+            });
+        }
     }
 
     fn request_close(&self, cx: &mut Context<Self>) {
@@ -4644,14 +4800,12 @@ impl gpui_kit::Render for LauncherView {
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
-        if self.selected_index >= items.len() {
-            self.selected_index = items.len().saturating_sub(1);
-        }
         let total = items.len();
 
         let row_tokens = tokens.clone();
-        let selection = self.selected_index;
+        let selection = self.selected_position(&items);
         let shell = self.shell.clone();
+        let pins = self.shell.read(cx).shell_config.shell.dock_pins.clone();
         let list = gpui_kit::uniform_list("launcher-list", total, move |range, _, _| {
             range
                 .map(|index| {
@@ -4665,7 +4819,7 @@ impl gpui_kit::Render for LauncherView {
                     };
                     let (background, border, _) =
                         materials::resolve_style(state, MaterialType::Utility, tokens);
-                    let resting = gpui_kit::rgba(0xFFFFFF20);
+                    let resting = gpui_kit::rgba(0);
                     let (hover_background, _, _) = materials::resolve_style(
                         ControlState::Hovered,
                         MaterialType::Utility,
@@ -4673,10 +4827,13 @@ impl gpui_kit::Render for LauncherView {
                     );
                     let shell_entity = shell.clone();
                     let entry_id = item.id.clone();
+                    let pin_id = item.id.clone();
+                    let pin_shell = shell.clone();
+                    let pinned = pins.contains(&item.id);
                     let on_launch =
                         move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
                             shell_entity.update(cx, |shell, _cx| {
-                                shell.launch_desktop_entry(entry_id.clone())
+                                shell.launch_desktop_entry(entry_id.clone(), true)
                             });
                         };
 
@@ -4714,7 +4871,7 @@ impl gpui_kit::Render for LauncherView {
                         .id(format!("launch-{}", item.id))
                         .w_full()
                         .px_2()
-                        .py_1()
+                        .min_h(px(36.))
                         .flex_shrink_0()
                         .rounded(px(materials::radius(MaterialType::Utility, tokens)))
                         .flex()
@@ -4735,6 +4892,9 @@ impl gpui_kit::Render for LauncherView {
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_background))
                         .on_click(on_launch)
+                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            pin_shell.update(cx, |shell, cx| shell.toggle_dock_pin(&pin_id, cx));
+                        })
                         .child(icon)
                         .child(
                             div()
@@ -4743,6 +4903,14 @@ impl gpui_kit::Render for LauncherView {
                                 .truncate()
                                 .child(item.name.clone()),
                         )
+                        .when(pinned, |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(secondary)
+                                    .child("Pinned"),
+                            )
+                        })
                 })
                 .collect::<Vec<_>>()
         })
@@ -4764,16 +4932,12 @@ impl gpui_kit::Render for LauncherView {
             .gap_3()
             .child(
                 div()
-                    .text_color(ink)
-                    .text_size(px(18.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Apps"),
-            )
-            .child(
-                div()
                     .flex_shrink_0()
-                    .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-                    .bg(tint)
+                    .min_h(px(34.))
+                    .rounded(px(10.))
+                    .bg(materials::to_rgba(tokens.paper.background))
+                    .text_color(materials::to_rgba(tokens.paper.text))
+                    .shadow_sm()
                     .border_1()
                     .border_color(if search_focused {
                         materials::focus_color(&tokens)
@@ -4792,16 +4956,6 @@ impl gpui_kit::Render for LauncherView {
                             .w_full(),
                     ),
             )
-            .child(
-                div()
-                    .text_color(secondary)
-                    .text_size(px(11.0))
-                    .child(if total == 1 {
-                        "1 application".to_owned()
-                    } else {
-                        format!("{total} applications")
-                    }),
-            )
             .when(total == 0, |panel| {
                 panel.child(
                     div()
@@ -4811,12 +4965,28 @@ impl gpui_kit::Render for LauncherView {
                         .child("No matching application"),
                 )
             })
-            .when(total != 0, |panel| panel.child(list))
+            .when(total != 0, |panel| {
+                let (fill, rim, _) =
+                    materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens);
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rim.unwrap_or_else(|| materials::bar_edge(&tokens)))
+                        .bg(fill)
+                        .p_1()
+                        .child(list),
+                )
+            })
             .child(
                 div()
                     .text_color(secondary)
                     .text_size(px(11.0))
-                    .child("Up/Down select • Enter launch • Escape close"),
+                    .child("Enter launch · Right-click pin · Escape close"),
             );
         self.motion.panel(window, &tokens, content)
     }

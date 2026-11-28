@@ -6,9 +6,10 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::PathBuf};
 
 use crate::services::desktop_entry::{self, DesktopEntry};
 
@@ -198,11 +199,15 @@ fn search_rank(entry: &DesktopEntry, needle: &str) -> Option<u8> {
 pub trait LaunchBackend: Send + Sync {
     /// Start the entry and return the new process id.
     fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32, String>;
+
+    fn reap(&self) {}
 }
 
 /// Backend that starts the real process.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ProcessLaunchBackend;
+#[derive(Debug, Default)]
+pub struct ProcessLaunchBackend {
+    children: Mutex<Vec<std::process::Child>>,
+}
 
 impl LaunchBackend for ProcessLaunchBackend {
     fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32, String> {
@@ -212,7 +217,16 @@ impl LaunchBackend for ProcessLaunchBackend {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let child = command.spawn().map_err(|error| error.to_string())?;
-        Ok(child.id())
+        let pid = child.id();
+        self.children.lock().unwrap().push(child);
+        Ok(pid)
+    }
+
+    fn reap(&self) {
+        self.children
+            .lock()
+            .unwrap()
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
 }
 
@@ -220,7 +234,11 @@ impl LaunchBackend for ProcessLaunchBackend {
 #[derive(Clone, Debug)]
 pub enum LauncherCommand {
     /// Start the entry with this id.
-    Launch { id: String, args: Vec<String> },
+    Launch {
+        id: String,
+        args: Vec<String>,
+        request: u64,
+    },
 }
 
 /// Result of one launcher command.
@@ -229,9 +247,69 @@ pub enum LauncherResult {
     /// The catalog finished loading.
     Catalog(AppCatalog),
     /// The entry started.
-    Started { id: String, pid: u32 },
+    Started { id: String, pid: u32, request: u64 },
     /// The entry did not start.
-    Failed { id: String, message: String },
+    Failed {
+        id: String,
+        message: String,
+        request: u64,
+    },
+}
+
+const CATALOG_REFRESH: Duration = Duration::from_secs(10);
+
+type DesktopEntryStamp = (u64, u64, u64, Option<SystemTime>);
+type CatalogStamp = BTreeMap<PathBuf, DesktopEntryStamp>;
+
+fn catalog_stamp(directories: &[PathBuf]) -> CatalogStamp {
+    directories
+        .iter()
+        .flat_map(|directory| fs::read_dir(directory).ok().into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "desktop")
+        })
+        .filter_map(|path| {
+            let info = fs::metadata(&path).ok()?;
+            info.is_file().then_some((
+                path,
+                (info.dev(), info.ino(), info.len(), info.modified().ok()),
+            ))
+        })
+        .collect()
+}
+
+struct CatalogRefresh {
+    directories: Vec<PathBuf>,
+    previous: CatalogStamp,
+    next: Instant,
+}
+
+impl CatalogRefresh {
+    fn new() -> Self {
+        let directories = desktop_entry::application_dirs();
+        let previous = catalog_stamp(&directories);
+        Self {
+            directories,
+            previous,
+            next: Instant::now() + CATALOG_REFRESH,
+        }
+    }
+
+    fn poll(&mut self) -> Option<AppCatalog> {
+        let now = Instant::now();
+        if now < self.next {
+            return None;
+        }
+        self.next = now + CATALOG_REFRESH;
+        let current = catalog_stamp(&self.directories);
+        if current == self.previous {
+            return None;
+        }
+        self.previous = current;
+        Some(AppCatalog::discover())
+    }
 }
 
 /// Serialized launcher worker.
@@ -249,6 +327,7 @@ impl LauncherWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
         std::thread::spawn(move || {
+            let refresh = CatalogRefresh::new();
             let catalog = AppCatalog::discover();
             if result_tx
                 .send(LauncherResult::Catalog(catalog.clone()))
@@ -256,7 +335,13 @@ impl LauncherWorker {
             {
                 return;
             }
-            run_worker(catalog, Arc::new(ProcessLaunchBackend), cmd_rx, result_tx);
+            run_worker(
+                catalog,
+                Arc::new(ProcessLaunchBackend::default()),
+                cmd_rx,
+                result_tx,
+                Some(refresh),
+            );
         });
         Self { cmd_tx, result_rx }
     }
@@ -268,7 +353,7 @@ impl LauncherWorker {
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
         std::thread::spawn(move || {
             let _ = result_tx.send(LauncherResult::Catalog(catalog.clone()));
-            run_worker(catalog, backend, cmd_rx, result_tx);
+            run_worker(catalog, backend, cmd_rx, result_tx, None);
         });
         Self { cmd_tx, result_rx }
     }
@@ -276,25 +361,44 @@ impl LauncherWorker {
 
 /// Run the launcher loop until the command channel closes.
 fn run_worker(
-    catalog: AppCatalog,
+    mut catalog: AppCatalog,
     backend: Arc<dyn LaunchBackend>,
     cmd_rx: Receiver<LauncherCommand>,
     result_tx: Sender<LauncherResult>,
+    mut refresh: Option<CatalogRefresh>,
 ) {
-    while let Ok(command) = cmd_rx.recv() {
-        let LauncherCommand::Launch { id, args } = command;
+    loop {
+        backend.reap();
+        if let Some(updated) = refresh.as_mut().and_then(CatalogRefresh::poll) {
+            catalog = updated;
+            if result_tx
+                .send(LauncherResult::Catalog(catalog.clone()))
+                .is_err()
+            {
+                break;
+            }
+        }
+        let LauncherCommand::Launch { id, args, request } =
+            match cmd_rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
         let result = match catalog.get(&id) {
             None => LauncherResult::Failed {
                 id: id.clone(),
+                request,
                 message: format!("unknown desktop entry: {id}"),
             },
             Some(entry) => match backend.launch(entry, &args) {
                 Ok(pid) => LauncherResult::Started {
                     id: id.clone(),
                     pid,
+                    request,
                 },
                 Err(message) => LauncherResult::Failed {
                     id: id.clone(),
+                    request,
                     message,
                 },
             },
@@ -308,7 +412,41 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+
+    #[test]
+    fn catalog_stamp_changes_when_desktop_files_change() {
+        let root =
+            std::env::temp_dir().join(format!("rshell-catalog-stamp-{}", std::process::id()));
+        let path = root.join("new.desktop");
+        fs::create_dir_all(&root).unwrap();
+        let directories = [root.clone()];
+        let initial = catalog_stamp(&directories);
+        fs::write(&path, "one").unwrap();
+        let installed = catalog_stamp(&directories);
+        assert_ne!(installed, initial);
+        fs::write(&path, "updated").unwrap();
+        assert_ne!(catalog_stamp(&directories), installed);
+        fs::remove_file(path).unwrap();
+        assert_eq!(catalog_stamp(&directories), initial);
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn exited_desktop_process_is_reaped() {
+        let backend = ProcessLaunchBackend::default();
+        let mut app = entry("test-exit", "Exit", None);
+        app.exec = "sh -c \"exit 0\"".into();
+        backend.launch(&app, &[]).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            backend.reap();
+            if backend.children.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     fn entry(id: &str, name: &str, class: Option<&str>) -> DesktopEntry {
         DesktopEntry {
@@ -471,6 +609,7 @@ mod tests {
         worker
             .cmd_tx
             .send(LauncherCommand::Launch {
+                request: 42,
                 id: "firefox".to_owned(),
                 args: vec!["https://example.com".to_owned()],
             })
@@ -479,7 +618,8 @@ mod tests {
         assert!(matches!(result, LauncherResult::Catalog(_)));
         let result = worker.result_rx.recv().expect("launch result");
         match result {
-            LauncherResult::Started { id, pid } => {
+            LauncherResult::Started { id, pid, request } => {
+                assert_eq!(request, 42);
                 assert_eq!(id, "firefox");
                 assert_eq!(pid, 4242);
             }
@@ -498,13 +638,19 @@ mod tests {
         worker
             .cmd_tx
             .send(LauncherCommand::Launch {
+                request: 42,
                 id: "missing".to_owned(),
                 args: Vec::new(),
             })
             .expect("send command");
         let _ = worker.result_rx.recv().expect("catalog result");
         match worker.result_rx.recv().expect("launch result") {
-            LauncherResult::Failed { id, message } => {
+            LauncherResult::Failed {
+                id,
+                message,
+                request,
+            } => {
+                assert_eq!(request, 42);
                 assert_eq!(id, "missing");
                 assert!(message.contains("unknown desktop entry"));
             }
@@ -519,13 +665,19 @@ mod tests {
         worker
             .cmd_tx
             .send(LauncherCommand::Launch {
+                request: 42,
                 id: "firefox".to_owned(),
                 args: Vec::new(),
             })
             .expect("send command");
         let _ = worker.result_rx.recv().expect("catalog result");
         match worker.result_rx.recv().expect("launch result") {
-            LauncherResult::Failed { id, message } => {
+            LauncherResult::Failed {
+                id,
+                message,
+                request,
+            } => {
+                assert_eq!(request, 42);
                 assert_eq!(id, "firefox");
                 assert_eq!(message, "spawn failed");
             }

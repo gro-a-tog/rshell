@@ -731,6 +731,10 @@ mod dbus_tests {
     #[ignore = "requires dbus-run-session"]
     fn private_bus_registers_custom_item_path_and_activates() {
         let worker = TrayWorker::spawn().expect("spawn tray worker");
+        assert!(matches!(
+            worker.result_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(TrayResult::Registered { owns_service: true })
+        ));
         let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
         let activate_calls = Arc::new(AtomicUsize::new(0));
         let item_conn = zbus::blocking::connection::Builder::session()

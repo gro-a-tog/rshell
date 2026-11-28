@@ -673,6 +673,60 @@ impl SettingsPanel {
         let show_launcher = self.shell_settings.show_launcher;
         let clipboard_history = self.shell_settings.clipboard_history;
 
+        let shell = self.shell.read(cx);
+        let favorites = shell
+            .shell_config
+            .shell
+            .dock_pins
+            .iter()
+            .map(|id| {
+                let name = shell
+                    .app_catalog()
+                    .get(id)
+                    .map_or_else(|| id.clone(), |entry| entry.name.clone());
+                (id.clone(), name)
+            })
+            .collect::<Vec<_>>();
+        let mut dock_pins = div().flex().flex_col().gap_1();
+        if !favorites.is_empty() {
+            dock_pins = dock_pins.child(
+                div()
+                    .text_sm()
+                    .text_color(secondary)
+                    .child("Dock favorites"),
+            );
+        }
+        for (id, name) in favorites {
+            dock_pins = dock_pins.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_color(ink)
+                            .child(name.clone()),
+                    )
+                    .child(
+                        materials::control(
+                            format!("remove-dock-pin-{id}"),
+                            tokens,
+                            crate::theme::ControlState::Resting,
+                        )
+                        .aria_label(format!("Remove {name} from dock"))
+                        .child("Remove")
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel
+                                .shell
+                                .update(cx, |shell, cx| shell.set_dock_pin(&id, false, cx));
+                        })),
+                    ),
+            );
+        }
+
         let on_toggle_keyboard_layout = cx.listener(move |panel, _, _, cx| {
             panel.shell_settings.show_keyboard_layout = !show_keyboard_layout;
             cx.notify();
@@ -878,6 +932,7 @@ impl SettingsPanel {
                 ink,
                 secondary,
             ))
+            .when(!self.shell.read(cx).shell_config.shell.dock_pins.is_empty(), |page| page.child(dock_pins))
             .child(toggle_row(
                 "Show Apps button",
                 self.shell_settings.show_launcher,

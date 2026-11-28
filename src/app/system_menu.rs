@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::network::{ConnectionKind, NetworkStatus};
+use crate::services::quick_controls;
 use gpui_kit::assets::IconName;
 use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
 use std::time::Instant;
@@ -489,6 +490,12 @@ struct SystemMenu {
     shell: Entity<ShellApp>,
     focus: FocusHandle,
     showing_notifications: bool,
+    sensors: crate::services::sensors::Sample,
+    sensor_task: Option<gpui_kit::Task<()>>,
+    quick_controls: Option<quick_controls::State>,
+    quick_request: u64,
+    quick_pending: bool,
+    quick_error: Option<String>,
     motion: emerge::Emerge,
     page_motion: emerge::Emerge,
     _observe_shell: Subscription,
@@ -515,6 +522,12 @@ impl SystemMenu {
             shell,
             focus,
             showing_notifications: notifications,
+            sensors: Default::default(),
+            sensor_task: None,
+            quick_controls: None,
+            quick_request: 0,
+            quick_pending: false,
+            quick_error: None,
             motion,
             page_motion: emerge::Emerge::settled(),
             _observe_shell: observe_shell,
@@ -524,6 +537,262 @@ impl SystemMenu {
     fn close(&self, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_system_menu(false, cx)));
+    }
+
+    fn open_sensors(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        self.sensors = Default::default();
+        let updates = crate::services::sensors::watch();
+        self.sensor_task = Some(cx.spawn(async move |view, cx| {
+            while let Ok(sample) = updates.recv().await {
+                if view
+                    .update(cx, |view, cx| {
+                        view.sensors = sample;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.page_motion = emerge::Emerge::new(Some(self.motion.local_origin(bounds.center())));
+        cx.notify();
+    }
+
+    fn sensor_readings(&self, tokens: &Tokens) -> impl IntoElement + use<> {
+        let (_, ink, secondary) = materials::frost_palette(tokens);
+        let percent = |value: Option<u8>| value.map(|value| format!("{value}%"));
+        let temperature = |value: Option<f32>| value.map(|value| format!("{value:.0} °C"));
+        let usage = |reading: Option<(u64, u64)>| {
+            reading.map(|(used, total)| {
+                if total == 0 {
+                    "Off".to_owned()
+                } else {
+                    format!("{} / {}", sensor_size(used), sensor_size(total))
+                }
+            })
+        };
+        let speed = |value: Option<u64>| value.map(|value| format!("{}/s", sensor_size(value)));
+        let mut list = div()
+            .id("sensor-readings")
+            .min_h(px(0.))
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (label, value) in [
+            ("CPU usage", percent(self.sensors.cpu)),
+            ("CPU temperature", temperature(self.sensors.cpu_temperature)),
+            ("Memory", usage(self.sensors.memory)),
+            ("Swap", usage(self.sensors.swap)),
+            ("Download", speed(self.sensors.receive)),
+            ("Upload", speed(self.sensors.transmit)),
+            ("GPU usage", percent(self.sensors.gpu_busy)),
+            ("GPU temperature", temperature(self.sensors.gpu_temperature)),
+        ] {
+            let row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .min_h(px(30.))
+                .child(div().text_color(ink).child(label))
+                .child(
+                    div()
+                        .text_color(secondary)
+                        .child(value.unwrap_or_else(|| "Unavailable".to_owned())),
+                );
+            list = list.child(materials::utility_element(
+                row,
+                ControlState::Resting,
+                tokens,
+            ));
+        }
+        list
+    }
+
+    fn open_quick_controls(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        self.quick_controls = Some(quick_controls::State::default());
+        self.page_motion = emerge::Emerge::new(Some(self.motion.local_origin(bounds.center())));
+        self.request_quick_controls(None, cx);
+    }
+
+    fn request_quick_controls(
+        &mut self,
+        action: Option<quick_controls::Action>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_pending {
+            return;
+        }
+        self.quick_pending = true;
+        self.quick_error = None;
+        self.quick_request = self.quick_request.wrapping_add(1);
+        let request = self.quick_request;
+        let update = cx
+            .background_executor()
+            .spawn(async move { quick_controls::run(action) });
+        cx.spawn(async move |view, cx| {
+            let result = update.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.quick_request != request || view.quick_controls.is_none() {
+                    return;
+                }
+                view.quick_pending = false;
+                match result {
+                    Ok((state, error)) => {
+                        view.quick_controls = Some(state);
+                        view.quick_error = error;
+                    }
+                    Err(error) => view.quick_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn quick_controls(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (_, _, secondary) = materials::frost_palette(tokens);
+        let mut list = div()
+            .id("system-quick-controls")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if let Some(state) = &self.quick_controls {
+            let pending = self.quick_pending;
+            for (id, label, enabled) in [
+                ("wifi", "Wi-Fi", state.wifi),
+                ("bluetooth", "Bluetooth", state.bluetooth),
+            ] {
+                let style = if enabled == Some(true) {
+                    ControlState::Focused
+                } else {
+                    ControlState::Resting
+                };
+                let value = match enabled {
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                    None => "Unavailable",
+                };
+                list = list.child(
+                    materials::control(id, tokens, style)
+                        .w_full()
+                        .justify_between()
+                        .aria_label(format!("{label}, {value}"))
+                        .child(label)
+                        .child(value)
+                        .when_some(enabled.filter(|_| !pending), |button, enabled| {
+                            button.on_click(cx.listener(move |view, _, _, cx| {
+                                let action = if id == "wifi" {
+                                    quick_controls::Action::Wifi(!enabled)
+                                } else {
+                                    quick_controls::Action::Bluetooth(!enabled)
+                                };
+                                view.request_quick_controls(Some(action), cx);
+                            }))
+                        }),
+                );
+            }
+            list = list.child(div().mt_2().text_color(secondary).child("Power profile"));
+            if state.profiles.is_empty() && !pending {
+                list = list.child(
+                    div()
+                        .text_color(secondary)
+                        .child("Power profiles unavailable"),
+                );
+            }
+            for profile in &state.profiles {
+                let name = match profile.as_str() {
+                    "balanced" => "Balanced",
+                    "power-saver" => "Power Saver",
+                    "performance" => "Performance",
+                    _ => profile,
+                };
+                let selected = state.power.as_ref() == Some(profile);
+                let profile_id = profile.clone();
+                list = list.child(
+                    materials::control(
+                        format!("power-{profile}"),
+                        tokens,
+                        if selected {
+                            ControlState::Focused
+                        } else {
+                            ControlState::Resting
+                        },
+                    )
+                    .w_full()
+                    .justify_between()
+                    .child(name.to_owned())
+                    .children(selected.then_some("Active"))
+                    .when(!selected && !pending, |button| {
+                        button.on_click(cx.listener(move |view, _, _, cx| {
+                            view.request_quick_controls(
+                                Some(quick_controls::Action::Power(profile_id.clone())),
+                                cx,
+                            );
+                        }))
+                    }),
+                );
+            }
+        }
+        use crate::services::night_light::Status;
+        let night_light_status = self.shell.read(cx).night_light_status.clone();
+        let active = matches!(night_light_status, Some(Status::Active { .. }));
+        let value = match &night_light_status {
+            Some(Status::Starting) => "Starting…".into(),
+            Some(Status::Active { warmed, outputs }) if warmed != outputs => {
+                format!("{warmed}/{outputs} displays")
+            }
+            Some(Status::Active { .. }) => "On".into(),
+            Some(Status::Unavailable(_)) => "Unavailable".into(),
+            None => "Off".into(),
+        };
+        list = list.child(
+            materials::control(
+                "night-light",
+                tokens,
+                if active {
+                    ControlState::Focused
+                } else {
+                    ControlState::Resting
+                },
+            )
+            .w_full()
+            .justify_between()
+            .aria_label(format!("Night Light, {value}"))
+            .child("Night Light")
+            .child(value)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.shell
+                    .update(cx, |shell, cx| shell.toggle_night_light(cx));
+            })),
+        );
+        if let Some(Status::Unavailable(reason)) = &night_light_status {
+            list = list.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(secondary)
+                    .child(reason.clone()),
+            );
+        }
+        if self.quick_pending {
+            list = list.child(
+                div()
+                    .text_color(secondary)
+                    .child("Reading system settings…"),
+            );
+        }
+        if let Some(error) = &self.quick_error {
+            list = list.child(div().text_color(secondary).child(error.clone()));
+        }
+        list
     }
 
     fn notifications(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -651,7 +920,50 @@ impl SystemMenu {
     fn shortcuts_and_tray(&self, tokens: &Tokens, cx: &mut Context<Self>) -> gpui_kit::Div {
         let (_, ink, _) = materials::frost_palette(tokens);
         let shell = self.shell.read(cx);
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(emerge::trigger(
+                materials::control("show-system-sensors", tokens, ControlState::Resting)
+                    .aria_label("System sensors")
+                    .child("Sensors"),
+                cx,
+                |view, bounds, _, cx| view.open_sensors(bounds, cx),
+            ));
+        row = row.child(emerge::trigger(
+            materials::control("show-quick-controls", tokens, ControlState::Resting)
+                .child("Connections & power"),
+            cx,
+            |view, bounds, _, cx| view.open_quick_controls(bounds, cx),
+        ));
+        let awake = shell.keep_awake.is_some();
+        let pending = shell.keep_awake_pending;
+        row = row.child(
+            materials::control(
+                "keep-awake",
+                tokens,
+                if awake {
+                    ControlState::Focused
+                } else {
+                    ControlState::Resting
+                },
+            )
+            .aria_label("Keep Awake")
+            .child(icon(IconName::Coffee, ink))
+            .child(if pending {
+                "Starting…"
+            } else if awake {
+                "Awake · On"
+            } else {
+                "Keep Awake"
+            })
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.shell
+                    .update(cx, |shell, cx| shell.toggle_keep_awake(cx));
+            })),
+        );
         for (id, label, symbol) in [
             ("settings", "Settings", IconName::Settings),
             ("diagnostics", "Diagnostics", IconName::Info),
@@ -962,6 +1274,18 @@ impl SystemMenu {
     }
 }
 
+fn sensor_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.1} MiB", bytes as f64 / (1_u64 << 20) as f64)
+    } else if bytes >= 1 << 10 {
+        format!("{:.1} KiB", bytes as f64 / 1024.)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 impl Render for SystemMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
@@ -972,6 +1296,9 @@ impl Render for SystemMenu {
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let showing_notifications = self.showing_notifications;
+        let showing_sensors = self.sensor_task.is_some();
+        let showing_quick_controls = self.quick_controls.is_some();
+        let showing_subpage = showing_notifications || showing_sensors || showing_quick_controls;
         let controls = [Control::Volume, Control::Brightness]
             .into_iter()
             .filter(|control| control.enabled(self.shell.read(cx)))
@@ -1011,9 +1338,13 @@ impl Render for SystemMenu {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(if showing_notifications { 17. } else { 22. }))
+                            .text_size(px(if showing_subpage { 17. } else { 22. }))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(if showing_notifications {
+                            .child(if showing_quick_controls {
+                                "Connections & power".to_owned()
+                            } else if showing_sensors {
+                                "System sensors".to_owned()
+                            } else if showing_notifications {
                                 "Notifications".to_owned()
                             } else {
                                 time
@@ -1026,26 +1357,28 @@ impl Render for SystemMenu {
                             ControlState::Resting,
                         )
                         .gap_1()
-                        .aria_label(if showing_notifications {
+                        .aria_label(if showing_subpage {
                             "Back to system controls".to_owned()
                         } else {
                             format!("Notifications, {unread} unread")
                         })
                         .child(icon(
-                            if showing_notifications {
+                            if showing_subpage {
                                 IconName::ArrowLeft
                             } else {
                                 IconName::Bell
                             },
                             ink,
                         ))
-                        .children(
-                            (!showing_notifications && unread > 0).then(|| unread.to_string()),
-                        ),
+                        .children((!showing_subpage && unread > 0).then(|| unread.to_string())),
                         cx,
                         |view, bounds, _, cx| {
                             let origin = view.motion.local_origin(bounds.center());
-                            view.showing_notifications = !view.showing_notifications;
+                            if view.quick_controls.take().is_some() {
+                                view.quick_pending = false;
+                            } else if view.sensor_task.take().is_none() {
+                                view.showing_notifications = !view.showing_notifications;
+                            }
                             view.page_motion = emerge::Emerge::new(Some(origin));
                             cx.notify();
                         },
@@ -1057,38 +1390,53 @@ impl Render for SystemMenu {
                             .child(icon(IconName::X, ink)),
                     ),
             )
+            .when(showing_quick_controls, |menu| {
+                menu.child(self.quick_controls(&tokens, cx))
+            })
+            .when(showing_sensors, |menu| {
+                menu.child(self.sensor_readings(&tokens))
+            })
             .when(showing_notifications, |menu| {
                 menu.child(self.notifications(&tokens, cx))
             })
-            .when(!showing_notifications && showing_tray, |menu| {
+            .when(!showing_subpage && showing_tray, |menu| {
                 menu.child(self.tray_menu(&tokens, cx))
             })
-            .when(!showing_notifications && !showing_tray, |menu| {
-                menu.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_color(secondary)
-                        .child(icon(IconName::Calendar, secondary))
-                        .children(top_bar::current_date(
-                            crate::services::shell_config::DateDisplay::Long,
-                        )),
-                )
-                .children(
-                    controls
-                        .iter()
-                        .map(|control| self.row(*control, &tokens, cx)),
-                )
-                .children(self.system_status(&tokens, cx))
-                .child(self.network_status(&tokens, cx))
-                .child(self.shortcuts_and_tray(&tokens, cx))
-                .children((!controls.is_empty()).then(|| {
-                    div()
-                        .text_color(secondary)
-                        .text_size(px(12.))
-                        .child("Scroll over a control to adjust it")
-                }))
+            .when(!showing_subpage && !showing_tray, |menu| {
+                let controls_page = div()
+                    .id("system-controls-home")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_color(secondary)
+                            .child(icon(IconName::Calendar, secondary))
+                            .children(top_bar::current_date(
+                                crate::services::shell_config::DateDisplay::Long,
+                            )),
+                    )
+                    .children(
+                        controls
+                            .iter()
+                            .map(|control| self.row(*control, &tokens, cx)),
+                    )
+                    .children(self.system_status(&tokens, cx))
+                    .child(self.network_status(&tokens, cx))
+                    .child(self.shortcuts_and_tray(&tokens, cx))
+                    .children((!controls.is_empty()).then(|| {
+                        div()
+                            .text_color(secondary)
+                            .text_size(px(12.))
+                            .child("Scroll over a control to adjust it")
+                    }));
+                menu.child(controls_page)
             });
         let page_size = self.motion.content_size(window.viewport_size());
         let (content, outline) = self.page_motion.page(window, &tokens, page_size, content);

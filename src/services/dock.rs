@@ -60,7 +60,11 @@ pub struct CompositorWindow {
 ///
 /// Windows without a class are skipped, because a window without a class
 /// cannot be grouped or launched.
-pub fn build_dock(windows: &[CompositorWindow], catalog: &AppCatalog) -> Vec<DockApp> {
+pub fn build_dock(
+    windows: &[CompositorWindow],
+    catalog: &AppCatalog,
+    pins: &[String],
+) -> Vec<DockApp> {
     let mut apps: BTreeMap<String, DockApp> = BTreeMap::new();
     for window in windows {
         if window.class.is_empty() {
@@ -90,7 +94,25 @@ pub fn build_dock(windows: &[CompositorWindow], catalog: &AppCatalog) -> Vec<Doc
             });
         }
     }
-    apps.into_values().collect()
+    let mut ordered = Vec::new();
+    for id in pins {
+        if let Some(app) = apps.remove(id) {
+            ordered.push(app);
+        } else if let Some(entry) = catalog
+            .get(id)
+            .filter(|entry| !entry.hidden && !entry.exec.is_empty())
+        {
+            ordered.push(DockApp {
+                key: id.clone(),
+                name: entry.name.clone(),
+                class: String::new(),
+                desktop_entry: Some(id.clone()),
+                windows: Vec::new(),
+            });
+        }
+    }
+    ordered.extend(apps.into_values());
+    ordered
 }
 
 #[cfg(test)]
@@ -127,6 +149,33 @@ mod tests {
     }
 
     #[test]
+    fn favorites_keep_order_and_share_tiles_with_running_windows() {
+        let catalog = AppCatalog::from_entries([
+            entry("firefox", "Firefox", Some("firefox")),
+            entry("editor", "Editor", None),
+        ]);
+        let dock = build_dock(
+            &[
+                window("firefox", "0x1", "Window"),
+                window("other", "0x2", "Other"),
+            ],
+            &catalog,
+            &[
+                "editor".to_owned(),
+                "missing".to_owned(),
+                "firefox".to_owned(),
+            ],
+        );
+        assert_eq!(
+            dock.iter().map(|app| app.key.as_str()).collect::<Vec<_>>(),
+            ["editor", "firefox", "other"]
+        );
+        assert!(!dock[0].is_running());
+        assert_eq!(dock[0].desktop_entry.as_deref(), Some("editor"));
+        assert_eq!(dock[1].window_count(), 1);
+    }
+
+    #[test]
     fn windows_of_one_app_are_grouped() {
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
         let dock = build_dock(
@@ -136,6 +185,7 @@ mod tests {
                 window("code", "0x3", "Three"),
             ],
             &catalog,
+            &[],
         );
         assert_eq!(dock.len(), 2);
         let firefox = dock
@@ -160,7 +210,7 @@ mod tests {
     #[test]
     fn a_window_without_a_class_is_skipped() {
         let catalog = AppCatalog::default();
-        let dock = build_dock(&[window("", "0x1", "One")], &catalog);
+        let dock = build_dock(&[window("", "0x1", "One")], &catalog, &[]);
         assert!(dock.is_empty());
     }
 
@@ -170,6 +220,7 @@ mod tests {
         let dock = build_dock(
             &[window("app", "0x1", "One"), window("app", "0x1", "One")],
             &catalog,
+            &[],
         );
         assert_eq!(dock.len(), 1);
         assert_eq!(dock[0].window_count(), 1);
@@ -178,6 +229,6 @@ mod tests {
     #[test]
     fn an_empty_window_list_has_no_dock_apps() {
         let catalog = AppCatalog::default();
-        assert!(build_dock(&[], &catalog).is_empty());
+        assert!(build_dock(&[], &catalog, &[]).is_empty());
     }
 }

@@ -78,6 +78,7 @@ pub struct ShellSettings {
     pub bar_output: Option<String>,
     /// The number of dock applications that the bar shows.
     pub dock_max_items: u32,
+    pub dock_pins: Vec<String>,
     pub show_keyboard_layout: bool,
     pub show_volume: bool,
     pub show_brightness: bool,
@@ -98,6 +99,7 @@ impl Default for ShellSettings {
             date_display: DateDisplay::default(),
             bar_output: None,
             dock_max_items: 8,
+            dock_pins: Vec::new(),
             show_keyboard_layout: true,
             show_volume: true,
             show_brightness: true,
@@ -125,6 +127,17 @@ impl ShellSettings {
                 "dock item limit must be between 1 and 20, got {}",
                 self.dock_max_items
             ));
+        }
+        if self.dock_pins.len() > 20 {
+            return Err("the dock can store at most 20 favorites".to_owned());
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        if self
+            .dock_pins
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 255 || !unique.insert(id))
+        {
+            return Err("dock favorites must be unique desktop entry IDs".to_owned());
         }
         Ok(())
     }
@@ -201,7 +214,7 @@ pub enum ConfigResult {
 pub struct ShellConfigRuntime {
     accepted: ShellConfig,
     generation: u64,
-    pending_generation: Option<u64>,
+    pending: Option<(u64, ShellConfig)>,
     result_rx: Receiver<(u64, ConfigResult)>,
     work_tx: Sender<(u64, ShellConfig)>,
 }
@@ -235,7 +248,7 @@ impl ShellConfigRuntime {
         Self {
             accepted: settings,
             generation: 0,
-            pending_generation: None,
+            pending: None,
             result_rx,
             work_tx,
         }
@@ -246,6 +259,13 @@ impl ShellConfigRuntime {
         &self.accepted
     }
 
+    /// Include any validated update that is still being saved.
+    pub fn desired(&self) -> &ShellConfig {
+        self.pending
+            .as_ref()
+            .map_or(&self.accepted, |(_, config)| config)
+    }
+
     /// Request a new configuration.
     ///
     /// The settings are validated before the request is sent, so an invalid
@@ -254,8 +274,10 @@ impl ShellConfigRuntime {
         settings.validate()?;
         self.generation += 1;
         let generation = self.generation;
-        self.pending_generation = Some(generation);
-        let _ = self.work_tx.send((generation, settings));
+        self.work_tx
+            .send((generation, settings.clone()))
+            .map_err(|_| "the settings worker is unavailable".to_owned())?;
+        self.pending = Some((generation, settings));
         Ok(generation)
     }
 
@@ -263,10 +285,10 @@ impl ShellConfigRuntime {
     pub fn poll_results(&mut self) -> Option<ConfigResult> {
         let mut latest = None;
         while let Ok((generation, result)) = self.result_rx.try_recv() {
-            if self.pending_generation != Some(generation) {
+            if self.pending.as_ref().map(|(id, _)| *id) != Some(generation) {
                 continue;
             }
-            self.pending_generation = None;
+            self.pending = None;
             if let ConfigResult::Accepted(config) = &result {
                 self.accepted = config.clone();
             }
@@ -280,6 +302,7 @@ impl ShellConfigRuntime {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -305,6 +328,41 @@ mod tests {
         assert!(config.validate().is_err());
         config.shell.dock_max_items = 20;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn favorites_are_backward_compatible_and_can_be_edited_while_saving() {
+        let mut config: ShellConfig =
+            serde_json::from_str(r#"{"shell":{"show_dock":true}}"#).unwrap();
+        assert!(config.shell.dock_pins.is_empty());
+        config.shell.dock_pins.push("org.example.Editor".to_owned());
+
+        let path = temp_path("dock-favorites");
+        let mut runtime = ShellConfigRuntime::with_path(ShellConfig::default(), path.clone());
+        let mut invalid = config.clone();
+        invalid
+            .shell
+            .dock_pins
+            .push("org.example.Editor".to_owned());
+        assert!(runtime.apply(invalid).is_err());
+        runtime.apply(config).unwrap();
+        let mut combined = runtime.desired().clone();
+        combined.shell.show_launcher = true;
+        runtime.apply(combined.clone()).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while runtime.poll_results().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "favorites save timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.settings(), &combined);
+        let saved: ShellConfig =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved, combined);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -126,7 +126,13 @@ impl Render for Dock {
                     .as_deref()
                     .and_then(|id| shell.app_catalog.get(id))
                     .and_then(|entry| entry.icon_path.clone());
-                (app.key.clone(), app.name.clone(), icon_path)
+                (
+                    app.key.clone(),
+                    app.name.clone(),
+                    icon_path,
+                    app.desktop_entry.clone(),
+                    app.is_running(),
+                )
             })
             .collect();
         let (tint, ink, _) = materials::frost_palette(&tokens);
@@ -142,11 +148,21 @@ impl Render for Dock {
             .border_1()
             .border_color(materials::bar_edge(&tokens))
             .overflow_hidden();
-        for (key, name, path) in entries {
+        for (key, name, path, desktop_entry, running) in entries {
             let app = self.shell.clone();
-            let tooltip = name.clone();
+            let pin_shell = self.shell.clone();
+            let tooltip = if let Some(id) = &desktop_entry {
+                let pinned = shell.shell_config.shell.dock_pins.contains(id);
+                format!(
+                    "{name} · Right-click to {}",
+                    if pinned { "unpin" } else { "pin" }
+                )
+            } else {
+                name.clone()
+            };
             let tile = materials::control(key.clone(), &tokens, ControlState::Resting)
                 .size(px(TILE_WIDTH as f32))
+                .relative()
                 .justify_center()
                 .aria_label(name)
                 .tooltip({
@@ -158,7 +174,23 @@ impl Render for Dock {
                         shell.activate_dock_app(&key);
                         cx.notify();
                     })
-                }));
+                }))
+                .when_some(desktop_entry, |tile, id| {
+                    tile.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        pin_shell.update(cx, |shell, cx| shell.toggle_dock_pin(&id, cx));
+                    })
+                })
+                .when(running, |tile| {
+                    tile.child(
+                        div()
+                            .absolute()
+                            .bottom(px(3.))
+                            .left(px(TILE_WIDTH as f32 / 2. - 2.))
+                            .size(px(4.))
+                            .rounded_full()
+                            .bg(materials::focus_color(&tokens)),
+                    )
+                });
             dock = dock.child(match path {
                 Some(path) => tile.child(
                     img(gpui_kit::ImageSource::from(path))
