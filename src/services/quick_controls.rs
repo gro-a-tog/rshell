@@ -1,30 +1,44 @@
-//! Confirmed radio and power-profile controls for the system menu.
+//! Radio, power-profile, and session controls for the system menu.
 
 use std::{collections::HashMap, time::Duration};
 use zbus::{
     blocking::{Connection, Proxy, connection::Builder, fdo::ObjectManagerProxy},
     proxy::CacheProperties,
-    zvariant::OwnedValue,
+    zvariant::{OwnedObjectPath, OwnedValue},
 };
+
+use super::hyprland::{self, DispatchSyntax, SocketPaths};
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const POWER: &str = "org.freedesktop.UPower.PowerProfiles";
 const POWER_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
+const DEVICE: &str = "org.bluez.Device1";
 
 #[derive(Default)]
 pub struct State {
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
+    pub bluetooth_connected: Option<usize>,
     pub power: Option<String>,
     pub profiles: Vec<String>,
 }
 
 pub enum Action {
+    RadioOrPower(RadioOrPower),
+    Session(SessionAction),
+}
+
+pub enum RadioOrPower {
     Wifi(bool),
     Bluetooth(bool),
     Power(String),
+}
+
+pub enum SessionAction {
+    Lock,
+    LogOut,
 }
 
 fn proxy<'a>(
@@ -58,17 +72,20 @@ fn legacy_power(bus: &Connection) -> zbus::Result<Proxy<'static>> {
     )
 }
 
-fn bluetooth_path(bus: &Connection) -> zbus::Result<String> {
-    let objects = ObjectManagerProxy::builder(bus)
+fn bluetooth_objects(bus: &Connection) -> zbus::Result<zbus::fdo::ManagedObjects> {
+    Ok(ObjectManagerProxy::builder(bus)
         .destination(BLUEZ)?
         .path("/")?
         .build()?
-        .get_managed_objects()?;
+        .get_managed_objects()?)
+}
+
+fn bluetooth_path(objects: &zbus::fdo::ManagedObjects) -> zbus::Result<&OwnedObjectPath> {
     objects
-        .into_iter()
+        .iter()
         .filter(|(_, interfaces)| interfaces.contains_key(ADAPTER))
-        .map(|(path, _)| path.to_string())
-        .min()
+        .map(|(path, _)| path)
+        .min_by_key(|path| path.as_str())
         .ok_or_else(|| zbus::Error::Failure("Bluetooth adapter unavailable".into()))
 }
 
@@ -88,11 +105,31 @@ fn read(bus: &Connection) -> State {
             .then(|| proxy.get_property("WirelessEnabled").ok())
             .flatten()
     });
-    let bluetooth = bluetooth_path(bus).ok().and_then(|path| {
-        proxy(bus, BLUEZ, &path, ADAPTER)
+    let bluetooth = bluetooth_objects(bus).ok();
+    let adapter_path = bluetooth
+        .as_ref()
+        .and_then(|objects| bluetooth_path(objects).ok());
+    let bluetooth_powered = adapter_path.and_then(|path| {
+        proxy(bus, BLUEZ, path.as_str(), ADAPTER)
             .ok()?
             .get_property("Powered")
             .ok()
+    });
+    let bluetooth_connected = bluetooth.as_ref().zip(adapter_path).map(|(objects, path)| {
+        objects
+            .values()
+            .filter_map(|interfaces| interfaces.get(DEVICE))
+            .filter(|properties| {
+                properties
+                    .get("Connected")
+                    .and_then(|value| bool::try_from(value).ok())
+                    == Some(true)
+                    && properties
+                        .get("Adapter")
+                        .and_then(|value| <&zbus::zvariant::ObjectPath<'_>>::try_from(value).ok())
+                        == Some(&**path)
+            })
+            .count()
     });
     let power = power(bus)
         .ok()
@@ -112,20 +149,22 @@ fn read(bus: &Connection) -> State {
     };
     State {
         wifi,
-        bluetooth,
+        bluetooth: bluetooth_powered,
+        bluetooth_connected,
         power,
         profiles,
     }
 }
 
-fn apply(bus: &Connection, action: Action) -> zbus::Result<()> {
+fn apply(bus: &Connection, action: RadioOrPower) -> zbus::Result<()> {
     match action {
-        Action::Wifi(enabled) => wifi(bus)?.set_property("WirelessEnabled", enabled)?,
-        Action::Bluetooth(enabled) => {
-            let path = bluetooth_path(bus)?;
-            proxy(bus, BLUEZ, &path, ADAPTER)?.set_property("Powered", enabled)?;
+        RadioOrPower::Wifi(enabled) => wifi(bus)?.set_property("WirelessEnabled", enabled)?,
+        RadioOrPower::Bluetooth(enabled) => {
+            let objects = bluetooth_objects(bus)?;
+            let path = bluetooth_path(&objects)?;
+            proxy(bus, BLUEZ, path.as_str(), ADAPTER)?.set_property("Powered", enabled)?;
         }
-        Action::Power(profile) => {
+        RadioOrPower::Power(profile) => {
             // Use the interface that actually reports a profile on this host.
             let modern = power(bus)?;
             let proxy = if modern.get_property::<String>("ActiveProfile").is_ok() {
@@ -142,12 +181,37 @@ fn apply(bus: &Connection, action: Action) -> zbus::Result<()> {
     Ok(())
 }
 
-pub fn run(action: Option<Action>) -> Result<(State, Option<String>), String> {
+pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>), String> {
+    let action = match action {
+        Some(Action::Session(action)) => return session_action(action).map(|()| (None, None)),
+        Some(Action::RadioOrPower(action)) => Some(action),
+        None => None,
+    };
     let bus = Builder::system()
         .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build())
         .map_err(|error| error.to_string())?;
     let error = action
         .and_then(|action| apply(&bus, action).err())
         .map(|error| error.to_string());
-    Ok((read(&bus), error))
+    Ok((Some(read(&bus)), error))
+}
+
+fn session_action(action: SessionAction) -> Result<(), String> {
+    let paths = SocketPaths::from_env().ok_or("Hyprland session unavailable")?;
+    let version = hyprland::compositor_version(&paths).map_err(|error| error.to_string())?;
+    let command = match (action, DispatchSyntax::for_version(&version)) {
+        (SessionAction::Lock, DispatchSyntax::Lua) => "dispatch hl.dsp.exec_cmd(\"hyprlock\")",
+        (SessionAction::Lock, DispatchSyntax::Legacy) => "dispatch exec hyprlock",
+        (SessionAction::LogOut, DispatchSyntax::Lua) => "dispatch hl.dsp.exit()",
+        (SessionAction::LogOut, DispatchSyntax::Legacy) => "dispatch exit",
+    };
+    let reply = hyprland::request(&paths, command).map_err(|error| error.to_string())?;
+    if reply.trim() == "ok" {
+        Ok(())
+    } else {
+        Err(format!(
+            "Hyprland rejected the session action: {}",
+            reply.trim()
+        ))
+    }
 }

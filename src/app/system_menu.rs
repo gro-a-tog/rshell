@@ -496,6 +496,7 @@ struct SystemMenu {
     quick_request: u64,
     quick_pending: bool,
     quick_error: Option<String>,
+    confirm_logout: bool,
     motion: emerge::Emerge,
     page_motion: emerge::Emerge,
     _observe_shell: Subscription,
@@ -528,6 +529,7 @@ impl SystemMenu {
             quick_request: 0,
             quick_pending: false,
             quick_error: None,
+            confirm_logout: false,
             motion,
             page_motion: emerge::Emerge::settled(),
             _observe_shell: observe_shell,
@@ -615,6 +617,7 @@ impl SystemMenu {
 
     fn open_quick_controls(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
         self.quick_controls = Some(quick_controls::State::default());
+        self.confirm_logout = false;
         self.page_motion = emerge::Emerge::new(Some(self.motion.local_origin(bounds.center())));
         self.request_quick_controls(None, cx);
     }
@@ -643,7 +646,9 @@ impl SystemMenu {
                 view.quick_pending = false;
                 match result {
                     Ok((state, error)) => {
-                        view.quick_controls = Some(state);
+                        if let Some(state) = state {
+                            view.quick_controls = Some(state);
+                        }
                         view.quick_error = error;
                     }
                     Err(error) => view.quick_error = Some(error),
@@ -677,9 +682,19 @@ impl SystemMenu {
                     ControlState::Resting
                 };
                 let value = match enabled {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unavailable",
+                    Some(true) if id == "wifi" => match &self.shell.read(cx).network_status {
+                        NetworkStatus::Connected {
+                            name,
+                            kind: ConnectionKind::Wifi(Some(strength)),
+                        } => format!("{name} · {strength}%"),
+                        _ => "On".into(),
+                    },
+                    Some(true) => match state.bluetooth_connected {
+                        Some(count) => format!("{count} connected"),
+                        None => "On".into(),
+                    },
+                    Some(false) => "Off".into(),
+                    None => "Unavailable".into(),
                 };
                 list = list.child(
                     materials::control(id, tokens, style)
@@ -687,15 +702,18 @@ impl SystemMenu {
                         .justify_between()
                         .aria_label(format!("{label}, {value}"))
                         .child(label)
-                        .child(value)
+                        .child(div().min_w(px(0.)).truncate().child(value))
                         .when_some(enabled.filter(|_| !pending), |button, enabled| {
                             button.on_click(cx.listener(move |view, _, _, cx| {
                                 let action = if id == "wifi" {
-                                    quick_controls::Action::Wifi(!enabled)
+                                    quick_controls::RadioOrPower::Wifi(!enabled)
                                 } else {
-                                    quick_controls::Action::Bluetooth(!enabled)
+                                    quick_controls::RadioOrPower::Bluetooth(!enabled)
                                 };
-                                view.request_quick_controls(Some(action), cx);
+                                view.request_quick_controls(
+                                    Some(quick_controls::Action::RadioOrPower(action)),
+                                    cx,
+                                );
                             }))
                         }),
                 );
@@ -734,7 +752,9 @@ impl SystemMenu {
                     .when(!selected && !pending, |button| {
                         button.on_click(cx.listener(move |view, _, _, cx| {
                             view.request_quick_controls(
-                                Some(quick_controls::Action::Power(profile_id.clone())),
+                                Some(quick_controls::Action::RadioOrPower(
+                                    quick_controls::RadioOrPower::Power(profile_id.clone()),
+                                )),
                                 cx,
                             );
                         }))
@@ -791,6 +811,66 @@ impl SystemMenu {
         }
         if let Some(error) = &self.quick_error {
             list = list.child(div().text_color(secondary).child(error.clone()));
+        }
+        list = list.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    materials::control("lock-session", tokens, ControlState::Resting)
+                        .child("Lock")
+                        .when(!self.quick_pending, |button| {
+                            button.on_click(cx.listener(|view, _, _, cx| {
+                                view.confirm_logout = false;
+                                view.request_quick_controls(
+                                    Some(quick_controls::Action::Session(
+                                        quick_controls::SessionAction::Lock,
+                                    )),
+                                    cx,
+                                );
+                            }))
+                        }),
+                )
+                .child(
+                    materials::control("logout-session", tokens, ControlState::Resting)
+                        .child("Log Out")
+                        .when(!self.quick_pending && !self.confirm_logout, |button| {
+                            button.on_click(cx.listener(|view, _, _, cx| {
+                                view.confirm_logout = true;
+                                cx.notify();
+                            }))
+                        }),
+                ),
+        );
+        if self.confirm_logout {
+            list = list.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        materials::control("cancel-logout", tokens, ControlState::Resting)
+                            .child("Cancel")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.confirm_logout = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        materials::control("confirm-logout", tokens, ControlState::Resting)
+                            .child("Confirm Log Out")
+                            .when(!self.quick_pending, |button| {
+                                button.on_click(cx.listener(|view, _, _, cx| {
+                                    view.confirm_logout = false;
+                                    view.request_quick_controls(
+                                        Some(quick_controls::Action::Session(
+                                            quick_controls::SessionAction::LogOut,
+                                        )),
+                                        cx,
+                                    );
+                                }))
+                            }),
+                    ),
+            );
         }
         list
     }
