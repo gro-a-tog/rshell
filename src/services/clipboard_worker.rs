@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -276,9 +276,7 @@ fn receive_text(
 ) -> Result<String, String> {
     let (read, write) = rustix::pipe::pipe()
         .map_err(|error| format!("failed to create the clipboard pipe: {error}"))?;
-    offer.receive(mime_type.to_owned(), unsafe {
-        BorrowedFd::borrow_raw(write.as_raw_fd())
-    });
+    offer.receive(mime_type.to_owned(), write.as_fd());
     drop(write);
     connection
         .flush()

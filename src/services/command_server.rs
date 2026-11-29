@@ -11,11 +11,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(unix)]
-unsafe extern "C" {
-    fn geteuid() -> u32;
-}
-
 pub type DispatchRequest = (String, std::sync::mpsc::Sender<String>);
 
 /// Maximum message size (64 KiB).
@@ -86,14 +81,8 @@ pub fn socket_path() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let uid = std::process::Command::new("id")
-                .arg("-u")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(0);
-            PathBuf::from(format!("/tmp/rshell-{}", uid))
+            let uid = rustix::process::geteuid().as_raw();
+            PathBuf::from(format!("/tmp/rshell-{uid}"))
         });
     base.join("rshell.sock")
 }
@@ -160,7 +149,7 @@ impl CommandServer {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let meta = std::fs::metadata(parent)?;
-                let uid = unsafe { geteuid() };
+                let uid = rustix::process::geteuid().as_raw();
                 if meta.permissions().mode() & 0o077 != 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,

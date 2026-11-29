@@ -10,14 +10,18 @@ rshell implements a GPUI-based desktop shell with:
 - Settings pages for Wallpaper, Appearance, and Shell configuration
 - Static wallpaper and slideshow modes with fit, shuffle, interval, pause, and persistence controls
 - XDG application launcher with icons, ranked search, keyboard controls, and terminal launches
-- Dock grouping for running windows with compositor activation requests
+- Dock grouping for running windows with saved favorites and compositor activation requests
 - StatusNotifier registration, tray entries, and action handling
 - Notification history with unread state, dismissal, and a history window
 - Opt-in clipboard history stored only in memory
 - MPRIS metadata and playback controls, plus battery, volume, brightness, and backlight status
+- System menu with sensors, Wi-Fi, Bluetooth, power profile, Keep Awake, and one brightness row per output
+- Weather, Caps Lock and Num Lock labels, wallpaper accent borders, and a Night Light toggle
 - Runtime diagnostics for the compositor connection, outputs, service state, available features, and recent failures
-- Private Unix command socket with `rshell ping` and `rshell settings`
+- Private Unix command socket with `rshell ping`, `rshell settings`, and `rshell launcher`
+- Overview navigation across workspaces and windows, and a workspace drag pane with window thumbnails
 - Overview capture that fails closed unless the compositor supplies an authoritative window identity
+- Optional greeter mode for greetd with `rshell --greeter`
 
 Clipboard history is disabled by default. When enabled, it keeps at most 32 text entries of at most 256 KiB each. It uses a dedicated Wayland `ext-data-control-v1` worker and never writes clipboard contents to disk.
 

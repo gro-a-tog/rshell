@@ -97,7 +97,7 @@ On NixOS, Hyprland 0.57.1 ran as a nested Wayland compositor using Nix. The test
 
 The normal rshell binary opened the bar and wallpaper surfaces on `WAYLAND-1`. Screen captures showed the configured two-second slideshow alternating between red and blue fixture images. Creating and removing a headless output changed the number of wallpaper surfaces from one to two and back to one. The command client returned `pong`, `opened`, and `closed` when asked to ping and toggle Settings twice. Hyprland IPC confirmed that switching the nested keyboard changed its layout from English (US) to German. This check did not exercise the bar click.
 
-The nested compositor advertised `hyprland_toplevel_mapping_manager_v1` and `ext_foreign_toplevel_image_capture_source_manager_v1`. rshell still needs to bind the mapping protocol and verify that it can capture the exact selected window. Owner-session acceptance remains pending.
+The nested compositor advertised `hyprland_toplevel_mapping_manager_v1` and `ext_foreign_toplevel_image_capture_source_manager_v1`. rshell now binds the mapping protocol, and a later live Hyprland test captured a frame for an explicitly mapped window address. Owner-session acceptance remains pending.
 
 ## Pending live acceptance
 
