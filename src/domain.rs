@@ -129,25 +129,15 @@ impl fmt::Display for NotificationId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Output {
     id: OutputIdentity,
-    focused: bool,
 }
 
 impl Output {
     pub fn new(id: OutputIdentity) -> Self {
-        Self { id, focused: false }
+        Self { id }
     }
 
     pub fn id(&self) -> &OutputIdentity {
         &self.id
-    }
-
-    #[cfg(test)]
-    pub fn is_focused(&self) -> bool {
-        self.focused
-    }
-
-    pub fn set_focused(&mut self, focused: bool) {
-        self.focused = focused;
     }
 }
 
@@ -291,13 +281,6 @@ impl Notification {
     }
 }
 
-/// The single panel that is currently open.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PanelState {
-    #[default]
-    Closed,
-}
-
 /// Ownership of the floating layout mode.
 ///
 /// One workspace owns the mode at a time. Renumbering that workspace does not
@@ -393,13 +376,6 @@ impl ShellState {
             .retain(|_, window| window.output.as_ref() != Some(id));
         self.clear_focus_if_window_gone();
         true
-    }
-
-    /// Mark exactly one output as focused, clearing every other output.
-    pub fn set_focused_output(&mut self, focused: Option<&OutputIdentity>) {
-        for (id, output) in self.outputs.iter_mut() {
-            output.set_focused(Some(id) == focused);
-        }
     }
 
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {

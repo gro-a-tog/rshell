@@ -8,20 +8,20 @@ use std::collections::BTreeMap;
 /// Confirmed volume state for one sink.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VolumeState {
-    pub sink: String,
     pub muted: bool,
     pub volume: u8, // 0..=100
 }
 
-impl VolumeState {
-    pub fn new(sink: impl Into<String>) -> Self {
+impl Default for VolumeState {
+    fn default() -> Self {
         Self {
-            sink: sink.into(),
             muted: false,
             volume: 50,
         }
     }
+}
 
+impl VolumeState {
     pub fn is_muted(&self) -> bool {
         self.muted
     }
@@ -34,11 +34,9 @@ impl VolumeState {
 /// Confirmed battery state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatteryState {
-    pub device: String,
     pub percentage: u8, // 0..=100
     pub charging: bool,
     pub discharging: bool,
-    pub time_remaining: Option<u64>, // seconds
 }
 
 /// Media player playback status.
@@ -56,7 +54,6 @@ pub struct MediaPlayerState {
     pub status: PlaybackStatus,
     pub title: String,
     pub artist: String,
-    pub album: String,
 }
 
 impl MediaPlayerState {
@@ -67,7 +64,6 @@ impl MediaPlayerState {
             status: PlaybackStatus::Stopped,
             title: String::new(),
             artist: String::new(),
-            album: String::new(),
         }
     }
 }
@@ -98,10 +94,7 @@ impl DeviceServiceState {
 
     pub fn set_volume(&mut self, sink: String, volume: u8) {
         let volume = volume.clamp(0, 100);
-        self.volumes
-            .entry(sink.clone())
-            .or_insert_with(|| VolumeState::new(sink))
-            .volume = volume;
+        self.volumes.entry(sink).or_default().volume = volume;
     }
 
     pub fn set_muted(&mut self, sink: &str, muted: bool) {

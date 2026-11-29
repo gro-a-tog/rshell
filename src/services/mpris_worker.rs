@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 #[derive(Debug)]
 pub enum MediaCommand {
     Refresh,
-    Action(String, crate::services::mpris::MediaAction),
+    PlayPause(String),
 }
 
 #[derive(Debug)]
@@ -41,8 +41,8 @@ impl MediaWorker {
                         }
                         let _ = res_tx.send(MediaResult::Players(infos));
                     }
-                    Ok(MediaCommand::Action(player, action)) => {
-                        match crate::services::mpris::action(&*backend, &player, action) {
+                    Ok(MediaCommand::PlayPause(player)) => {
+                        match crate::services::mpris::play_pause(&*backend, &player) {
                             Ok(()) => {
                                 let _ = res_tx.send(MediaResult::ActionConfirmed);
                             }

@@ -117,9 +117,7 @@ pub fn apply_monitors(state: &mut ShellState, monitors: &[Monitor]) {
     }
 
     for monitor in monitors {
-        let mut output = Output::new(OutputIdentity::new(monitor.name.clone()));
-        output.set_focused(monitor.focused);
-        state.add_output(output);
+        state.add_output(Output::new(OutputIdentity::new(monitor.name.clone())));
     }
 }
 
@@ -269,8 +267,7 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
                 state.set_window_title(&WindowId::new(address.clone()), title.clone());
             }
         }
-        Event::FocusedMonitor { monitor, workspace } => {
-            state.set_focused_output(Some(&OutputIdentity::new(monitor.clone())));
+        Event::FocusedMonitor { workspace, .. } => {
             if let Some(id) = workspace_id_from_name(workspace) {
                 ensure_workspace(state, id, workspace);
                 state.set_active_workspace(id);
@@ -350,20 +347,15 @@ mod tests {
                 width: 1280,
                 height: 720,
                 scale: 1.0,
-                active_workspace: Some(2),
             }],
             workspaces: vec![
                 SnapshotWorkspace {
                     id: 1,
                     name: "1".to_owned(),
-                    monitor: "WAYLAND-1".to_owned(),
-                    windows: 0,
                 },
                 SnapshotWorkspace {
                     id: 2,
                     name: "2".to_owned(),
-                    monitor: "WAYLAND-1".to_owned(),
-                    windows: 1,
                 },
             ],
             clients: vec![Client {
@@ -372,7 +364,6 @@ mod tests {
                 class: "foot".to_owned(),
                 workspace: Some(2),
                 monitor: Some(0),
-                floating: false,
             }],
             active_workspace: Some(2),
             focused_window: Some("0xabc123".to_owned()),
@@ -438,13 +429,11 @@ mod tests {
             width: 2560,
             height: 1440,
             scale: 2.0,
-            active_workspace: Some(2),
         }];
         apply_monitors(&mut state, &monitors);
 
         assert_eq!(state.output_count(), 1);
         assert_eq!(state.outputs().next().unwrap().id().as_str(), "DP-2");
-        assert!(state.outputs().next().unwrap().is_focused());
     }
 
     #[test]
@@ -495,8 +484,6 @@ mod tests {
         snapshot.workspaces.push(SnapshotWorkspace {
             id: -99,
             name: "special:magic".to_owned(),
-            monitor: "WAYLAND-1".to_owned(),
-            windows: 3,
         });
         apply_snapshot(&mut state, &snapshot);
         assert_eq!(state.workspace_count(), 2);
@@ -676,28 +663,6 @@ mod tests {
         );
         assert_eq!(state.output_count(), 0);
         assert_eq!(state.window_count(), 0);
-    }
-
-    #[test]
-    fn focused_monitor_sets_exactly_one_focused_output() {
-        let mut state = ShellState::new();
-        apply_snapshot(&mut state, &snapshot());
-        state.add_output(Output::new(OutputIdentity::new("DP-2")));
-
-        apply_event(
-            &mut state,
-            &Event::FocusedMonitor {
-                monitor: "DP-2".to_owned(),
-                workspace: "2".to_owned(),
-            },
-        );
-
-        let focused: Vec<_> = state
-            .outputs()
-            .filter(|output| output.is_focused())
-            .map(|output| output.id().as_str())
-            .collect();
-        assert_eq!(focused, vec!["DP-2"]);
     }
 
     #[test]

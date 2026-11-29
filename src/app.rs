@@ -32,7 +32,7 @@ use crate::application::Coordinator;
 use crate::capture::{CaptureController, CaptureOptions, CaptureStatus, frame_to_render_image};
 use crate::domain::{Action, ActionResult, SessionGeneration, ShellState, WindowId, WorkspaceId};
 use crate::services::output_router::OutputRouter;
-use crate::services::overview_state::OverviewCoordinator;
+use crate::services::overview_state::OverviewConfirmedState;
 use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
@@ -155,7 +155,7 @@ pub struct ShellApp {
     availability: SessionAvailability,
     generation: SessionGeneration,
     clock: chrono::DateTime<chrono::Local>,
-    overview: OverviewCoordinator,
+    overview: OverviewConfirmedState,
     capture_controller: Option<CaptureController>,
     overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
@@ -900,7 +900,6 @@ impl ShellApp {
                                                 },
                                                 title: info.title,
                                                 artist: info.artist,
-                                                album: info.album,
                                             },
                                         );
                                     }
@@ -927,11 +926,9 @@ impl ShellApp {
                                 crate::services::battery_worker::BatteryResult::Reading(r) => {
                                     shell.device_state.set_battery(
                                         crate::services::device_state::BatteryState {
-                                            device: r.device,
                                             percentage: r.percentage,
                                             charging: r.charging,
                                             discharging: r.discharging,
-                                            time_remaining: r.time_remaining,
                                         },
                                     );
                                     shell.battery_unavailable = false;
@@ -1129,7 +1126,7 @@ impl ShellApp {
             availability: SessionAvailability::default(),
             generation: SessionGeneration::INITIAL,
             clock,
-            overview: OverviewCoordinator::new(),
+            overview: OverviewConfirmedState::new(),
             capture_controller: None,
             overview_panel: None,
             overview_panel_entity: None,
@@ -1289,7 +1286,7 @@ impl ShellApp {
 
     /// Whether the overview panel is currently visible.
     pub fn overview_visible(&self) -> bool {
-        self.overview.state().is_visible()
+        self.overview.is_visible()
     }
 
     /// Ask the compositor to focus a specific window by address.
@@ -1343,7 +1340,7 @@ impl ShellApp {
     /// Toggle the overview panel. Showing starts the per-window capture stream;
     /// hiding stops it and returns focus.
     pub(crate) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
-        if self.overview.state().is_visible() || self.overview_window_request.is_some() {
+        if self.overview.is_visible() || self.overview_window_request.is_some() {
             self.hide_overview(cx);
         } else {
             self.open_overview_panel(cx);
@@ -1771,14 +1768,14 @@ impl ShellApp {
         }
     }
 
-    /// Request a confirmed media action for one player.
-    pub fn media_action(&mut self, player: String, action: crate::services::mpris::MediaAction) {
+    /// Request a confirmed play or pause toggle for one player.
+    pub fn media_play_pause(&mut self, player: String) {
         if let Some(worker) = &self.media_worker {
             if let Err(error) =
                 worker
                     .cmd_tx
-                    .send(crate::services::mpris_worker::MediaCommand::Action(
-                        player, action,
+                    .send(crate::services::mpris_worker::MediaCommand::PlayPause(
+                        player,
                     ))
             {
                 self.failure_history
@@ -1818,7 +1815,6 @@ impl ShellApp {
             .map(|window| crate::services::dock::CompositorWindow {
                 class: window.app_id().unwrap_or_default().to_owned(),
                 address: window.id().as_str().to_owned(),
-                title: window.title().to_owned(),
             })
             .collect();
         self.dock_apps = crate::services::dock::build_dock(
@@ -2742,7 +2738,7 @@ impl ShellApp {
                 shell.overview_panel = Some(handle);
                 shell.overview_panel_entity = captured.borrow().clone();
                 shell.overview_window_request = None;
-                shell.overview.show_confirmed();
+                shell.overview.set_visible(true);
             },
             |shell| {
                 shell.overview_window_request = None;
@@ -2836,7 +2832,7 @@ impl ShellApp {
     fn hide_overview(&mut self, cx: &mut Context<Self>) {
         self.stop_capture();
         self.close_overview_panel(cx);
-        self.overview.hide_confirmed();
+        self.overview.set_visible(false);
         cx.notify();
     }
 

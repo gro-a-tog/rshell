@@ -26,11 +26,9 @@ pub struct TrayEntry {
     pub app_id: String,
     pub object_path: String,
     pub title: Option<String>,
-    pub icon: Option<String>,
     pub icon_path: Option<std::path::PathBuf>,
     pub menu_only: bool,
     pub tooltip: Option<String>,
-    pub menu: Vec<String>,
     pub visible: bool,
 }
 
@@ -40,11 +38,9 @@ impl TrayEntry {
             app_id: identity.bus_name,
             object_path: identity.object_path,
             title: None,
-            icon: None,
             icon_path: None,
             menu_only: false,
             tooltip: None,
-            menu: Vec::new(),
             visible: true,
         }
     }

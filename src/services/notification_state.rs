@@ -27,19 +27,11 @@ pub struct NotificationExpiry {
 pub struct TrackedNotification {
     pub notification: Notification,
     pub unread: bool,
-    pub actions: Vec<String>,
     pub close_reason: Option<CloseReason>,
-    pub replaced_by: Option<NotificationId>,
     /// Version changes whenever the notification is replaced.
     pub version: u64,
     /// Optional expiry deadline for this version.
     pub expiry: Option<NotificationExpiry>,
-}
-
-/// Result of replacing a notification by ID.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ReplacementResult {
-    Inserted { id: NotificationId },
 }
 
 /// One notification version closed by the expiry scheduler.
@@ -108,14 +100,13 @@ impl NotificationServerState {
     }
 
     /// Register or replace a notification by identity.
-    pub fn upsert(&mut self, id: NotificationId, notification: Notification) -> ReplacementResult {
+    pub fn upsert(&mut self, id: NotificationId, notification: Notification) {
         if self.tracked.contains_key(&id) {
             if let Some(tracked) = self.tracked.get_mut(&id) {
                 let was_unread = tracked.unread;
                 tracked.notification = notification;
                 tracked.unread = true;
                 tracked.close_reason = None;
-                tracked.replaced_by = None;
                 tracked.version = tracked.version.wrapping_add(1);
                 tracked.expiry = None;
                 if !was_unread {
@@ -123,14 +114,12 @@ impl NotificationServerState {
                 }
                 self.record_arrival(&id);
             }
-            return ReplacementResult::Inserted { id };
+            return;
         }
         let tracked = TrackedNotification {
             notification,
             unread: true,
-            actions: Vec::new(),
             close_reason: None,
-            replaced_by: None,
             version: 1,
             expiry: None,
         };
@@ -139,7 +128,6 @@ impl NotificationServerState {
         self.unread_count = self.unread_count.saturating_add(1);
         self.record_arrival(&id);
         self.prune_history();
-        ReplacementResult::Inserted { id }
     }
 
     fn prune_history(&mut self) {
@@ -264,15 +252,6 @@ impl NotificationServerState {
             false
         }
     }
-
-    pub fn set_actions(&mut self, id: &NotificationId, actions: Vec<String>) -> bool {
-        if let Some(tracked) = self.tracked.get_mut(id) {
-            tracked.actions = actions;
-            true
-        } else {
-            false
-        }
-    }
 }
 
 /// Coordinator for notification actions.
@@ -298,12 +277,8 @@ impl NotificationCoordinator {
 
     /// Convenience: receive a notification and confirm it.
     #[cfg(test)]
-    pub fn receive_confirmed(
-        &mut self,
-        id: NotificationId,
-        notification: Notification,
-    ) -> ReplacementResult {
-        self.state.upsert(id, notification)
+    pub fn receive_confirmed(&mut self, id: NotificationId, notification: Notification) {
+        self.state.upsert(id, notification);
     }
 }
 
@@ -316,13 +291,11 @@ mod tests {
         let mut state = NotificationServerState::new();
         let id = NotificationId::new("app", 1);
         let n = Notification::new(id.clone(), "App", "One", "");
-        let r = state.upsert(id.clone(), n);
-        assert!(matches!(r, ReplacementResult::Inserted { .. }));
+        state.upsert(id.clone(), n);
         assert_eq!(state.unread_count(), 1);
 
         let n2 = Notification::new(id.clone(), "App", "Two", "");
-        let r2 = state.upsert(id.clone(), n2);
-        assert!(matches!(r2, ReplacementResult::Inserted { .. }));
+        state.upsert(id.clone(), n2);
         assert_eq!(state.tracked_count(), 1);
         assert_eq!(state.unread_count(), 1);
         assert_eq!(state.tracked(&id).unwrap().notification.summary(), "Two");

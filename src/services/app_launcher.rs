@@ -451,7 +451,6 @@ mod tests {
             terminal: false,
             no_display: false,
             hidden: false,
-            categories: Vec::new(),
             startup_wm_class: class.map(str::to_owned),
             keywords: Vec::new(),
             only_show_in: Vec::new(),

@@ -33,21 +33,6 @@ pub struct MediaInfo {
     pub status: MediaStatus,
     pub title: String,
     pub artist: String,
-    pub album: String,
-}
-
-/// A confirmed media action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MediaAction {
-    PlayPause,
-}
-
-impl MediaAction {
-    pub fn method_name(self) -> &'static str {
-        match self {
-            Self::PlayPause => "PlayPause",
-        }
-    }
 }
 
 /// Backend for MPRIS reads and actions. Tests use a fake backend.
@@ -56,8 +41,8 @@ pub trait MprisBackend: Send + Sync {
     fn players(&self) -> Vec<String>;
     /// Read one player.
     fn read(&self, player: &str) -> Option<MediaInfo>;
-    /// Run a confirmed action on one player.
-    fn action(&self, player: &str, action: MediaAction) -> Result<()>;
+    /// Toggle playback on one player.
+    fn play_pause(&self, player: &str) -> Result<()>;
 }
 
 /// Real backend that talks to MPRIS over the session bus.
@@ -134,7 +119,6 @@ impl MprisBackend for DbusBackend {
         };
         let mut title = String::new();
         let mut artist = String::new();
-        let mut album = String::new();
         for (key, value) in dict.iter() {
             let Some(key) = key.downcast_ref::<String>().ok() else {
                 continue;
@@ -153,9 +137,6 @@ impl MprisBackend for DbusBackend {
                         other => other.downcast_ref::<String>().unwrap_or_default(),
                     };
                 }
-                "xesam:album" => {
-                    album = value.downcast_ref::<String>().unwrap_or_default();
-                }
                 _ => {}
             }
         }
@@ -164,14 +145,13 @@ impl MprisBackend for DbusBackend {
             status,
             title,
             artist,
-            album,
         })
     }
 
-    fn action(&self, player: &str, action: MediaAction) -> Result<()> {
+    fn play_pause(&self, player: &str) -> Result<()> {
         let conn = Self::connection()?;
         let proxy = Self::proxy(&conn, player)?;
-        proxy.call::<_, _, ()>(action.method_name(), &())?;
+        proxy.call::<_, _, ()>("PlayPause", &())?;
         Ok(())
     }
 }
@@ -197,9 +177,9 @@ pub fn read(backend: &dyn MprisBackend, player: &str) -> Option<MediaInfo> {
     backend.read(player)
 }
 
-/// Run a confirmed action.
-pub fn action(backend: &dyn MprisBackend, player: &str, action: MediaAction) -> Result<()> {
-    backend.action(player, action)
+/// Toggle playback on one player.
+pub fn play_pause(backend: &dyn MprisBackend, player: &str) -> Result<()> {
+    backend.play_pause(player)
 }
 
 #[cfg(test)]
@@ -210,7 +190,7 @@ mod tests {
     struct FakeBackend {
         players: Mutex<Vec<String>>,
         info: Mutex<Option<MediaInfo>>,
-        actions: Mutex<Vec<(String, MediaAction)>>,
+        play_pauses: Mutex<Vec<String>>,
     }
 
     impl FakeBackend {
@@ -218,7 +198,7 @@ mod tests {
             Arc::new(Self {
                 players: Mutex::new(Vec::new()),
                 info: Mutex::new(None),
-                actions: Mutex::new(Vec::new()),
+                play_pauses: Mutex::new(Vec::new()),
             })
         }
     }
@@ -230,11 +210,8 @@ mod tests {
         fn read(&self, _player: &str) -> Option<MediaInfo> {
             self.info.lock().unwrap().clone()
         }
-        fn action(&self, player: &str, action: MediaAction) -> Result<()> {
-            self.actions
-                .lock()
-                .unwrap()
-                .push((player.to_owned(), action));
+        fn play_pause(&self, player: &str) -> Result<()> {
+            self.play_pauses.lock().unwrap().push(player.to_owned());
             Ok(())
         }
     }
@@ -247,7 +224,6 @@ mod tests {
             status: MediaStatus::Playing,
             title: "Track".to_owned(),
             artist: "Artist".to_owned(),
-            album: "Album".to_owned(),
         });
         let info = read(&*backend, "org.mpris.MediaPlayer2.fixture").unwrap();
         assert_eq!(info.title, "Track");
@@ -256,26 +232,13 @@ mod tests {
     }
 
     #[test]
-    fn action_reaches_backend() {
+    fn play_pause_reaches_backend() {
         let backend = FakeBackend::new();
-        action(
-            &*backend,
-            "org.mpris.MediaPlayer2.fixture",
-            MediaAction::PlayPause,
-        )
-        .unwrap();
+        play_pause(&*backend, "org.mpris.MediaPlayer2.fixture").unwrap();
         assert_eq!(
-            backend.actions.lock().unwrap()[0],
-            (
-                "org.mpris.MediaPlayer2.fixture".to_owned(),
-                MediaAction::PlayPause
-            )
+            backend.play_pauses.lock().unwrap()[0],
+            "org.mpris.MediaPlayer2.fixture"
         );
-    }
-
-    #[test]
-    fn method_names_match_mpris() {
-        assert_eq!(MediaAction::PlayPause.method_name(), "PlayPause");
     }
 }
 
@@ -349,15 +312,9 @@ mod dbus_tests {
         let info = read(&backend, "org.mpris.MediaPlayer2.fixture").expect("player info");
         assert_eq!(info.title, "Fixture Track");
         assert_eq!(info.artist, "Fixture Artist");
-        assert_eq!(info.album, "Album");
         assert_eq!(info.status, MediaStatus::Playing);
 
-        action(
-            &backend,
-            "org.mpris.MediaPlayer2.fixture",
-            MediaAction::PlayPause,
-        )
-        .expect("play pause action");
+        play_pause(&backend, "org.mpris.MediaPlayer2.fixture").expect("play pause action");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Keep the fixture connection alive until the end of the test.

@@ -83,7 +83,6 @@ pub enum ApplyResult {
 #[derive(Clone, Debug)]
 pub struct AcceptedState {
     pub settings: WallpaperSettings,
-    pub image: Option<DecodedWallpaper>,
     pub slideshow_images: Vec<String>,
     pub slideshow_index: usize,
 }
@@ -136,7 +135,6 @@ impl WallpaperRuntime {
         Self {
             accepted: AcceptedState {
                 settings: settings.clone(),
-                image: None,
                 slideshow_images: Vec::new(),
                 slideshow_index: 0,
             },
@@ -304,11 +302,8 @@ impl WallpaperRuntime {
             self.pending_slideshow_advance = false;
             match &result {
                 ApplyResult::Success {
-                    wallpaper,
-                    settings,
-                    images,
+                    settings, images, ..
                 } => {
-                    self.accepted.image = Some(wallpaper.clone());
                     if is_slideshow_advance {
                         // A slideshow tick changes only the image and its index.
                         if let Some(index) = self.pending_slideshow_index.take() {
@@ -413,12 +408,6 @@ impl WallpaperRuntime {
     pub fn settings(&self) -> &WallpaperSettings {
         &self.accepted.settings
     }
-
-    /// Get the last accepted image.
-    #[cfg(test)]
-    pub fn last_image(&self) -> Option<&DecodedWallpaper> {
-        self.accepted.image.as_ref()
-    }
 }
 
 fn prepare_wallpaper(mut pixels: image::RgbaImage) -> crate::Result<DecodedWallpaper> {
@@ -463,14 +452,12 @@ mod tests {
         if let Some(ApplyResult::Failure(msg)) = result {
             assert!(msg.contains("also") || msg.contains("nonexistent"));
         }
-        // Last image should be None (both failed)
-        assert!(runtime.last_image().is_none());
         // Settings should be unchanged (still default)
         assert!(runtime.settings().static_path.is_none());
     }
 
     #[test]
-    fn apply_preserves_last_image_on_failure() {
+    fn apply_preserves_last_settings_on_failure() {
         let dir = std::env::temp_dir().join(format!("rshell-rt-test-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let img_path = dir.join("test.png");
@@ -485,15 +472,12 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         let result = runtime.poll_results();
         assert!(matches!(result, Some(ApplyResult::Success { .. })));
-        assert!(runtime.last_image().is_some());
 
         // Apply invalid image (should fail but preserve last)
         let _g2 = runtime.apply_static("/nonexistent/bad.png".to_owned());
         thread::sleep(Duration::from_millis(200));
         let result2 = runtime.poll_results();
         assert!(matches!(result2, Some(ApplyResult::Failure(_))));
-        // Last image should still be the valid one
-        assert!(runtime.last_image().is_some());
         // Settings should be unchanged (still the valid image's path... wait, no)
         // Actually settings should preserve the last accepted config
         // Since the first apply succeeded, settings should have the valid path

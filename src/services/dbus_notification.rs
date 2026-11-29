@@ -44,7 +44,7 @@ impl NotificationInterface {
         _app_icon: &str,
         summary: &str,
         body: &str,
-        actions: Vec<&str>,
+        _actions: Vec<&str>,
         _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
@@ -71,9 +71,6 @@ impl NotificationInterface {
         };
         let notif = Notification::new(id.clone(), app_name, summary, body);
         coord.state_mut().upsert(id.clone(), notif);
-        let _ = coord
-            .state_mut()
-            .set_actions(&id, actions.iter().map(|s| s.to_string()).collect());
         if let Some(deadline) = deadline {
             coord.state_mut().set_expiry(&id, deadline);
         }

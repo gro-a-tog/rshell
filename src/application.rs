@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use derive_more::Display;
 
 use crate::domain::{
-    Action, ActionId, ActionRequest, ActionResult, PanelState, SessionGeneration, ShellState,
-    WindowId, WorkspaceId,
+    Action, ActionId, ActionRequest, ActionResult, SessionGeneration, ShellState, WindowId,
+    WorkspaceId,
 };
 
 /// A rejected user action that the confirmed state cannot support.
@@ -57,11 +57,10 @@ impl PendingActions {
     }
 }
 
-/// Coordinates user actions, confirmed state, and panel selection.
+/// Coordinates user actions and confirmed state.
 #[derive(Debug, Default)]
 pub struct Coordinator {
     state: ShellState,
-    panel: PanelState,
     pending: PendingActions,
     next_action_id: u64,
     last_error: Option<String>,
@@ -72,7 +71,6 @@ impl Coordinator {
     pub fn new() -> Self {
         Self {
             state: ShellState::new(),
-            panel: PanelState::Closed,
             pending: PendingActions::default(),
             next_action_id: 1,
             last_error: None,
@@ -169,12 +167,11 @@ impl Coordinator {
 
     /// Replace the compositor session.
     ///
-    /// Obsolete references, pending actions, panel selection, and errors are
-    /// dropped. Results from the previous generation are ignored afterwards.
+    /// Obsolete references, pending actions, and errors are dropped. Results
+    /// from the previous generation are ignored afterwards.
     pub fn reconnect(&mut self) -> SessionGeneration {
         let generation = self.state.reset_for_new_session();
         self.pending.clear();
-        self.panel = PanelState::Closed;
         self.last_error = None;
         self.last_failed_action = None;
         generation

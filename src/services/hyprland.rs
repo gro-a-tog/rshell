@@ -111,7 +111,6 @@ pub struct Monitor {
     pub width: i64,
     pub height: i64,
     pub scale: f64,
-    pub active_workspace: Option<i64>,
 }
 
 /// One workspace as reported by `j/workspaces`.
@@ -119,8 +118,6 @@ pub struct Monitor {
 pub struct Workspace {
     pub id: i64,
     pub name: String,
-    pub monitor: String,
-    pub windows: u32,
 }
 
 /// One window as reported by `j/clients`.
@@ -131,7 +128,6 @@ pub struct Client {
     pub class: String,
     pub workspace: Option<i64>,
     pub monitor: Option<i64>,
-    pub floating: bool,
 }
 
 /// A complete compositor snapshot taken over the request socket.
@@ -311,7 +307,6 @@ impl Monitor {
             width: raw.width,
             height: raw.height,
             scale: raw.scale,
-            active_workspace: raw.active_workspace.and_then(|w| valid_workspace_id(w.id)),
         })
     }
 }
@@ -324,8 +319,6 @@ impl Workspace {
         Some(Self {
             id: raw.id,
             name: raw.name,
-            monitor: raw.monitor,
-            windows: raw.windows,
         })
     }
 }
@@ -339,7 +332,6 @@ impl Client {
             class: raw.class,
             workspace: raw.workspace.and_then(|w| valid_workspace_id(w.id)),
             monitor: raw.monitor,
-            floating: raw.floating,
         })
     }
 }
@@ -1076,10 +1068,6 @@ struct RawWorkspace {
     id: i64,
     #[serde(default)]
     name: String,
-    #[serde(default)]
-    monitor: String,
-    #[serde(default)]
-    windows: u32,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1101,8 +1089,6 @@ struct RawMonitor {
     height: i64,
     #[serde(default = "default_scale")]
     scale: f64,
-    #[serde(default)]
-    active_workspace: Option<RawWorkspaceId>,
 }
 
 fn default_scale() -> f64 {
@@ -1265,7 +1251,6 @@ mod tests {
         assert_eq!(snapshot.monitors[0].width, 1280);
         assert_eq!(snapshot.workspaces.len(), 1);
         assert_eq!(snapshot.workspaces[0].id, 1);
-        assert_eq!(snapshot.workspaces[0].monitor, "WAYLAND-1");
     }
 
     #[test]

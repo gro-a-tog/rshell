@@ -419,7 +419,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
         assert!(shell.clipboard_window.is_some());
         assert!(shell.clipboard_entity.is_some());
         assert!(shell.overview_panel.is_some());
-        assert!(shell.overview.state().is_visible());
+        assert!(shell.overview.is_visible());
     });
 
     cx.update(|cx| {
@@ -436,7 +436,7 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
         assert!(shell.clipboard_window.is_none());
         assert!(shell.clipboard_entity.is_none());
         assert!(shell.overview_panel.is_none());
-        assert!(!shell.overview.state().is_visible());
+        assert!(!shell.overview.is_visible());
     });
 
     remove_scenario_files(&config_path);

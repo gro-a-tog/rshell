@@ -25,7 +25,6 @@ pub struct DesktopEntry {
     pub terminal: bool,
     pub no_display: bool,
     pub hidden: bool,
-    pub categories: Vec<String>,
     /// The window class that the entry owns.
     pub startup_wm_class: Option<String>,
     /// Search keywords for the launcher.
@@ -138,7 +137,6 @@ pub fn parse_desktop_file(id: &str, body: &str) -> Option<DesktopEntry> {
     let mut terminal = false;
     let mut no_display = false;
     let mut hidden = false;
-    let mut categories = Vec::new();
     let mut startup_wm_class = None;
     let mut keywords = Vec::new();
     let mut only_show_in = Vec::new();
@@ -169,7 +167,6 @@ pub fn parse_desktop_file(id: &str, body: &str) -> Option<DesktopEntry> {
             "TryExec" => try_exec = non_empty(value.trim()),
             "StartupWMClass" => startup_wm_class = non_empty(value.trim()),
             "Keywords" => keywords = desktop_list(value.trim()),
-            "Categories" => categories = desktop_list(value.trim()),
             "OnlyShowIn" => only_show_in = desktop_list(value.trim()),
             "NotShowIn" => not_show_in = desktop_list(value.trim()),
             _ => {}
@@ -189,7 +186,6 @@ pub fn parse_desktop_file(id: &str, body: &str) -> Option<DesktopEntry> {
         terminal,
         no_display,
         hidden,
-        categories,
         startup_wm_class,
         keywords,
         only_show_in,
@@ -686,7 +682,6 @@ Terminal=false
         assert_eq!(entry.icon.as_deref(), Some("firefox"));
         assert!(!entry.terminal);
         assert!(entry.is_launchable());
-        assert!(entry.categories.contains(&"Network".to_owned()));
     }
 
     #[test]
@@ -794,7 +789,6 @@ Terminal=false
             terminal: false,
             no_display: false,
             hidden: false,
-            categories: Vec::new(),
             startup_wm_class: None,
             keywords: Vec::new(),
             only_show_in: Vec::new(),

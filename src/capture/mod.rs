@@ -93,10 +93,6 @@ pub enum CaptureStatus {
 pub struct CaptureOptions {
     /// Select a toplevel by its exact Wayland app ID.
     pub target_app_id: Option<String>,
-    /// Select a toplevel by its unique `identifier`. Takes priority over
-    /// `target_app_id` because `app_id` is ambiguous for two windows of the
-    /// same application.
-    pub target_identifier: Option<String>,
     /// Require a compositor-issued mapping to this window address.
     pub target_address: Option<u64>,
 }
