@@ -7,13 +7,21 @@ use std::{
 };
 
 use super::backlight::{self, BacklightBackend, BacklightDevice};
+use super::software_brightness::SoftwareBrightness;
 
 // A bus-specific ddcutil command can take several seconds to initialize the display.
 const DDC_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Reading {
+    pub percent: u8,
+    pub software: bool,
+}
+
 enum Target {
     Native(BacklightDevice),
     Ddc(u32),
+    Software,
 }
 
 enum Operation {
@@ -21,46 +29,103 @@ enum Operation {
     Adjust(i8),
 }
 
-pub(super) fn read(output: &str, backend: &dyn BacklightBackend) -> Result<u8, String> {
-    operate(output, backend, Operation::Read)
+pub(super) struct DisplayBrightness {
+    use_ddc: bool,
+    software: Option<SoftwareBrightness>,
 }
 
-pub(super) fn adjust(
-    output: &str,
-    backend: &dyn BacklightBackend,
-    delta: i8,
-) -> Result<u8, String> {
-    operate(output, backend, Operation::Adjust(delta))
+impl DisplayBrightness {
+    pub(super) fn from_env() -> Self {
+        Self {
+            use_ddc: std::env::var("RSHELL_DDC_BRIGHTNESS").as_deref() == Ok("1"),
+            software: None,
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        output: &str,
+        backend: &dyn BacklightBackend,
+    ) -> Result<Reading, String> {
+        self.operate(output, backend, Operation::Read)
+    }
+
+    pub(super) fn adjust(
+        &mut self,
+        output: &str,
+        backend: &dyn BacklightBackend,
+        delta: i8,
+    ) -> Result<Reading, String> {
+        self.operate(output, backend, Operation::Adjust(delta))
+    }
+
+    fn software(&mut self, output: &str, operation: Operation) -> Result<u8, String> {
+        if let Some(software) = &mut self.software
+            && !software.disconnected()
+        {
+            return run_software(software, output, operation);
+        }
+        let mut software = SoftwareBrightness::connect()?;
+        let result = run_software(&mut software, output, operation);
+        self.software = Some(software);
+        result
+    }
+
+    fn operate(
+        &mut self,
+        output: &str,
+        backend: &dyn BacklightBackend,
+        operation: Operation,
+    ) -> Result<Reading, String> {
+        let target = target(output, backend, self.use_ddc);
+        let software = matches!(target, Target::Software);
+        self.apply(target, output, backend, operation)
+            .map(|percent| Reading { percent, software })
+    }
+
+    fn apply(
+        &mut self,
+        target: Target,
+        output: &str,
+        backend: &dyn BacklightBackend,
+        operation: Operation,
+    ) -> Result<u8, String> {
+        match target {
+            Target::Native(device) => {
+                if let Operation::Adjust(delta) = operation {
+                    backend.write_level(&device.name, level_after_delta(&device, delta))?;
+                    return backlight::discover_with(backend)
+                        .into_iter()
+                        .find(|updated| updated.name == device.name)
+                        .map(|updated| updated.percentage())
+                        .ok_or_else(|| "Backlight disconnected".into());
+                }
+                Ok(device.percentage())
+            }
+            Target::Ddc(bus) => {
+                let device = read_ddc(bus)?;
+                if let Operation::Adjust(delta) = operation {
+                    let level = level_after_delta(&device, delta);
+                    if level != device.current {
+                        ddc(bus, &["setvcp", "10", &level.to_string()])?;
+                        return confirm_ddc_level(level, &read_ddc(bus)?);
+                    }
+                }
+                Ok(device.percentage())
+            }
+            Target::Software => self.software(output, operation),
+        }
+    }
 }
 
-fn operate(
+fn run_software(
+    software: &mut SoftwareBrightness,
     output: &str,
-    backend: &dyn BacklightBackend,
     operation: Operation,
 ) -> Result<u8, String> {
-    match target(output, backend)? {
-        Target::Native(device) => {
-            if let Operation::Adjust(delta) = operation {
-                backend.write_level(&device.name, level_after_delta(&device, delta))?;
-                return backlight::discover_with(backend)
-                    .into_iter()
-                    .find(|updated| updated.name == device.name)
-                    .map(|updated| updated.percentage())
-                    .ok_or_else(|| "Backlight disconnected".into());
-            }
-            Ok(device.percentage())
-        }
-        Target::Ddc(bus) => {
-            let device = read_ddc(bus)?;
-            if let Operation::Adjust(delta) = operation {
-                let level = level_after_delta(&device, delta);
-                if level != device.current {
-                    ddc(bus, &["setvcp", "10", &level.to_string()])?;
-                    return confirm_ddc_level(level, &read_ddc(bus)?);
-                }
-            }
-            Ok(device.percentage())
-        }
+    match operation {
+        Operation::Read => software.read(output),
+        Operation::Adjust(delta) => software.adjust(output, delta),
     }
 }
 
@@ -79,12 +144,12 @@ fn level_after_delta(device: &BacklightDevice, delta: i8) -> u32 {
     backlight::percentage_to_level(device, percentage)
 }
 
-fn target(output: &str, backend: &dyn BacklightBackend) -> Result<Target, String> {
-    let connector = connector(Path::new("/sys/class/drm"), output)
-        .ok_or("No unique connected DRM connector")?;
-    let connector = connector
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+fn target(output: &str, backend: &dyn BacklightBackend, use_ddc: bool) -> Target {
+    let Some(connector) =
+        connector(Path::new("/sys/class/drm"), output).and_then(|path| path.canonicalize().ok())
+    else {
+        return Target::Software;
+    };
     let devices = backlight::discover_with(backend);
     if let Some(device) = devices.into_iter().find(|device| {
         Path::new(backlight::BACKLIGHT_ROOT)
@@ -93,9 +158,12 @@ fn target(output: &str, backend: &dyn BacklightBackend) -> Result<Target, String
             .canonicalize()
             .is_ok_and(|path| path == connector)
     }) {
-        return Ok(Target::Native(device));
+        return Target::Native(device);
     }
-    let bus = fs::read_link(connector.join("ddc"))
+    if !use_ddc {
+        return Target::Software;
+    }
+    fs::read_link(connector.join("ddc"))
         .ok()
         .and_then(|link| {
             link.file_name()?
@@ -104,11 +172,8 @@ fn target(output: &str, backend: &dyn BacklightBackend) -> Result<Target, String
                 .parse::<u32>()
                 .ok()
         })
-        .ok_or("No backlight or DDC bus for this display")?;
-    if !Path::new(&format!("/dev/i2c-{bus}")).exists() {
-        return Err(format!("I²C device /dev/i2c-{bus} is unavailable"));
-    }
-    Ok(Target::Ddc(bus))
+        .filter(|bus| Path::new(&format!("/dev/i2c-{bus}")).exists())
+        .map_or(Target::Software, Target::Ddc)
 }
 
 fn connector(root: &Path, output: &str) -> Option<PathBuf> {

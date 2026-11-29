@@ -189,7 +189,10 @@ pub struct ShellApp {
     /// Settings). Only user applies persist and update Settings status.
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
-    display_brightness: std::collections::BTreeMap<String, Result<u8, String>>,
+    display_brightness: std::collections::BTreeMap<
+        String,
+        Result<crate::services::display_brightness::Reading, String>,
+    >,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
@@ -2134,7 +2137,14 @@ impl ShellApp {
             } else {
                 for output in outputs {
                     let (availability, detail) = match self.display_brightness.get(output.name()) {
-                        Some(Ok(level)) => (Availability::Ready, format!("{level}%")),
+                        Some(Ok(reading)) => (
+                            Availability::Ready,
+                            if reading.software {
+                                format!("{}% (software)", reading.percent)
+                            } else {
+                                format!("{}%", reading.percent)
+                            },
+                        ),
                         Some(Err(error)) => (Availability::Unavailable, error.clone()),
                         None => (Availability::Pending, "Checking display brightness".into()),
                     };

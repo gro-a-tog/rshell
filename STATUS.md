@@ -39,7 +39,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 - **Show Caps Lock and Num Lock** uses the Linux keyboard LED states. It shows each label while its LED is on.
 - **Reveal dock at the bottom edge** reveals the dock after a short dwell on the center of the bottom edge of an eligible output.
 - **Night Light** starts or stops the optional `gammastep.service` user unit for this session. Settings checks the service state while open. Gammastep controls the schedule and temperature.
-- The system menu shows one brightness row per connected output. Native panels use their DRM backlight. External displays use DDC/CI when the monitor and its I²C device allow access.
+- The system menu shows one brightness row per connected output. Native panels use their DRM backlight. Other displays use Hyprland color matrix control v2 from 10% to 100%. The adjustment lasts for the rshell session. Set `RSHELL_DDC_BRIGHTNESS=1` in the shell process environment to opt into hardware DDC/CI on displays with an accessible I²C bus.
 - Run the optional greeter under a Wayland kiosk compositor launched by greetd. Pass the account and session command with `rshell --greeter USER -- COMMAND [ARG ...]`. greetd supplies `GREETD_SOCK` and decides which PAM prompts to use.
 
 ## Follow-up
@@ -52,7 +52,7 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline` passed 351 tests with 9 ignored.
+- `cargo test --locked --offline` passed 352 tests with 9 ignored.
 - The private D-Bus run passed 7 session-bus tests and the battery smoke test. A nested compositor passed the live capture test.
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`
@@ -74,6 +74,8 @@ The scenarios use the real shell state, configuration worker, notification state
 ## Earlier live evidence
 
 A nested Hyprland 0.57.2 run used a private D-Bus session and two virtual outputs. It verified Settings and Launcher open and close, the system menu, the Info shortcut and Diagnostics close button, clipboard capture, notification toast and history, output hotplug, and image capture for the selected window. Screenshots confirmed the shared frosted panel frame. Twenty repeated runs of the application scenarios also passed. Physical monitor writes were outside this test.
+
+A two-output nested run confirmed that the software brightness control sent a color matrix to the selected output only. The system menu showed that output change from 100% to 90% and back to 100%. The other output stayed at 100%.
 
 Earlier nested Hyprland runs verified the bar namespace, exclusive zone, placement, scale-dependent width, resize behavior, workspace clicks, title updates, and the reconnect repair. These runs do not satisfy owner-session acceptance for the current feature set.
 

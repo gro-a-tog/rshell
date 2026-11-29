@@ -20,7 +20,7 @@ pub enum BacklightResult {
     Error(String),
     Output {
         name: String,
-        value: Result<u8, String>,
+        value: Result<super::display_brightness::Reading, String>,
     },
 }
 
@@ -42,11 +42,12 @@ impl BacklightWorker {
         let (res_tx, result_rx) = mpsc::channel::<BacklightResult>();
         std::thread::spawn(move || {
             let mut last: Option<crate::services::backlight::BacklightDevice> = None;
+            let mut displays = super::display_brightness::DisplayBrightness::from_env();
             loop {
                 match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(BacklightCommand::ReadOutputs(outputs)) => {
                         for name in outputs {
-                            let value = super::display_brightness::read(&name, &*backend);
+                            let value = displays.read(&name, &*backend);
                             let _ = res_tx.send(BacklightResult::Output { name, value });
                         }
                     }
@@ -54,7 +55,7 @@ impl BacklightWorker {
                         output: name,
                         delta,
                     }) => {
-                        let value = super::display_brightness::adjust(&name, &*backend, delta);
+                        let value = displays.adjust(&name, &*backend, delta);
                         let _ = res_tx.send(BacklightResult::Output { name, value });
                     }
                     Ok(BacklightCommand::Read) => {

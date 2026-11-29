@@ -33,6 +33,7 @@ pub mod quick_controls;
 pub mod sensors;
 pub mod session;
 pub mod shell_config;
+pub mod software_brightness;
 pub mod state_sync;
 pub mod status_notifier;
 pub mod tray_dock_state;

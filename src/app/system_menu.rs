@@ -1266,11 +1266,17 @@ impl SystemMenu {
         let shell_state = self.shell.read(cx);
         let (symbol, mut value, muted) = control.reading(shell_state);
         let mut name = control.label().to_owned();
+        let mut software = false;
         let mut unavailable = None;
         if let Some(output) = output {
             name = format!("Brightness · {output}");
             let reading = shell_state.display_brightness.get(output);
-            value = reading.and_then(|reading| reading.as_ref().ok().copied());
+            value = reading
+                .and_then(|reading| reading.as_ref().ok())
+                .map(|reading| {
+                    software = reading.software;
+                    reading.percent
+                });
             unavailable = reading.and_then(|reading| reading.as_ref().err()).cloned();
         }
         let (_, ink, secondary) = materials::frost_palette(tokens);
@@ -1280,12 +1286,23 @@ impl SystemMenu {
             (None, false) if output.is_some() && unavailable.is_none() => "Checking…".to_owned(),
             (None, false) => "Unavailable".to_owned(),
         };
-        let accessible_label = format!("{name}: {label}");
+        let accessible_name = if software {
+            format!("Software {name}")
+        } else {
+            name.clone()
+        };
+        let accessible_label = format!("{accessible_name}: {label}");
+        let title = if software {
+            format!("Software · {}", output.unwrap_or_default())
+        } else {
+            name.clone()
+        };
         let button = |direction: i8, symbol, word, cx: &mut Context<Self>| {
             let shell = self.shell.clone();
             let output = output.map(str::to_owned);
             materials::control(format!("{name}-{word}"), tokens, ControlState::Resting)
-                .aria_label(format!("{word} {name}"))
+                .flex_shrink_0()
+                .aria_label(format!("{word} {accessible_name}"))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     shell.update(cx, |shell, _| {
                         if let Some(output) = &output {
@@ -1331,9 +1348,9 @@ impl SystemMenu {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon(symbol, ink))
-                    .child(div().flex_1().child(name))
-                    .child(div().text_color(secondary).child(label))
+                    .child(div().flex_shrink_0().child(icon(symbol, ink)))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(title))
+                    .child(div().flex_shrink_0().text_color(secondary).child(label))
                     .children(buttons.into_iter().flatten()),
             )
             .children(unavailable.map(|error| {

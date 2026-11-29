@@ -203,7 +203,13 @@ fn diagnostics_reports_brightness_for_the_correct_output(cx: &mut TestAppContext
             shell.availability.snapshot_received(1);
             shell.output_router.add_monitor("eDP-1");
             shell.output_router.add_monitor("HDMI-A-1");
-            shell.display_brightness.insert("eDP-1".into(), Ok(42));
+            shell.display_brightness.insert(
+                "eDP-1".into(),
+                Ok(crate::services::display_brightness::Reading {
+                    percent: 42,
+                    software: false,
+                }),
+            );
             shell
                 .display_brightness
                 .insert("HDMI-A-1".into(), Err("DDC read failed".into()));
