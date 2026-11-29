@@ -3,6 +3,7 @@
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
 
 use super::{ShellApp, emerge};
+use crate::services::night_light;
 use crate::theme::materials;
 
 /// Settings panel surface.
@@ -33,6 +34,10 @@ pub(super) struct SettingsPanel {
     shell_settings: crate::services::shell_config::ShellSettings,
     pub(super) status: Option<String>,
     pub(super) pending: bool,
+    night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
+    night_light_status: Option<Result<night_light::State, String>>,
+    night_light_pending: Option<bool>,
+    night_light_error: Option<String>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
     motion: emerge::Emerge,
@@ -78,6 +83,46 @@ impl SettingsPanel {
                 cx.stop_propagation();
             }
         });
+        let (night_light_actions, night_light_status) = if shell.read(cx).offline_mode {
+            (None, Some(Ok(night_light::State::Unavailable)))
+        } else {
+            match night_light::watch() {
+                Ok((actions, updates)) => {
+                    cx.spawn(async move |view, cx| {
+                        while let Ok(update) = updates.recv().await {
+                            if view
+                                .update(cx, |panel, cx| {
+                                    match update {
+                                        night_light::Update::Status(status) => {
+                                            panel.night_light_status = Some(status);
+                                        }
+                                        night_light::Update::Completed { status, error } => {
+                                            panel.night_light_status = Some(status);
+                                            panel.night_light_error = error;
+                                            panel.night_light_pending = None;
+                                        }
+                                    }
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        let _ = view.update(cx, |panel, cx| {
+                            panel.night_light_actions = None;
+                            panel.night_light_pending = None;
+                            panel.night_light_status =
+                                Some(Err("Night Light worker stopped".into()));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    (Some(actions), None)
+                }
+                Err(error) => (None, Some(Err(error.to_string()))),
+            }
+        };
         Self {
             shell,
             motion,
@@ -93,10 +138,82 @@ impl SettingsPanel {
             shell_settings: config.shell,
             status: None,
             pending: false,
+            night_light_actions,
+            night_light_status,
+            night_light_pending: None,
+            night_light_error: None,
             pending_browse_path: None,
             pending_bar_output: None,
             page: SettingsPage::Wallpaper,
         }
+    }
+
+    fn night_light_row(
+        &self,
+        tokens: &crate::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::theme::ControlState;
+        use night_light::State;
+        let state = self
+            .night_light_status
+            .as_ref()
+            .and_then(|status| status.as_ref().ok())
+            .copied();
+        let value = match (self.night_light_pending, state) {
+            (Some(true), _) => "Starting…",
+            (Some(false), _) => "Stopping…",
+            (None, Some(State::Active)) => "On",
+            (None, Some(State::Inactive)) => "Off",
+            (None, Some(State::Changing)) => "Changing…",
+            (None, Some(State::Failed)) => "Failed",
+            (None, Some(State::Unavailable)) => "Unavailable",
+            (None, None) if self.night_light_status.is_none() => "Checking…",
+            (None, None) => "Unavailable",
+        };
+        let target = state
+            .and_then(State::toggle_target)
+            .filter(|_| self.night_light_pending.is_none() && self.night_light_actions.is_some());
+        let error = self.night_light_error.as_ref().or_else(|| {
+            self.night_light_status
+                .as_ref()
+                .and_then(|status| status.as_ref().err())
+        });
+        let (_, _, secondary) = materials::frost_palette(tokens);
+        div().flex().flex_col().gap_1().child(
+            materials::control("settings-night-light", tokens, if target.is_none() {
+                ControlState::Disabled
+            } else if state == Some(State::Active) {
+                ControlState::Focused
+            } else {
+                ControlState::Resting
+            })
+            .w_full()
+            .justify_between()
+            .aria_label(format!("Night Light, {value}"))
+            .child("Night Light")
+            .child(value)
+            .when_some(target, |button, enabled| {
+                button.on_click(cx.listener(move |panel, _, _, cx| {
+                    if panel.night_light_pending.is_some() {
+                        return;
+                    }
+                    if let Some(actions) = &panel.night_light_actions {
+                        match actions.try_send(enabled) {
+                            Ok(()) => {
+                                panel.night_light_pending = Some(enabled);
+                                panel.night_light_error = None;
+                            }
+                            Err(error) => panel.night_light_error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    }
+                }))
+            })
+        )
+        .child(div().text_size(px(12.)).text_color(secondary)
+            .child("Enable scheduled color adjustment for this session. Daytime can use a neutral temperature."))
+        .children(error.map(|error| div().text_size(px(12.)).text_color(secondary).child(error.clone())))
     }
 
     /// The pending configuration that the panel would apply.
@@ -965,16 +1082,7 @@ impl SettingsPanel {
                 ink,
                 secondary,
             ))
-            .child(toggle_row(
-                "Night Light from 20:00 to 06:00",
-                self.shell_settings.night_light_schedule,
-                cx.listener(|panel, _, _, cx| {
-                    panel.shell_settings.night_light_schedule = !panel.shell_settings.night_light_schedule;
-                    cx.notify();
-                }),
-                ink,
-                secondary,
-            ))
+            .child(self.night_light_row(tokens, cx))
             .child(
                 materials::primary_control("apply-shell", tokens).self_start()
                     .on_click(on_apply)

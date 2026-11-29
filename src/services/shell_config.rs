@@ -95,7 +95,9 @@ pub struct ShellSettings {
     pub show_weather: bool,
     pub show_lock_keys: bool,
     pub dock_edge_reveal: bool,
-    pub night_light_schedule: bool,
+    // Accept settings written by older versions.
+    #[serde(rename = "night_light_schedule", skip_serializing)]
+    _night_light_schedule: bool,
 }
 
 impl Default for ShellSettings {
@@ -119,7 +121,7 @@ impl Default for ShellSettings {
             show_weather: false,
             show_lock_keys: true,
             dock_edge_reveal: false,
-            night_light_schedule: false,
+            _night_light_schedule: false,
         }
     }
 }
@@ -421,6 +423,18 @@ mod tests {
         let loaded = load_from_path(&path).expect("load config");
         assert_eq!(loaded, config);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn accepts_and_omits_the_old_night_light_schedule_setting() {
+        let settings: ShellSettings =
+            serde_json::from_str(r#"{"night_light_schedule":true,"show_weather":true}"#).unwrap();
+        assert!(settings.show_weather);
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("night_light_schedule")
+        );
     }
 
     #[test]

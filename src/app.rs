@@ -198,10 +198,6 @@ pub struct ShellApp {
     lock_keys: [bool; 2],
     keep_awake: Option<zbus::zvariant::OwnedFd>,
     keep_awake_pending: bool,
-    night_light: Option<crate::services::night_light::NightLight>,
-    night_light_status: Option<crate::services::night_light::Status>,
-    night_light_generation: u64,
-    night_light_schedule_target: Option<bool>,
     control_feedback: system_menu::ControlFeedback,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
@@ -347,7 +343,6 @@ impl ShellApp {
                     .update(cx, |shell, cx| {
                         shell.time =
                             top_bar::current_time_with(shell.shell_config.shell.clock_format);
-                        shell.sync_night_light_schedule(cx);
                         cx.notify();
                     })
                     .is_err()
@@ -1092,10 +1087,6 @@ impl ShellApp {
             lock_keys: [false; 2],
             keep_awake: None,
             keep_awake_pending: false,
-            night_light: None,
-            night_light_status: None,
-            night_light_generation: 0,
-            night_light_schedule_target: None,
             control_feedback: system_menu::ControlFeedback::default(),
             volume_worker: None,
             osd: OsdState::default(),
@@ -1848,74 +1839,6 @@ impl ShellApp {
         }
     }
 
-    fn toggle_night_light(&mut self, cx: &mut Context<Self>) {
-        self.set_night_light(self.night_light.is_none(), cx);
-    }
-
-    fn sync_night_light_schedule(&mut self, cx: &mut Context<Self>) {
-        use chrono::Timelike;
-        let target = (self.shell_config.shell.night_light_schedule
-            && self.availability.command_session().is_some())
-        .then(|| crate::services::night_light::scheduled_at(chrono::Local::now().hour()));
-        if target != self.night_light_schedule_target {
-            self.night_light_schedule_target = target;
-            if let Some(enabled) = target {
-                self.set_night_light(enabled, cx);
-            }
-        }
-    }
-
-    fn set_night_light(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        use crate::services::night_light::{NightLight, Status};
-
-        if enabled && self.night_light.is_some() {
-            return;
-        }
-        self.night_light_generation = self.night_light_generation.wrapping_add(1);
-        let generation = self.night_light_generation;
-        self.night_light_status = None;
-        if !enabled {
-            self.night_light = None;
-            cx.notify();
-            return;
-        }
-        match NightLight::start() {
-            Ok((worker, updates)) => {
-                self.night_light = Some(worker);
-                self.night_light_status = Some(Status::Starting);
-                cx.spawn(async move |shell, cx| {
-                    while let Ok(status) = updates.recv().await {
-                        let active = shell.update(cx, |shell, cx| {
-                            if shell.night_light_generation != generation {
-                                return false;
-                            }
-                            shell.night_light_status = Some(status);
-                            cx.notify();
-                            true
-                        });
-                        if !matches!(active, Ok(true)) {
-                            return;
-                        }
-                    }
-                    let _ = shell.update(cx, |shell, cx| {
-                        if shell.night_light_generation == generation {
-                            shell.night_light = None;
-                            if !matches!(shell.night_light_status, Some(Status::Unavailable(_))) {
-                                shell.night_light_status = Some(Status::Unavailable(
-                                    "Compositor connection closed".into(),
-                                ));
-                            }
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
-            Err(error) => self.night_light_status = Some(Status::Unavailable(error.to_string())),
-        }
-        cx.notify();
-    }
-
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         if self.keep_awake.take().is_some() {
             cx.notify();
@@ -2339,7 +2262,6 @@ impl ShellApp {
                 }
                 self.tokens.preferences = appearance.to_preferences();
                 self.sync_wallpaper_accent();
-                self.sync_night_light_schedule(cx);
                 if !config.shell.show_weather {
                     self.weather = None;
                 }
@@ -3126,7 +3048,6 @@ impl ShellApp {
                 self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
                 self.sync_wallpaper_accent();
-                self.sync_night_light_schedule(cx);
                 self.refresh_dock();
                 self.sync_bar_output(cx);
                 self.reconcile_background_surfaces(cx);
@@ -3277,8 +3198,6 @@ impl ShellApp {
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
                 self.display_brightness.clear();
-                self.night_light_schedule_target = None;
-                self.set_night_light(false, cx);
                 self.close_launcher(cx);
                 self.close_clipboard_history(cx);
                 self.close_notification_toast(cx);

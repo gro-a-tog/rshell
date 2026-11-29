@@ -26,10 +26,10 @@ The shell is implemented in small, independently verified slices. Offline checks
 | Clipboard history | `IMPLEMENTED_OFFLINE` | History is opt-in, bounded to 32 entries and 256 KiB per entry, and stored only in memory. The dedicated `ext-data-control-v1` worker supports text capture, copy, ordered clear, disable, and teardown. No external watcher is started. | Confirm compositor capture, copy, clear, and disable in the owner session. |
 | Media and power | `IMPLEMENTED_OFFLINE` | MPRIS metadata and playback state are available, PlayPause reaches the real backend, and battery status reports an honest unavailable state when no battery is exposed. | Confirm the target media player and host power devices. |
 | Diagnostics | `IMPLEMENTED_OFFLINE` | The live-refreshing window reports connection state, outputs, service status, confirmed feature availability, and 20 recent failures. Retained output data becomes stale after disconnect. | Compare the report with the owner session and real service state. |
-| System menu sensors and quick controls | `IMPLEMENTED_OFFLINE` | Sensors sample CPU, memory, swap, network, and available hardware telemetry while the page is open. The system menu reads back Wi-Fi, Bluetooth, and power profile changes. Keep Awake holds a logind inhibitor. Night Light leases per-output gamma control for the shell session. | Exercise the controls and sensor page in the active desktop session. |
+| System menu sensors and quick controls | `IMPLEMENTED_OFFLINE` | Sensors sample CPU, memory, swap, network, and available hardware telemetry while the page is open. The system menu reads back Wi-Fi, Bluetooth, and power profile changes. Keep Awake holds a logind inhibitor. | Exercise the controls and sensor page in the active desktop session. |
 | Overview and capture | `IMPLEMENTED_OFFLINE` | Overview navigates workspaces and windows. A live Hyprland test produced a frame for an explicitly mapped window address. | Verify navigation and preview presentation in the installed shell. |
 | Workspace drag pane | `IMPLEMENTED_OFFLINE` | The input-transparent layer uses compositor window geometry for workspace thumbnails. It slides down over the top fifth of the bar's display. | Install the compositor binding and verify press, release, and placement on the desktop. |
-| Desktop parity | `IMPLEMENTED_OFFLINE` | Weather, lock-key LEDs, wallpaper accents, dock edge reveal, and a local Night Light schedule are available in Settings. The greeter mode delegates authentication and session startup to greetd. | Check the bar and dock on the owner display. Test the greeter under greetd with the configured PAM stack. |
+| Desktop parity | `IMPLEMENTED_OFFLINE` | Weather, lock-key LEDs, wallpaper accents, dock edge reveal, and a Night Light service control are available in Settings. The greeter mode delegates authentication and session startup to greetd. | Check the bar and dock on the owner display. Test the greeter under greetd with the configured PAM stack. |
 | Full owner-session acceptance | `BLOCKED` | All implemented shell slices have local verification evidence. | The owner desktop must be exercised without changing unrelated session state. |
 
 ## Desktop parity settings
@@ -38,7 +38,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 - Enable **Weather for Lima** in Shell. rshell requests the current temperature and conditions from wttr.in every 15 minutes.
 - **Show Caps Lock and Num Lock** uses the Linux keyboard LED states. It shows each label while its LED is on.
 - **Reveal dock at the bottom edge** reveals the dock after a short dwell on the center of the bottom edge of an eligible output.
-- **Night Light from 20:00 to 06:00** uses local time. The menu toggle can override the current period. If the Gammastep user service is active, rshell leaves gamma control with it.
+- **Night Light** starts or stops the optional `gammastep.service` user unit for this session. Settings checks the service state while open. Gammastep controls the schedule and temperature.
 - The system menu shows one brightness row per connected output. Native panels use their DRM backlight. External displays use DDC/CI when the monitor and its I²C device allow access.
 - Run the optional greeter under a Wayland kiosk compositor launched by greetd. Pass the account and session command with `rshell --greeter USER -- COMMAND [ARG ...]`. greetd supplies `GREETD_SOCK` and decides which PAM prompts to use.
 
@@ -48,7 +48,7 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline` passed 346 tests with 9 ignored.
+- `cargo test --locked --offline` passed 351 tests with 9 ignored.
 - The private D-Bus run passed 7 session-bus tests and the battery smoke test. A nested compositor passed the live capture test.
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`

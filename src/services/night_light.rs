@@ -1,308 +1,276 @@
-//! Session Night Light via the compositor's per-output gamma protocol.
+//! Control the current session's Gammastep user unit.
 
 use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{Seek, Write},
-    os::{fd::AsFd, unix::net::UnixStream},
+    sync::mpsc::{self, RecvTimeoutError, SyncSender},
+    time::Duration,
 };
 
-use rustix::fs::{MemfdFlags, memfd_create};
-use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
-    globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_output, wl_registry},
-};
-use wayland_protocols_wlr::gamma_control::v1::client::{
-    zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1 as Manager,
-    zwlr_gamma_control_v1::{Event, ZwlrGammaControlV1 as Gamma},
-};
+const UNIT: &str = "gammastep.service";
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Status {
-    Starting,
-    Active { warmed: usize, outputs: usize },
-    Unavailable(String),
-}
-
-/// Local-hour schedule with a range that spans midnight.
-pub fn scheduled_at(hour: u32) -> bool {
-    !(6..20).contains(&hour)
-}
-
-/// Dropping the handle closes the control stream. The worker then releases
-/// the Wayland connection and the compositor restores the original tables.
-pub struct NightLight {
-    _control: UnixStream,
-}
-
-impl NightLight {
-    pub fn start() -> std::io::Result<(Self, async_channel::Receiver<Status>)> {
-        let (control, worker) = UnixStream::pair()?;
-        let (status, updates) = async_channel::unbounded();
-        std::thread::Builder::new()
-            .name("rshell-night-light".to_owned())
-            .spawn(move || {
-                if gammastep_active() {
-                    let _ = status.try_send(Status::Unavailable(
-                        "Gammastep is managing Night Light".into(),
-                    ));
-                    return;
-                }
-                if let Err(error) = run(worker, status.clone()) {
-                    let _ = status.try_send(Status::Unavailable(error.to_string()));
-                }
-            })?;
-        Ok((Self { _control: control }, updates))
-    }
-}
-
-fn gammastep_active() -> bool {
-    use zbus::blocking::{Proxy, connection::Builder};
-    use zbus::zvariant::OwnedObjectPath;
-    let result = (|| {
-        let bus = Builder::session()?
-            .method_timeout(std::time::Duration::from_secs(1))
-            .build()?;
-        let manager = Proxy::new(
-            &bus,
-            "org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1",
-            "org.freedesktop.systemd1.Manager",
-        )?;
-        let path: OwnedObjectPath = manager.call("GetUnit", &("gammastep.service",))?;
-        let unit = Proxy::new(
-            &bus,
-            "org.freedesktop.systemd1",
-            path.as_str(),
-            "org.freedesktop.systemd1.Unit",
-        )?;
-        unit.get_property::<String>("ActiveState")
-    })();
-    matches!(result.as_deref(), Ok("active" | "activating" | "reloading"))
-}
-
-struct Output {
-    handle: wl_output::WlOutput,
-    gamma: Option<Gamma>,
-    warmed: bool,
-}
-
-struct State {
-    manager: Manager,
-    outputs: BTreeMap<u32, Output>,
-    statuses: async_channel::Sender<Status>,
-    previous: Status,
-    initialized: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Active,
+    Inactive,
+    Changing,
+    Failed,
+    Unavailable,
 }
 
 impl State {
-    fn report(&mut self) {
-        if !self.initialized {
-            return;
+    pub fn toggle_target(self) -> Option<bool> {
+        match self {
+            Self::Active => Some(false),
+            Self::Inactive | Self::Failed => Some(true),
+            Self::Changing | Self::Unavailable => None,
         }
-        let warmed = self.outputs.values().filter(|output| output.warmed).count();
-        let status = if warmed > 0 {
-            Status::Active {
-                warmed,
-                outputs: self.outputs.len(),
-            }
-        } else if self.outputs.values().any(|output| output.gamma.is_some()) {
-            Status::Starting
-        } else {
-            Status::Unavailable("No output granted gamma control".to_owned())
-        };
-        if status != self.previous {
-            self.previous = status.clone();
-            let _ = self.statuses.try_send(status);
-        }
-    }
-
-    fn add_output(
-        &mut self,
-        registry: &wl_registry::WlRegistry,
-        name: u32,
-        version: u32,
-        queue: &QueueHandle<Self>,
-    ) {
-        if self.outputs.contains_key(&name) {
-            return;
-        }
-        let handle = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), queue, ());
-        let gamma = self.manager.get_gamma_control(&handle, queue, name);
-        self.outputs.insert(
-            name,
-            Output {
-                handle,
-                gamma: Some(gamma),
-                warmed: false,
-            },
-        );
     }
 }
 
-fn run(
-    control: UnixStream,
-    statuses: async_channel::Sender<Status>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let connection = Connection::connect_to_env()?;
-    let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
-    let qh = queue.handle();
-    let manager = globals.bind(&qh, 1..=1, ())?;
-    let mut state = State {
-        manager,
-        outputs: BTreeMap::new(),
-        statuses,
-        previous: Status::Starting,
-        initialized: false,
+type Reading = Result<State, String>;
+
+pub enum Update {
+    Status(Reading),
+    Completed {
+        status: Reading,
+        error: Option<String>,
+    },
+}
+
+trait Backend: Send + 'static {
+    fn read(&self) -> Reading;
+    fn set_enabled(&self, enabled: bool) -> Result<(), String>;
+}
+
+struct Systemctl;
+
+impl Backend for Systemctl {
+    fn read(&self) -> Reading {
+        parse_status(&systemctl(&[
+            "show",
+            "--property=LoadState",
+            "--property=ActiveState",
+        ])?)
+    }
+
+    fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        systemctl(&[if enabled { "start" } else { "stop" }]).map(|_| ())
+    }
+}
+
+fn systemctl(args: &[&str]) -> Result<String, String> {
+    let args = ["--user", "--no-ask-password"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .chain([UNIT])
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    super::volume::run_bounded("systemctl", &args, Duration::from_secs(15))
+        .map_err(|error| error.trim().to_owned())
+}
+
+fn parse_status(output: &str) -> Reading {
+    let property = |name| {
+        output.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key == name).then_some(value)
+        })
     };
-    for global in globals.contents().clone_list() {
-        if global.interface == "wl_output" {
-            state.add_output(globals.registry(), global.name, global.version, &qh);
-        }
+    match property("LoadState") {
+        Some("not-found" | "masked") => return Ok(State::Unavailable),
+        Some("loaded") => {}
+        Some(load) => return Err(format!("Could not load {UNIT} ({load})")),
+        None => return Err(format!("No load state received for {UNIT}")),
     }
-    // Collect sizes and then let the compositor process the submitted ramps.
-    queue.roundtrip(&mut state)?;
-    queue.roundtrip(&mut state)?;
-    state.initialized = true;
-    state.report();
-    let result =
-        super::popup_backdrop::run_with_control(&mut queue, &mut state, control, |_| false);
-    for output in state.outputs.into_values() {
-        if let Some(gamma) = output.gamma {
-            gamma.destroy();
-        }
+    match property("ActiveState") {
+        Some("active" | "reloading" | "refreshing") => Ok(State::Active),
+        Some("inactive") => Ok(State::Inactive),
+        Some("failed") => Ok(State::Failed),
+        Some("activating" | "deactivating" | "maintenance") => Ok(State::Changing),
+        _ => Err(format!("No recognized active state received for {UNIT}")),
     }
-    let _ = queue.flush();
-    result
 }
 
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(
-        state: &mut Self,
-        registry: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_registry::Event::Global {
-                name,
-                interface,
-                version,
-            } if interface == "wl_output" => {
-                state.add_output(registry, name, version, qh);
+fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<String>) {
+    let action = backend.set_enabled(enabled);
+    let status = backend.read();
+    let expected = if enabled {
+        State::Active
+    } else {
+        State::Inactive
+    };
+    let error = match action {
+        Err(error) => Some(error),
+        Ok(()) if status.as_ref() == Ok(&expected) => None,
+        Ok(()) => Some(if enabled {
+            "Could not confirm that Gammastep started".to_owned()
+        } else {
+            "Could not confirm that Gammastep stopped".to_owned()
+        }),
+    };
+    (status, error)
+}
+
+pub fn watch() -> std::io::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
+    watch_with(Systemctl, POLL_INTERVAL)
+}
+
+fn watch_with(
+    backend: impl Backend,
+    interval: Duration,
+) -> std::io::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
+    let (actions, commands) = mpsc::sync_channel(1);
+    let (updates, receiver) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("rshell-night-light".into())
+        .spawn(move || {
+            let mut previous = backend.read();
+            if updates
+                .send_blocking(Update::Status(previous.clone()))
+                .is_err()
+            {
+                return;
             }
-            wl_registry::Event::GlobalRemove { name } => {
-                if let Some(output) = state.outputs.remove(&name) {
-                    if let Some(gamma) = output.gamma {
-                        gamma.destroy();
+            loop {
+                let update = match commands.recv_timeout(interval) {
+                    Ok(enabled) => {
+                        let (status, error) = transition(&backend, enabled);
+                        previous = status.clone();
+                        Update::Completed { status, error }
                     }
-                    if output.handle.version() >= 3 {
-                        output.handle.release();
+                    Err(RecvTimeoutError::Timeout) => {
+                        let status = backend.read();
+                        if status == previous {
+                            continue;
+                        }
+                        previous = status.clone();
+                        Update::Status(status)
                     }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if updates.send_blocking(update).is_err() {
+                    break;
                 }
             }
-            _ => return,
-        }
-        state.report();
-    }
+        })?;
+    Ok((actions, receiver))
 }
-
-impl Dispatch<Gamma, u32> for State {
-    fn event(
-        state: &mut Self,
-        gamma: &Gamma,
-        event: Event,
-        name: &u32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let Some(output) = state.outputs.get_mut(name) else {
-            return;
-        };
-        match event {
-            Event::GammaSize { size } => {
-                if let Ok(file) = gamma_table(size) {
-                    gamma.set_gamma(file.as_fd());
-                    output.warmed = true;
-                } else {
-                    gamma.destroy();
-                    output.gamma = None;
-                }
-            }
-            Event::Failed => {
-                gamma.destroy();
-                output.gamma = None;
-                output.warmed = false;
-            }
-            _ => return,
-        }
-        state.report();
-    }
-}
-
-fn ramps(size: u32) -> Option<Vec<u8>> {
-    if !(2..=65_536).contains(&size) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(size as usize * 6);
-    for gain in [100, 83, 62] {
-        for index in 0..size {
-            let level = u64::from(index) * u64::from(u16::MAX) * gain / (u64::from(size - 1) * 100);
-            bytes.extend_from_slice(&(level as u16).to_ne_bytes());
-        }
-    }
-    Some(bytes)
-}
-
-fn gamma_table(size: u32) -> std::io::Result<File> {
-    let bytes = ramps(size).ok_or_else(|| std::io::Error::other("unsupported gamma table size"))?;
-    let mut file = File::from(memfd_create("rshell-night-light", MemfdFlags::CLOEXEC)?);
-    file.write_all(&bytes)?;
-    file.rewind()?;
-    Ok(file)
-}
-
-delegate_noop!(State: ignore Manager);
-delegate_noop!(State: ignore wl_output::WlOutput);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
-    #[test]
-    fn schedule_crosses_midnight() {
-        for (hour, enabled) in [
-            (0, true),
-            (5, true),
-            (6, false),
-            (19, false),
-            (20, true),
-            (23, true),
-        ] {
-            assert_eq!(scheduled_at(hour), enabled);
+    struct FakeService {
+        state: Arc<Mutex<State>>,
+        fail: bool,
+        ignore_change: bool,
+    }
+
+    impl Backend for FakeService {
+        fn read(&self) -> Reading {
+            Ok(*self.state.lock().unwrap())
+        }
+
+        fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+            let mut state = self.state.lock().unwrap();
+            if self.fail || *state == State::Unavailable {
+                return Err("Service action failed".into());
+            }
+            if !self.ignore_change {
+                *state = if enabled {
+                    State::Active
+                } else {
+                    State::Inactive
+                };
+            }
+            Ok(())
+        }
+    }
+
+    fn fake(state: State) -> FakeService {
+        FakeService {
+            state: Arc::new(Mutex::new(state)),
+            fail: false,
+            ignore_change: false,
         }
     }
 
     #[test]
-    fn warm_gamma_tables_are_bounded_and_have_three_monotonic_channels() {
-        assert!(ramps(0).is_none());
-        assert!(ramps(u32::MAX).is_none());
-        let bytes = ramps(128).unwrap();
-        let levels = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_ne_bytes(*pair))
-            .collect::<Vec<_>>();
-        assert_eq!(levels.len(), 384);
-        for channel in levels.as_chunks::<128>().0 {
-            assert_eq!(channel[0], 0);
-            assert!(channel.is_sorted());
-        }
-        assert_eq!(levels[127], u16::MAX);
-        assert!(levels[127] > levels[255] && levels[255] > levels[383]);
+    fn starts_and_stops_with_confirmed_state() {
+        let backend = fake(State::Inactive);
+        assert_eq!(transition(&backend, true), (Ok(State::Active), None));
+        assert_eq!(transition(&backend, false), (Ok(State::Inactive), None));
+    }
+
+    #[test]
+    fn missing_unit_has_no_toggle_target() {
+        let backend = fake(State::Unavailable);
+        assert_eq!(backend.read(), Ok(State::Unavailable));
+        assert_eq!(State::Unavailable.toggle_target(), None);
+        let (state, error) = transition(&backend, true);
+        assert_eq!(state, Ok(State::Unavailable));
+        assert!(error.is_some());
+    }
+
+    #[test]
+    fn failed_action_keeps_actual_state_and_reports_error() {
+        let mut backend = fake(State::Active);
+        backend.fail = true;
+        assert_eq!(
+            transition(&backend, false),
+            (Ok(State::Active), Some("Service action failed".into()))
+        );
+    }
+
+    #[test]
+    fn a_successful_command_requires_matching_readback() {
+        let mut backend = fake(State::Inactive);
+        backend.ignore_change = true;
+        let (status, error) = transition(&backend, true);
+        assert_eq!(status, Ok(State::Inactive));
+        assert!(error.is_some());
+    }
+
+    #[test]
+    fn showing_settings_reads_state_and_observes_external_changes() {
+        let backend = fake(State::Active);
+        let state = backend.state.clone();
+        let (_actions, updates) = watch_with(backend, Duration::from_millis(5)).unwrap();
+        let receive = || {
+            for _ in 0..100 {
+                if let Ok(update) = updates.try_recv() {
+                    return update;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("Night Light update did not arrive");
+        };
+        assert!(matches!(receive(), Update::Status(Ok(State::Active))));
+        *state.lock().unwrap() = State::Inactive;
+        assert!(matches!(receive(), Update::Status(Ok(State::Inactive))));
+        *state.lock().unwrap() = State::Unavailable;
+        assert!(matches!(receive(), Update::Status(Ok(State::Unavailable))));
+    }
+
+    #[test]
+    fn parses_user_unit_states() {
+        assert_eq!(
+            parse_status("ActiveState=active\nLoadState=loaded\n"),
+            Ok(State::Active)
+        );
+        assert_eq!(
+            parse_status("LoadState=loaded\nActiveState=inactive\n"),
+            Ok(State::Inactive)
+        );
+        assert_eq!(
+            parse_status("LoadState=loaded\nActiveState=failed\n"),
+            Ok(State::Failed)
+        );
+        assert_eq!(
+            parse_status("LoadState=not-found\nActiveState=inactive\n"),
+            Ok(State::Unavailable)
+        );
+        assert!(parse_status("").is_err());
     }
 }

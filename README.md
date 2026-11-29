@@ -62,6 +62,10 @@ dbus-run-session -- cargo test --locked --offline -- --ignored
 cargo build --locked --offline
 ```
 
+## Optional integrations
+
+- **Night Light** requires the `gammastep.service` systemd user unit. If the unit is missing, rshell still runs and the toggle shows **Unavailable**. Configure the schedule and color temperature outside rshell. The toggle starts or stops the service for the current session. Home Manager can start it again at the next login.
+
 ## Runtime notes
 
 The ordinary GPUI window runs under Wayland GNOME.

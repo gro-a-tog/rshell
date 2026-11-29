@@ -784,46 +784,6 @@ impl SystemMenu {
                 );
             }
         }
-        use crate::services::night_light::Status;
-        let night_light_status = self.shell.read(cx).night_light_status.clone();
-        let active = matches!(night_light_status, Some(Status::Active { .. }));
-        let value = match &night_light_status {
-            Some(Status::Starting) => "Starting…".into(),
-            Some(Status::Active { warmed, outputs }) if warmed != outputs => {
-                format!("{warmed}/{outputs} displays")
-            }
-            Some(Status::Active { .. }) => "On".into(),
-            Some(Status::Unavailable(_)) => "Unavailable".into(),
-            None => "Off".into(),
-        };
-        list = list.child(
-            materials::control(
-                "night-light",
-                tokens,
-                if active {
-                    ControlState::Focused
-                } else {
-                    ControlState::Resting
-                },
-            )
-            .w_full()
-            .justify_between()
-            .aria_label(format!("Night Light, {value}"))
-            .child("Night Light")
-            .child(value)
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.shell
-                    .update(cx, |shell, cx| shell.toggle_night_light(cx));
-            })),
-        );
-        if let Some(Status::Unavailable(reason)) = &night_light_status {
-            list = list.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(secondary)
-                    .child(reason.clone()),
-            );
-        }
         if self.quick_pending {
             list = list.child(
                 div()
