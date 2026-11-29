@@ -28,6 +28,10 @@ rshell follows Semantic Versioning 2.0.0 (<https://semver.org>) to the letter.
 
 - Before you change how a surface looks or moves, read `docs/design/meniscus/meniscus-design-language.md`. Section 1 decides which material an element gets, sections 2 to 5 hold the material, shape, droplet, colour, and type values, and section 6 holds the motion tokens.
 
+## Verify behavior in the real shell
+
+- `.claude/skills/verify-rshell/` drives the built shell inside a disposable, off-screen nested Hyprland, and any agent can use it. Read its `SKILL.md`, run `.claude/skills/verify-rshell/bin/verify-rshell launch`, and follow `features/README.md` for the feature you are proving. Prove changes there, never in the owner's own session.
+
 ## Rules and what enforces them
 
 Run `scripts/check` before you commit. CI runs the same script on every pull request and push to `main`.
@@ -52,5 +56,6 @@ Run `scripts/check` before you commit. CI runs the same script on every pull req
 | Put a blank line before a field or variant that carries a comment or attribute, unless it comes first. | Judgment. Neither clippy nor stable rustfmt checks it. |
 | Set one new version per release, in `Cargo.toml` only. | CI runs `scripts/release --check` on every pull request, which fails unless the version is higher than every released tag. `scripts/release` refuses a version whose tag marks another commit. `--locked` builds fail while `Cargo.lock` is stale, and `flake.nix` reads `Cargo.toml`. Picking the increment against the public API list is judgment. |
 | Tag every release `vX.Y.Z` and publish its GitHub Release page. | The `release` job in `.github/workflows/check.yml` runs `scripts/release`. |
+| Prove a UI, CLI, or socket change in the real shell with `verify-rshell`, never in the owner's session. | Judgment. |
 | Do file, process, D-Bus, and socket work on a worker thread, not in a GPUI handler or `render`. | Judgment. Past fixes: `a74ddcf`, `440bc8f`. |
 | After a handler changes an entity's state, call `cx.notify()` so GPUI re-renders. | Judgment. Past fixes: `a28c170`, `08f4c47`. |
