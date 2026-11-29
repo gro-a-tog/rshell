@@ -418,15 +418,12 @@ fn render_status(
         } else if artist.is_empty() {
             title.clone()
         } else {
-            format!("{} - {}", title, artist)
+            format!("{title} - {artist}")
         };
         let action_label = if playing { "Pause" } else { "Play" };
         let player_name = player.clone();
         let on_click = cx.listener(move |shell, _, _, cx| {
-            shell.media_action(
-                player_name.clone(),
-                crate::services::mpris::MediaAction::PlayPause,
-            );
+            shell.media_play_pause(player_name.clone());
             cx.notify();
         });
         cluster = cluster.child(

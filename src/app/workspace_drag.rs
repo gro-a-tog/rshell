@@ -100,7 +100,7 @@ impl ShellApp {
         self.workspace_drag.pane_size = [width, height];
         self.workspace_drag.origin = origin;
         self.workspace_drag.cards = cards;
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.workspace_drag.generation = self.workspace_drag.generation.wrapping_add(1);
         let generation = self.workspace_drag.generation;
         self.workspace_drag.pending = Some(request.clone());

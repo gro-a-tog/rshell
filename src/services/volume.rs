@@ -123,7 +123,7 @@ pub fn set_percentage(backend: &dyn VolumeBackend, pct: u8) -> Result<()> {
         .run(&[
             "set-volume".to_owned(),
             "@DEFAULT_AUDIO_SINK@".to_owned(),
-            format!("{}%", pct),
+            format!("{pct}%"),
         ])
         .map(|_| ())
 }
@@ -242,7 +242,7 @@ mod tests {
             .to_owned();
         let _ = std::fs::remove_file(&pid_file);
         assert!(!pid.is_empty(), "fixture did not record a pid");
-        let proc_path = format!("/proc/{}", pid);
+        let proc_path = format!("/proc/{pid}");
         assert!(
             !std::path::Path::new(&proc_path).exists(),
             "slow child {pid} still alive after deadline"

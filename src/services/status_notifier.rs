@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
 use zbus::blocking::Connection;
+use zbus::interface;
 use zbus::zvariant::Value;
 
 use crate::Result;
@@ -29,13 +30,12 @@ pub struct NotifierItem {
     pub bus_name: String,
     pub object_path: String,
     pub id: String,
-    pub category: String,
     pub title: String,
     pub status: String,
-    pub icon_name: String,
     pub icon_path: Option<PathBuf>,
     pub pixmap: Option<(u32, u32, Vec<u8>)>,
     pub menu_only: bool,
+
     /// The object path of the item menu, when the item publishes one.
     pub menu_path: Option<String>,
 }
@@ -58,7 +58,7 @@ pub struct WatcherInterface {
     registry: Registry,
 }
 
-#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+#[interface(name = "org.kde.StatusNotifierWatcher")]
 impl WatcherInterface {
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
@@ -183,10 +183,8 @@ pub fn read_item_with(conn: &Connection, service: &str) -> Option<NotifierItem> 
         bus_name: bus_name.to_owned(),
         object_path: object_path.to_owned(),
         id: string("Id"),
-        category: string("Category"),
         title: string("Title"),
         status,
-        icon_name,
         icon_path,
         pixmap,
         menu_only: properties
@@ -423,12 +421,9 @@ pub fn activate_item_with_identity(conn: &Connection, identity: &TrayItemIdentit
 
 /// Convert a notifier item into the shell tray entry shape.
 pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::TrayEntry {
-    let mut entry = crate::services::tray_dock_state::TrayEntry::with_identity(item.identity());
+    let mut entry = crate::services::tray_dock_state::TrayEntry::new(item.identity());
     if !item.title.is_empty() {
         entry.title = Some(item.title.clone());
-    }
-    if !item.icon_name.is_empty() {
-        entry.icon = Some(item.icon_name.clone());
     }
     if !item.id.is_empty() {
         entry.tooltip = Some(item.id.clone());
@@ -449,10 +444,8 @@ mod tests {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
             object_path: "/StatusNotifierItem".to_owned(),
             id: "fixture".to_owned(),
-            category: "ApplicationStatus".to_owned(),
             title: "Fixture".to_owned(),
             status: "Active".to_owned(),
-            icon_name: "fixture-icon".to_owned(),
             menu_path: None,
             icon_path: None,
             pixmap: None,
@@ -479,10 +472,8 @@ mod tests {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
             object_path: "/StatusNotifierItem".to_owned(),
             id: "fixture".to_owned(),
-            category: "ApplicationStatus".to_owned(),
             title: "Fixture".to_owned(),
             status: "Active".to_owned(),
-            icon_name: "fixture-icon".to_owned(),
             menu_path: None,
             icon_path: None,
             pixmap: None,
@@ -491,7 +482,6 @@ mod tests {
         let entry = to_tray_entry(&item);
         assert_eq!(entry.app_id, "org.kde.StatusNotifierItem-1-1");
         assert_eq!(entry.title.as_deref(), Some("Fixture"));
-        assert_eq!(entry.icon.as_deref(), Some("fixture-icon"));
         assert!(entry.visible);
     }
 }
@@ -657,7 +647,6 @@ mod dbus_tests {
         assert_eq!(found.id, "fixture");
         assert_eq!(found.title, "Fixture Tray");
         assert_eq!(found.status, "Active");
-        assert_eq!(found.icon_name, "fixture-icon");
         assert_eq!(found.menu_path.as_deref(), Some("/MenuBar"));
         assert!(found.is_visible());
 

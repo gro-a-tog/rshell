@@ -93,11 +93,9 @@ mod tests {
     #[test]
     fn fixture_change_reaches_worker_result() {
         let backend = FakeBackend::new(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 55,
             charging: false,
             discharging: true,
-            time_remaining: None,
         }));
         let worker = BatteryWorker::spawn_with(backend.clone());
         worker.cmd_tx.send(BatteryCommand::Read).unwrap();
@@ -107,11 +105,9 @@ mod tests {
         }
 
         backend.set(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 80,
             charging: true,
             discharging: false,
-            time_remaining: None,
         }));
         worker.cmd_tx.send(BatteryCommand::Read).unwrap();
         match recv_result(&worker) {

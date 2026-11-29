@@ -16,8 +16,10 @@ pub enum ConnectionStatus {
     /// The first connection attempt is in progress.
     #[default]
     Connecting,
+
     /// A snapshot and the event stream are live.
     Connected,
+
     /// No usable connection. `retrying` says whether the runtime keeps trying.
     Unavailable { reason: String, retrying: bool },
 }
@@ -117,9 +119,7 @@ pub fn apply_monitors(state: &mut ShellState, monitors: &[Monitor]) {
     }
 
     for monitor in monitors {
-        let mut output = Output::new(OutputIdentity::new(monitor.name.clone()));
-        output.set_focused(monitor.focused);
-        state.add_output(output);
+        state.add_output(Output::new(OutputIdentity::new(monitor.name.clone())));
     }
 }
 
@@ -269,8 +269,7 @@ pub fn apply_event(state: &mut ShellState, event: &Event) {
                 state.set_window_title(&WindowId::new(address.clone()), title.clone());
             }
         }
-        Event::FocusedMonitor { monitor, workspace } => {
-            state.set_focused_output(Some(&OutputIdentity::new(monitor.clone())));
+        Event::FocusedMonitor { workspace, .. } => {
             if let Some(id) = workspace_id_from_name(workspace) {
                 ensure_workspace(state, id, workspace);
                 state.set_active_workspace(id);
@@ -350,20 +349,15 @@ mod tests {
                 width: 1280,
                 height: 720,
                 scale: 1.0,
-                active_workspace: Some(2),
             }],
             workspaces: vec![
                 SnapshotWorkspace {
                     id: 1,
                     name: "1".to_owned(),
-                    monitor: "WAYLAND-1".to_owned(),
-                    windows: 0,
                 },
                 SnapshotWorkspace {
                     id: 2,
                     name: "2".to_owned(),
-                    monitor: "WAYLAND-1".to_owned(),
-                    windows: 1,
                 },
             ],
             clients: vec![Client {
@@ -372,7 +366,6 @@ mod tests {
                 class: "foot".to_owned(),
                 workspace: Some(2),
                 monitor: Some(0),
-                floating: false,
             }],
             active_workspace: Some(2),
             focused_window: Some("0xabc123".to_owned()),
@@ -425,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_monitor_snapshot_removes_outputs_and_updates_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         state.add_output(Output::new(OutputIdentity::new("DP-2")));
 
@@ -438,18 +431,16 @@ mod tests {
             width: 2560,
             height: 1440,
             scale: 2.0,
-            active_workspace: Some(2),
         }];
         apply_monitors(&mut state, &monitors);
 
         assert_eq!(state.output_count(), 1);
         assert_eq!(state.outputs().next().unwrap().id().as_str(), "DP-2");
-        assert!(state.outputs().next().unwrap().is_focused());
     }
 
     #[test]
     fn snapshot_replaces_state_and_selects_confirmed_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         assert_eq!(state.output_count(), 1);
@@ -472,7 +463,7 @@ mod tests {
 
     #[test]
     fn snapshot_replaces_previous_compositor_state() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         let mut empty = snapshot();
@@ -490,13 +481,11 @@ mod tests {
 
     #[test]
     fn special_workspaces_are_not_inserted() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let mut snapshot = snapshot();
         snapshot.workspaces.push(SnapshotWorkspace {
             id: -99,
             name: "special:magic".to_owned(),
-            monitor: "WAYLAND-1".to_owned(),
-            windows: 3,
         });
         apply_snapshot(&mut state, &snapshot);
         assert_eq!(state.workspace_count(), 2);
@@ -504,7 +493,7 @@ mod tests {
 
     #[test]
     fn workspace_activation_updates_selection_from_events() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -529,7 +518,7 @@ mod tests {
             snapshot.workspaces[1].name = name.to_owned();
             snapshot.clients[0].workspace = Some(5);
             snapshot.active_workspace = Some(5);
-            let mut state = ShellState::new();
+            let mut state = ShellState::default();
             apply_snapshot(&mut state, &snapshot);
             assert!(state.toggle_float(old_id));
 
@@ -555,7 +544,7 @@ mod tests {
         snapshot.workspaces[1].name = "3".to_owned();
         snapshot.clients[0].workspace = Some(3);
         snapshot.active_workspace = Some(3);
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot);
         let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
 
@@ -579,7 +568,7 @@ mod tests {
 
     #[test]
     fn workspace_create_and_destroy_events_change_the_strip() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -602,7 +591,7 @@ mod tests {
 
     #[test]
     fn window_title_and_focus_follow_events() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         apply_event(
@@ -634,7 +623,7 @@ mod tests {
 
     #[test]
     fn closing_the_focused_window_clears_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -648,7 +637,7 @@ mod tests {
 
     #[test]
     fn open_window_event_adds_a_real_window() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -666,7 +655,7 @@ mod tests {
 
     #[test]
     fn monitor_removal_drops_its_windows() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -679,30 +668,8 @@ mod tests {
     }
 
     #[test]
-    fn focused_monitor_sets_exactly_one_focused_output() {
-        let mut state = ShellState::new();
-        apply_snapshot(&mut state, &snapshot());
-        state.add_output(Output::new(OutputIdentity::new("DP-2")));
-
-        apply_event(
-            &mut state,
-            &Event::FocusedMonitor {
-                monitor: "DP-2".to_owned(),
-                workspace: "2".to_owned(),
-            },
-        );
-
-        let focused: Vec<_> = state
-            .outputs()
-            .filter(|output| output.is_focused())
-            .map(|output| output.id().as_str())
-            .collect();
-        assert_eq!(focused, vec!["DP-2"]);
-    }
-
-    #[test]
     fn unknown_workspace_names_do_not_create_objects() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_event(
             &mut state,
             &Event::WorkspaceActivated {

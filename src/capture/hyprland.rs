@@ -18,7 +18,7 @@ use rustix::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::ObjectId,
-    delegate_noop,
+    delegate_noop, event_created_child,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
 };
@@ -187,7 +187,6 @@ struct ScreencopyBufferInfo {
     width: Option<u32>,
     height: Option<u32>,
     stride: Option<u32>,
-    done: bool,
     y_invert: bool,
 }
 
@@ -203,7 +202,6 @@ struct CaptureState {
     capabilities: ProtocolCapabilities,
     route: Option<CaptureRoute>,
     target_app_id: Option<String>,
-    target_identifier: Option<String>,
     target_address: Option<u64>,
     toplevels: HashMap<ObjectId, Toplevel>,
     target: Option<ObjectId>,
@@ -254,7 +252,6 @@ impl CaptureState {
             },
             route: None,
             target_app_id: options.target_app_id,
-            target_identifier: options.target_identifier,
             target_address: options.target_address,
             toplevels: HashMap::new(),
             target: None,
@@ -325,12 +322,8 @@ impl CaptureState {
         if let Some(address) = self.target_address {
             return toplevel.address == Some(address);
         }
-        // The `identifier` is unique among all toplevels, so it is the
-        // unambiguous selection key. `app_id` is only a fallback filter
-        // because two windows of the same app share an app ID.
-        if let Some(identifier) = &self.target_identifier {
-            return toplevel.identifier.as_deref() == Some(identifier);
-        }
+        // `app_id` is only a fallback filter because two windows of the same
+        // app share an app ID. The window address above is exact.
         match self.target_app_id.as_deref() {
             Some(target) => toplevel.app_id.as_deref() == Some(target),
             None => toplevel
@@ -579,11 +572,6 @@ impl CaptureState {
         if self.target.is_none() {
             if self.target_address.is_some() {
                 return "No Wayland toplevel mapped to the selected window".to_owned();
-            }
-            if let Some(identifier) = &self.target_identifier {
-                return format!(
-                    "no mapped toplevel matched identifier {identifier:?} within {STARTUP_TIMEOUT:?}"
-                );
             }
             if let Some(app_id) = &self.target_app_id {
                 return format!(
@@ -922,7 +910,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CaptureState {
 }
 
 impl Dispatch<ExtToplevelManager, ()> for CaptureState {
-    wayland_client::event_created_child!(CaptureState, ExtToplevelManager, [
+    event_created_child!(CaptureState, ExtToplevelManager, [
         ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtToplevelHandle, ())
     ]);
 
@@ -1166,7 +1154,6 @@ impl Dispatch<ScreencopyFrame, ()> for CaptureState {
                 state.screencopy_buffer_info.stride = Some(stride);
             }
             zwlr_screencopy_frame_v1::Event::BufferDone => {
-                state.screencopy_buffer_info.done = true;
                 let info = &state.screencopy_buffer_info;
                 let (format, width, height, stride) = match (
                     info.format,

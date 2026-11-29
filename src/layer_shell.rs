@@ -109,13 +109,15 @@ pub struct LayerShellAdapter {
     registry: SurfaceRegistry<SurfaceEntry>,
 }
 
-impl LayerShellAdapter {
-    pub fn new() -> Self {
+impl Default for LayerShellAdapter {
+    fn default() -> Self {
         Self {
             registry: SurfaceRegistry::new(SessionGeneration::INITIAL),
         }
     }
+}
 
+impl LayerShellAdapter {
     pub fn generation(&self) -> SessionGeneration {
         self.registry.generation()
     }
@@ -189,7 +191,7 @@ pub struct LayerShellTestApp {
 impl LayerShellTestApp {
     fn new(_cx: &mut Context<Self>) -> Self {
         Self {
-            adapter: LayerShellAdapter::new(),
+            adapter: LayerShellAdapter::default(),
             underlay: None,
             underlay_focus: None,
         }

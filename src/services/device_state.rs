@@ -8,20 +8,20 @@ use std::collections::BTreeMap;
 /// Confirmed volume state for one sink.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VolumeState {
-    pub sink: String,
     pub muted: bool,
     pub volume: u8, // 0..=100
 }
 
-impl VolumeState {
-    pub fn new(sink: impl Into<String>) -> Self {
+impl Default for VolumeState {
+    fn default() -> Self {
         Self {
-            sink: sink.into(),
             muted: false,
             volume: 50,
         }
     }
+}
 
+impl VolumeState {
     pub fn is_muted(&self) -> bool {
         self.muted
     }
@@ -34,11 +34,9 @@ impl VolumeState {
 /// Confirmed battery state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatteryState {
-    pub device: String,
     pub percentage: u8, // 0..=100
     pub charging: bool,
     pub discharging: bool,
-    pub time_remaining: Option<u64>, // seconds
 }
 
 /// Media player playback status.
@@ -56,7 +54,6 @@ pub struct MediaPlayerState {
     pub status: PlaybackStatus,
     pub title: String,
     pub artist: String,
-    pub album: String,
 }
 
 impl MediaPlayerState {
@@ -67,7 +64,6 @@ impl MediaPlayerState {
             status: PlaybackStatus::Stopped,
             title: String::new(),
             artist: String::new(),
-            album: String::new(),
         }
     }
 }
@@ -81,10 +77,6 @@ pub struct DeviceServiceState {
 }
 
 impl DeviceServiceState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     // --- Volume ---
 
     pub fn volumes(&self) -> impl Iterator<Item = &VolumeState> {
@@ -96,12 +88,9 @@ impl DeviceServiceState {
         self.volumes.get(sink)
     }
 
-    pub fn set_volume(&mut self, sink: String, volume: u8) {
+    pub fn set_volume(&mut self, sink: impl Into<String>, volume: u8) {
         let volume = volume.clamp(0, 100);
-        self.volumes
-            .entry(sink.clone())
-            .or_insert_with(|| VolumeState::new(sink))
-            .volume = volume;
+        self.volumes.entry(sink.into()).or_default().volume = volume;
     }
 
     pub fn set_muted(&mut self, sink: &str, muted: bool) {
@@ -156,7 +145,7 @@ mod tests {
 
     #[test]
     fn volume_clamps_and_mutes() {
-        let mut state = DeviceServiceState::new();
+        let mut state = DeviceServiceState::default();
         state.set_volume("sink-0".to_owned(), 150);
         assert_eq!(state.volume("sink-0").unwrap().volume, 100);
         state.set_volume("sink-0".to_owned(), 0);
@@ -167,7 +156,7 @@ mod tests {
 
     #[test]
     fn media_player_state_updates() {
-        let mut state = DeviceServiceState::new();
+        let mut state = DeviceServiceState::default();
         let mut player = MediaPlayerState::new("spotify");
         player.status = PlaybackStatus::Playing;
         player.title = "Song".to_owned();

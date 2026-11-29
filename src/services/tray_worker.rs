@@ -29,18 +29,22 @@ pub enum TrayCommand {
 #[derive(Clone, Debug)]
 pub enum TrayResult {
     RegistrationFailed(String),
+
     /// The watcher registration result.
     Registered {
         owns_service: bool,
     },
+
     /// The confirmed tray items after a scan.
     Items(Vec<TrayItem>),
+
     /// The item service confirmed the activation.
     Activated,
     Menu(
         u64,
         Result<Vec<super::status_notifier::MenuItem>, crate::Failure>,
     ),
+
     /// The activation failed.
     ActivateFailed(String),
 }

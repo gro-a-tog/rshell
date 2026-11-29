@@ -92,7 +92,7 @@ impl ShellApp {
             return;
         };
 
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.dock_target = target;
         self.dock_request = Some(request.clone());
         let shell = cx.entity();

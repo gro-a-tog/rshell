@@ -231,7 +231,6 @@ fn main() {
                     RunMode::CaptureTest => {
                         let options = capture::CaptureOptions {
                             target_app_id: capture_target_app_id,
-                            target_identifier: None,
                             target_address: None,
                         };
                         match capture::open(

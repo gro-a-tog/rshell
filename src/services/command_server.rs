@@ -38,7 +38,7 @@ pub fn read_message<R: Read>(mut io: R) -> io::Result<Option<CommandMessage>> {
     let mut len_buf = [0u8; 4];
     match io.read_exact(&mut len_buf) {
         Ok(()) => {}
-        Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -108,8 +108,10 @@ pub fn cleanup_socket(path: &Path) -> io::Result<()> {
 pub struct CommandServer {
     listener: UnixListener,
     socket_path: PathBuf,
+
     #[cfg(unix)]
     socket_dev: u64,
+
     #[cfg(unix)]
     socket_ino: u64,
 }
@@ -196,7 +198,7 @@ impl CommandServer {
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => return self.handle_stream(stream, tx),
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 Err(e) => return Err(e),
@@ -256,7 +258,7 @@ impl CommandServer {
                 Ok((stream, _)) => {
                     let _ = self.handle_stream(stream, tx);
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if shutdown.try_recv().is_ok() {
                         return Ok(());
                     }

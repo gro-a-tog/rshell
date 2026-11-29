@@ -150,7 +150,6 @@ mod tests {
             width,
             height: 1080,
             scale,
-            active_workspace: Some(1),
         }
     }
 

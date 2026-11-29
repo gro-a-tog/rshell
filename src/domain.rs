@@ -129,25 +129,15 @@ impl fmt::Display for NotificationId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Output {
     id: OutputIdentity,
-    focused: bool,
 }
 
 impl Output {
     pub fn new(id: OutputIdentity) -> Self {
-        Self { id, focused: false }
+        Self { id }
     }
 
     pub fn id(&self) -> &OutputIdentity {
         &self.id
-    }
-
-    #[cfg(test)]
-    pub fn is_focused(&self) -> bool {
-        self.focused
-    }
-
-    pub fn set_focused(&mut self, focused: bool) {
-        self.focused = focused;
     }
 }
 
@@ -291,13 +281,6 @@ impl Notification {
     }
 }
 
-/// The single panel that is currently open.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PanelState {
-    #[default]
-    Closed,
-}
-
 /// Ownership of the floating layout mode.
 ///
 /// One workspace owns the mode at a time. Renumbering that workspace does not
@@ -356,10 +339,6 @@ impl Default for ShellState {
 }
 
 impl ShellState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn session(&self) -> SessionGeneration {
         self.session
     }
@@ -393,13 +372,6 @@ impl ShellState {
             .retain(|_, window| window.output.as_ref() != Some(id));
         self.clear_focus_if_window_gone();
         true
-    }
-
-    /// Mark exactly one output as focused, clearing every other output.
-    pub fn set_focused_output(&mut self, focused: Option<&OutputIdentity>) {
-        for (id, output) in self.outputs.iter_mut() {
-            output.set_focused(Some(id) == focused);
-        }
     }
 
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
@@ -694,7 +666,7 @@ mod tests {
 
     #[test]
     fn removing_an_output_removes_its_windows_without_a_new_session() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
 
@@ -718,7 +690,7 @@ mod tests {
 
     #[test]
     fn removing_a_workspace_clears_its_windows_and_float_owner() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let workspace = Workspace::new(WorkspaceId::new(1), 1);
         state.add_workspace(workspace.clone());
         state.add_window(Window::new(
@@ -738,7 +710,7 @@ mod tests {
 
     #[test]
     fn reset_for_new_session_advances_the_generation_and_drops_compositor_state() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
         let workspace = Workspace::new(WorkspaceId::new(1), 1);

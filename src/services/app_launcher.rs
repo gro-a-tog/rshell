@@ -238,8 +238,10 @@ pub enum LauncherCommand {
 pub enum LauncherResult {
     /// The catalog finished loading.
     Catalog(AppCatalog),
+
     /// The entry started.
     Started { id: String, request: u64 },
+
     /// The entry did not start.
     Failed {
         id: String,
@@ -279,8 +281,7 @@ struct CatalogRefresh {
 }
 
 impl CatalogRefresh {
-    fn new() -> Self {
-        let directories = desktop_entry::application_dirs();
+    fn new(directories: Vec<PathBuf>) -> Self {
         let previous = catalog_stamp(&directories);
         Self {
             directories,
@@ -319,7 +320,7 @@ impl LauncherWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
         std::thread::spawn(move || {
-            let refresh = CatalogRefresh::new();
+            let refresh = CatalogRefresh::new(desktop_entry::application_dirs());
             let catalog = AppCatalog::discover();
             if result_tx
                 .send(LauncherResult::Catalog(catalog.clone()))
@@ -451,7 +452,6 @@ mod tests {
             terminal: false,
             no_display: false,
             hidden: false,
-            categories: Vec::new(),
             startup_wm_class: class.map(str::to_owned),
             keywords: Vec::new(),
             only_show_in: Vec::new(),

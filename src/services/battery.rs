@@ -10,11 +10,9 @@ pub const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
 /// One battery reading.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatteryReading {
-    pub device: String,
     pub percentage: u8,
     pub charging: bool,
     pub discharging: bool,
-    pub time_remaining: Option<u64>,
 }
 
 /// Backend for battery reads. Tests use a fake backend.
@@ -51,35 +49,14 @@ impl BatteryBackend for SysfsBackend {
                 continue;
             };
             let status = read_trimmed(&path.join("status")).unwrap_or_default();
-            let charging = status == "Charging";
-            let time_remaining = read_time_remaining(&path, capacity);
             return Some(BatteryReading {
-                device: name,
                 percentage: capacity.min(100),
-                charging,
+                charging: status == "Charging",
                 discharging: status == "Discharging",
-                time_remaining,
             });
         }
         None
     }
-}
-
-/// Estimate seconds left from the current power draw.
-fn read_time_remaining(path: &Path, capacity: u8) -> Option<u64> {
-    let power_now = read_trimmed(&path.join("power_now"))?.parse::<u64>().ok()?;
-    let capacity_percent = u64::from(capacity);
-    if power_now == 0 || capacity_percent == 0 {
-        return None;
-    }
-    // Remaining energy is unknown, so report a rough estimate from the
-    // power draw and the reported charge level.
-    let remaining_watt_hours = capacity_percent as f64 / 100.0 * 50.0;
-    let hours = remaining_watt_hours / (power_now as f64 / 1_000_000.0);
-    if !hours.is_finite() || hours <= 0.0 {
-        return None;
-    }
-    Some((hours * 3600.0).round() as u64)
 }
 
 /// Shared backend handle.
@@ -135,23 +112,19 @@ mod tests {
         let reading = read();
         if let Some(reading) = reading {
             assert!(reading.percentage <= 100);
-            assert!(!reading.device.is_empty());
         }
     }
 
     #[test]
     fn reads_percentage_and_charging_state() {
         let backend = FakeBackend::new(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 42,
             charging: true,
             discharging: false,
-            time_remaining: None,
         }));
         let reading = read_with(&*backend).expect("reading");
         assert_eq!(reading.percentage, 42);
         assert!(reading.charging);
-        assert_eq!(reading.device, "BAT0");
     }
 
     #[test]
@@ -163,19 +136,15 @@ mod tests {
     #[test]
     fn fixture_change_reaches_read_path() {
         let backend = FakeBackend::new(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 10,
             charging: false,
             discharging: true,
-            time_remaining: None,
         }));
         assert_eq!(read_with(&*backend).unwrap().percentage, 10);
         backend.set(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 90,
             charging: true,
             discharging: false,
-            time_remaining: None,
         }));
         let reading = read_with(&*backend).unwrap();
         assert_eq!(reading.percentage, 90);
@@ -185,11 +154,9 @@ mod tests {
     #[test]
     fn percentage_is_bounded() {
         let backend = FakeBackend::new(Some(BatteryReading {
-            device: "BAT0".to_owned(),
             percentage: 255,
             charging: false,
             discharging: true,
-            time_remaining: None,
         }));
         // The adapter bounds percentages. A raw backend value above 100 is
         // rejected by the caller, so the read path stays honest.

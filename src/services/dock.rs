@@ -12,7 +12,6 @@ use crate::services::app_launcher::AppCatalog;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DockWindow {
     pub address: String,
-    pub title: String,
 }
 
 /// One dock application.
@@ -21,12 +20,13 @@ pub struct DockApp {
     /// The desktop entry id when the class maps to an entry. Otherwise the
     /// window class.
     pub key: String,
+
     /// The shown name. It is the entry name or the window class.
     pub name: String,
-    /// The window class that the compositor reports.
-    pub class: String,
+
     /// The desktop entry id, when one is known.
     pub desktop_entry: Option<String>,
+
     /// The running windows of this application.
     pub windows: Vec<DockWindow>,
 }
@@ -49,10 +49,9 @@ impl DockApp {
 pub struct CompositorWindow {
     /// The window class that the compositor reports.
     pub class: String,
+
     /// The compositor window address.
     pub address: String,
-    /// The window title.
-    pub title: String,
 }
 
 /// Group running windows by application.
@@ -78,7 +77,6 @@ pub fn build_dock(
         let app = apps.entry(key.clone()).or_insert_with(|| DockApp {
             key,
             name,
-            class: window.class.clone(),
             desktop_entry,
             windows: Vec::new(),
         });
@@ -89,7 +87,6 @@ pub fn build_dock(
         {
             app.windows.push(DockWindow {
                 address: window.address.clone(),
-                title: window.title.clone(),
             });
         }
     }
@@ -104,7 +101,6 @@ pub fn build_dock(
             ordered.push(DockApp {
                 key: id.clone(),
                 name: entry.name.clone(),
-                class: String::new(),
                 desktop_entry: Some(id.clone()),
                 windows: Vec::new(),
             });
@@ -130,7 +126,6 @@ mod tests {
             terminal: false,
             no_display: false,
             hidden: false,
-            categories: Vec::new(),
             startup_wm_class: class.map(str::to_owned),
             keywords: Vec::new(),
             only_show_in: Vec::new(),
@@ -139,11 +134,10 @@ mod tests {
         }
     }
 
-    fn window(class: &str, address: &str, title: &str) -> CompositorWindow {
+    fn window(class: &str, address: &str) -> CompositorWindow {
         CompositorWindow {
             class: class.to_owned(),
             address: address.to_owned(),
-            title: title.to_owned(),
         }
     }
 
@@ -154,10 +148,7 @@ mod tests {
             entry("editor", "Editor", None),
         ]);
         let dock = build_dock(
-            &[
-                window("firefox", "0x1", "Window"),
-                window("other", "0x2", "Other"),
-            ],
+            &[window("firefox", "0x1"), window("other", "0x2")],
             &catalog,
             &[
                 "editor".to_owned(),
@@ -179,9 +170,9 @@ mod tests {
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
         let dock = build_dock(
             &[
-                window("firefox", "0x1", "One"),
-                window("firefox", "0x2", "Two"),
-                window("code", "0x3", "Three"),
+                window("firefox", "0x1"),
+                window("firefox", "0x2"),
+                window("code", "0x3"),
             ],
             &catalog,
             &[],
@@ -209,18 +200,14 @@ mod tests {
     #[test]
     fn a_window_without_a_class_is_skipped() {
         let catalog = AppCatalog::default();
-        let dock = build_dock(&[window("", "0x1", "One")], &catalog, &[]);
+        let dock = build_dock(&[window("", "0x1")], &catalog, &[]);
         assert!(dock.is_empty());
     }
 
     #[test]
     fn the_same_address_is_not_counted_twice() {
         let catalog = AppCatalog::default();
-        let dock = build_dock(
-            &[window("app", "0x1", "One"), window("app", "0x1", "One")],
-            &catalog,
-            &[],
-        );
+        let dock = build_dock(&[window("app", "0x1"), window("app", "0x1")], &catalog, &[]);
         assert_eq!(dock.len(), 1);
         assert_eq!(dock[0].window_count(), 1);
     }
