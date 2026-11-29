@@ -779,6 +779,102 @@ pub fn compositor_version(paths: &SocketPaths) -> Result<String, IpcError> {
     Ok(raw.version)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct BorderGradient {
+    colors: Vec<u32>,
+    degrees: i16,
+}
+
+impl BorderGradient {
+    fn parse(value: &str) -> Option<Self> {
+        let mut fields = value.split_whitespace();
+        let angle = fields.next_back()?.strip_suffix("deg")?;
+        let degrees = angle.parse().ok()?;
+        let colors = fields
+            .map(|color| {
+                (color.len() == 8)
+                    .then(|| u32::from_str_radix(color, 16).ok())
+                    .flatten()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!colors.is_empty() && colors.len() <= 10).then_some(Self { colors, degrees })
+    }
+
+    fn config_value(&self) -> String {
+        let mut stops = self
+            .colors
+            .iter()
+            .map(|argb| format!("rgba({:08x})", argb.rotate_left(8)))
+            .collect::<Vec<_>>();
+        stops.push(format!("{}deg", self.degrees));
+        stops.join(" ")
+    }
+}
+
+const BORDER_OPTIONS: [&str; 2] = ["active_border", "inactive_border"];
+
+#[derive(Deserialize)]
+struct RawGradient {
+    gradient: String,
+}
+
+/// Keep the original configured colors while rshell owns the override.
+pub struct WallpaperBorders {
+    original: [BorderGradient; 2],
+    applied: [BorderGradient; 2],
+}
+
+pub fn update_wallpaper_borders(
+    paths: &SocketPaths,
+    accent: Option<crate::theme::Color>,
+    lease: &mut Option<WallpaperBorders>,
+) -> Result<(), IpcError> {
+    if accent.is_none() && lease.is_none() {
+        return Ok(());
+    }
+    let read = |name| {
+        let gradient: RawGradient = query_json(paths, &format!("getoption general:col.{name}"))?;
+        BorderGradient::parse(&gradient.gradient)
+            .ok_or_else(|| IpcError::Protocol(format!("invalid gradient for {name}")))
+    };
+    let current = [read(BORDER_OPTIONS[0])?, read(BORDER_OPTIONS[1])?];
+    let original = std::array::from_fn(|index| {
+        if let Some(lease) = lease
+            && current[index] == lease.applied[index]
+        {
+            lease.original[index].clone()
+        } else {
+            current[index].clone()
+        }
+    });
+    let desired = accent.map(|color| {
+        let gradient = |alpha, red, green, blue| BorderGradient {
+            colors: vec![u32::from_be_bytes([alpha, red, green, blue])],
+            degrees: 0,
+        };
+        [
+            gradient(0xb2, color.red, color.green, color.blue),
+            gradient(0xaa, color.red / 5, color.green / 5, color.blue / 5),
+        ]
+    });
+    let target = desired.as_ref().unwrap_or(&original);
+    if *target != current {
+        let reply = request(
+            paths,
+            &format!(
+                "eval hl.config({{ general = {{ col = {{ active_border = \"{}\", inactive_border = \"{}\" }} }} }})",
+                target[0].config_value(),
+                target[1].config_value()
+            ),
+        )?;
+        if reply.trim() != "ok" {
+            return Err(IpcError::Protocol(reply.trim().to_owned()));
+        }
+    }
+    *lease = desired.map(|applied| WallpaperBorders { original, applied });
+    Ok(())
+}
+
 /// Ask the compositor to focus a normal workspace.
 pub fn dispatch_workspace(
     paths: &SocketPaths,
@@ -1197,6 +1293,69 @@ mod tests {
         assert_eq!(valid_workspace_id(-99), None);
         assert_eq!(valid_workspace_id(0), None);
         assert_eq!(valid_workspace_id(3), Some(3));
+    }
+
+    #[test]
+    fn border_gradient_round_trips_from_argb_to_hyprland_color_syntax() {
+        let gradient = BorderGradient::parse("b23584e4 aa1d1d20 45deg").unwrap();
+        assert_eq!(
+            gradient.config_value(),
+            "rgba(3584e4b2) rgba(1d1d20aa) 45deg"
+        );
+        assert!(BorderGradient::parse("b23584e4 invalid 0deg").is_none());
+        assert!(BorderGradient::parse("b23584e4").is_none());
+    }
+
+    #[test]
+    fn disabling_wallpaper_borders_preserves_an_external_border_change() {
+        use std::os::unix::net::UnixListener;
+
+        let root = std::env::temp_dir().join(format!("rshell-border-test-{}", std::process::id()));
+        let paths = SocketPaths::for_instance(&root, "fixture");
+        std::fs::create_dir_all(paths.command().parent().unwrap()).unwrap();
+        let server = UnixListener::bind(paths.command()).unwrap();
+        let thread = std::thread::spawn(move || {
+            for (expected, reply) in [
+                (
+                    "getoption general:col.active_border",
+                    r#"{"gradient":"b23584e4 0deg"}"#,
+                ),
+                (
+                    "getoption general:col.inactive_border",
+                    r#"{"gradient":"aa1d1d20 0deg"}"#,
+                ),
+                (
+                    "active_border = \"rgba(c86432b2) 0deg\", inactive_border = \"rgba(28140aaa) 0deg\"",
+                    "ok",
+                ),
+                (
+                    "getoption general:col.active_border",
+                    r#"{"gradient":"b2c86432 0deg"}"#,
+                ),
+                (
+                    "getoption general:col.inactive_border",
+                    r#"{"gradient":"aaffffff 0deg"}"#,
+                ),
+                (
+                    "active_border = \"rgba(3584e4b2) 0deg\", inactive_border = \"rgba(ffffffaa) 0deg\"",
+                    "ok",
+                ),
+            ] {
+                let (mut connection, _) = server.accept().unwrap();
+                let mut command = String::new();
+                connection.read_to_string(&mut command).unwrap();
+                assert!(command.contains(expected), "{command}");
+                connection.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let mut lease = None;
+        let accent = crate::theme::Color::opaque(200, 100, 50);
+        update_wallpaper_borders(&paths, Some(accent), &mut lease).unwrap();
+        assert!(lease.is_some());
+        update_wallpaper_borders(&paths, None, &mut lease).unwrap();
+        assert!(lease.is_none());
+        thread.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod application;
 mod capture;
 #[allow(dead_code)]
 mod domain;
+mod greeter;
 mod layer_shell;
 mod services;
 // S05 Meniscus material tokens and motion. Consumed by S06+ views.
@@ -43,6 +44,7 @@ enum RunMode {
     SmokeTest,
     LayerShellTest,
     CaptureTest,
+    Greeter,
 }
 
 /// Resolve a system font alias through Fontconfig, when available.
@@ -61,6 +63,7 @@ fn main() {
     let mut layer_shell_test_seconds = LAYER_SHELL_TEST_DEFAULT_SECONDS;
     let mut capture_test_seconds = CAPTURE_TEST_DEFAULT_SECONDS;
     let mut capture_target_app_id = None;
+    let mut greeter = None;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -68,6 +71,17 @@ fn main() {
             "--smoke-test" => mode = RunMode::SmokeTest,
             "--layer-shell-test" => mode = RunMode::LayerShellTest,
             "--capture-test" => mode = RunMode::CaptureTest,
+            "--greeter" => {
+                match greeter::Config::from_args(args) {
+                    Ok(config) => greeter = Some(config),
+                    Err(error) => {
+                        eprintln!("rshell: {error}");
+                        std::process::exit(2);
+                    }
+                }
+                mode = RunMode::Greeter;
+                break;
+            }
             "--smoke-test-seconds" => {
                 let value = args.next().unwrap_or_else(|| {
                     eprintln!("--smoke-test-seconds requires a value");
@@ -133,6 +147,7 @@ fn main() {
     }
 
     let layer_shell_failed = Rc::new(Cell::new(false));
+    let greeter_failed = Rc::new(Cell::new(false));
     let capture_failed = Arc::new(AtomicBool::new(false));
     let capture_received_frame = Arc::new(AtomicBool::new(false));
 
@@ -144,6 +159,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run({
             let layer_shell_failed = layer_shell_failed.clone();
+            let greeter_failed = greeter_failed.clone();
             let capture_failed = Arc::clone(&capture_failed);
             let capture_received_frame = Arc::clone(&capture_received_frame);
             move |cx| {
@@ -161,6 +177,15 @@ fn main() {
                 });
 
                 match mode {
+                    RunMode::Greeter => {
+                        if let Some(config) = greeter
+                            && let Err(error) = greeter::open(config, cx)
+                        {
+                            eprintln!("rshell greeter: {error}");
+                            greeter_failed.set(true);
+                            cx.quit();
+                        }
+                    }
                     RunMode::Normal => {
                         // Own the shutdown sender and worker join handle before
                         // asynchronous binding begins, so an immediate exit still
@@ -266,7 +291,7 @@ fn main() {
         let _ = handle.join();
     }
 
-    if layer_shell_failed.get() {
+    if layer_shell_failed.get() || greeter_failed.get() {
         std::process::exit(1);
     }
 

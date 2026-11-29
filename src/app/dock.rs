@@ -2,17 +2,55 @@
 
 use super::*;
 use gpui_kit::assets::IconName;
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 const TILE_WIDTH: u32 = 44;
 const DOCK_HEIGHT: f32 = 60.;
 const DOCK_BOTTOM: f32 = 12.;
+const EDGE_HEIGHT: f32 = 3.;
+const REVEAL_DELAY: Duration = Duration::from_millis(120);
+const HIDE_DELAY: Duration = Duration::from_millis(250);
+const ENTER_TIMEOUT: Duration = Duration::from_millis(750);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Surface {
+    Dock,
+    Edge,
+}
+
+#[derive(Default)]
+pub(super) struct EdgeReveal {
+    revealed: bool,
+    deadline: Option<Instant>,
+}
+
+impl EdgeReveal {
+    fn hover(&mut self, surface: Surface, hovered: bool, now: Instant) {
+        self.deadline = match (surface, hovered) {
+            (Surface::Edge, true) => Some(now + REVEAL_DELAY),
+            (Surface::Dock, false) => Some(now + HIDE_DELAY),
+            _ => None,
+        };
+    }
+
+    fn surface(&mut self, now: Instant) -> Surface {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.revealed = !self.revealed;
+            self.deadline = self.revealed.then_some(now + ENTER_TIMEOUT);
+        }
+        if self.revealed {
+            Surface::Dock
+        } else {
+            Surface::Edge
+        }
+    }
+}
 
 impl ShellApp {
     pub(super) fn sync_dock(&mut self, mode_dir: &Path, cx: &mut Context<Self>) {
         let config = &self.shell_config.shell;
         let workspace = self.state().active_workspace();
-        let target = if config.show_dock
+        let placement = if config.show_dock
             && self.availability.command_session().is_some()
             && workspace.is_some_and(|id| mode_dir.join(id.value().to_string()).is_file())
         {
@@ -24,13 +62,28 @@ impl ShellApp {
         } else {
             None
         };
+        let Some((display, width)) = placement else {
+            self.close_dock(cx);
+            return;
+        };
+        let edge_reveal = config.dock_edge_reveal;
+        if !edge_reveal
+            || self
+                .dock_target
+                .is_some_and(|(current, _, _, _)| current != display)
+        {
+            self.dock_reveal = EdgeReveal::default();
+        }
+        let surface = if edge_reveal {
+            self.dock_reveal.surface(Instant::now())
+        } else {
+            Surface::Dock
+        };
+        let target = Some((display, width, surface, edge_reveal));
         if target == self.dock_target {
             return;
         }
-        self.close_dock(cx);
-        let Some((display, width)) = target else {
-            return;
-        };
+        self.close_dock_window(cx);
         let Some(display_bounds) = cx
             .displays()
             .into_iter()
@@ -49,19 +102,37 @@ impl ShellApp {
                 display_bounds.origin,
                 size(
                     px(width as f32).min(display_bounds.size.width),
-                    px(DOCK_HEIGHT),
+                    px(if surface == Surface::Edge {
+                        EDGE_HEIGHT
+                    } else {
+                        DOCK_HEIGHT
+                    }),
                 ),
             ))),
             display_id: Some(display),
             titlebar: None,
             focus: false,
-            window_background: materials::glass_window_background(&self.tokens),
+            window_background: if surface == Surface::Edge {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                materials::glass_window_background(&self.tokens)
+            },
             kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                namespace: "rshell-dock".to_owned(),
+                namespace: if surface == Surface::Edge {
+                    "rshell-dock-edge"
+                } else {
+                    "rshell-dock"
+                }
+                .to_owned(),
                 layer: layer_shell::Layer::Top,
                 anchor: layer_shell::Anchor::BOTTOM,
                 exclusive_zone: Some(px(-1.)),
-                margin: Some((px(0.), px(0.), px(DOCK_BOTTOM), px(0.))),
+                margin: Some((
+                    px(0.),
+                    px(0.),
+                    px(if edge_reveal { 0. } else { DOCK_BOTTOM }),
+                    px(0.),
+                )),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
                 ..Default::default()
             }),
@@ -77,6 +148,7 @@ impl ShellApp {
                     let subscription = cx.observe(&shell, |_, _, cx| cx.notify());
                     Dock {
                         shell,
+                        surface,
                         _subscription: subscription,
                     }
                 })
@@ -95,6 +167,11 @@ impl ShellApp {
     }
 
     pub(super) fn close_dock(&mut self, cx: &mut Context<Self>) {
+        self.dock_reveal = EdgeReveal::default();
+        self.close_dock_window(cx);
+    }
+
+    fn close_dock_window(&mut self, cx: &mut Context<Self>) {
         self.dock_target = None;
         if let Some(request) = self.dock_request.take() {
             request.cancel();
@@ -107,12 +184,35 @@ impl ShellApp {
 
 struct Dock {
     shell: Entity<ShellApp>,
+    surface: Surface,
     _subscription: Subscription,
 }
 
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = cx.listener(|dock, hovered: &bool, window, cx| {
+            dock.shell.update(cx, |shell, _| {
+                if shell.shell_config.shell.dock_edge_reveal
+                    && shell
+                        .dock_window
+                        .is_some_and(|handle| handle == window.window_handle())
+                {
+                    shell
+                        .dock_reveal
+                        .hover(dock.surface, *hovered, Instant::now());
+                }
+            });
+        });
+        if self.surface == Surface::Edge {
+            return div()
+                .id("dock-edge")
+                .size_full()
+                .on_hover(hover)
+                .into_any_element();
+        }
         let shell = self.shell.read(cx);
+        let edge_reveal = shell.shell_config.shell.dock_edge_reveal;
+        let bottom = if edge_reveal { 0. } else { DOCK_BOTTOM };
         let tokens = shell.tokens().clone();
         materials::set_frost_backdrop(window, &tokens);
         let show_launcher = shell.shell_config.shell.show_launcher;
@@ -137,6 +237,7 @@ impl Render for Dock {
             .collect();
         let (tint, ink, _) = materials::frost_palette(&tokens);
         let mut dock = div()
+            .id("dock")
             .size_full()
             .px_2()
             .flex()
@@ -147,7 +248,8 @@ impl Render for Dock {
             .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
             .border_1()
             .border_color(materials::bar_edge(&tokens))
-            .overflow_hidden();
+            .overflow_hidden()
+            .when(edge_reveal, |dock| dock.on_hover(hover));
         for (key, name, path, desktop_entry, running) in entries {
             let app = self.shell.clone();
             let pin_shell = self.shell.clone();
@@ -222,7 +324,7 @@ impl Render for Dock {
                             anchor.offset(|output| {
                                 gpui_kit::point(
                                     (output.width - viewport.width) / 2.,
-                                    output.height - viewport.height - px(DOCK_BOTTOM),
+                                    output.height - viewport.height - px(bottom),
                                 )
                             })
                         },
@@ -231,6 +333,39 @@ impl Render for Dock {
                 },
             ));
         }
-        dock
+        dock.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_requires_edge_dwell_and_hides_after_leave() {
+        let now = Instant::now();
+        let mut reveal = EdgeReveal::default();
+        reveal.hover(Surface::Edge, true, now);
+        assert_eq!(reveal.surface(now), Surface::Edge);
+        reveal.hover(Surface::Edge, false, now);
+        assert_eq!(reveal.surface(now + REVEAL_DELAY), Surface::Edge);
+        reveal.hover(Surface::Edge, true, now);
+        let shown = now + REVEAL_DELAY;
+        assert_eq!(reveal.surface(shown), Surface::Dock);
+        reveal.hover(Surface::Dock, true, shown);
+        let left = shown + ENTER_TIMEOUT;
+        assert_eq!(reveal.surface(left), Surface::Dock);
+        reveal.hover(Surface::Dock, false, left);
+        assert_eq!(reveal.surface(left + HIDE_DELAY), Surface::Edge);
+    }
+
+    #[test]
+    fn dock_remaps_to_edge_when_pointer_misses_the_revealed_dock() {
+        let now = Instant::now();
+        let mut reveal = EdgeReveal::default();
+        reveal.hover(Surface::Edge, true, now);
+        let shown = now + REVEAL_DELAY;
+        assert_eq!(reveal.surface(shown), Surface::Dock);
+        assert_eq!(reveal.surface(shown + ENTER_TIMEOUT), Surface::Edge);
     }
 }

@@ -194,11 +194,14 @@ pub struct ShellApp {
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
     network_status: crate::services::network::NetworkStatus,
+    weather: Option<crate::services::weather::Reading>,
+    lock_keys: [bool; 2],
     keep_awake: Option<zbus::zvariant::OwnedFd>,
     keep_awake_pending: bool,
     night_light: Option<crate::services::night_light::NightLight>,
     night_light_status: Option<crate::services::night_light::Status>,
     night_light_generation: u64,
+    night_light_schedule_target: Option<bool>,
     control_feedback: system_menu::ControlFeedback,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
     osd: OsdState,
@@ -233,7 +236,8 @@ pub struct ShellApp {
     dock_apps: Vec<crate::services::dock::DockApp>,
     dock_window: Option<AnyWindowHandle>,
     dock_request: Option<DeferredWindowRequest>,
-    dock_target: Option<(DisplayId, u32)>,
+    dock_target: Option<(DisplayId, u32, dock::Surface, bool)>,
+    dock_reveal: dock::EdgeReveal,
     /// The accepted shell configuration. It owns the appearance preferences and
     /// the bar layout choices.
     shell_config: crate::services::shell_config::ShellConfig,
@@ -275,6 +279,7 @@ pub struct ShellApp {
     >,
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
+    wallpaper_border_queued: bool,
     bar_open_pending: bool,
     output_router: OutputRouter,
     monitor_refresh_in_flight: bool,
@@ -370,12 +375,60 @@ impl ShellApp {
                     .update(cx, |shell, cx| {
                         shell.time =
                             top_bar::current_time_with(shell.shell_config.shell.clock_format);
+                        shell.sync_night_light_schedule(cx);
                         cx.notify();
                     })
                     .is_err()
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |weak, cx| {
+            let mut next_weather = None;
+            loop {
+                let Ok((show_weather, show_lock_keys)) = weak.update(cx, |shell, _| {
+                    (
+                        shell.shell_config.shell.show_weather,
+                        shell.shell_config.shell.show_lock_keys,
+                    )
+                }) else {
+                    break;
+                };
+                let now = std::time::Instant::now();
+                let fetch_weather = show_weather && next_weather.is_none_or(|next| now >= next);
+                let executor = cx.background_executor().clone();
+                if fetch_weather {
+                    next_weather = Some(now + Duration::from_secs(15 * 60));
+                    let entity = weak.clone();
+                    let fetch = executor.spawn(async { crate::services::weather::fetch() });
+                    cx.spawn(async move |cx| {
+                        let weather = fetch.await;
+                        let _ = entity.update(cx, |shell, cx| {
+                            if shell.shell_config.shell.show_weather && shell.weather != weather {
+                                shell.weather = weather;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                } else if !show_weather {
+                    next_weather = None;
+                }
+                if show_lock_keys {
+                    let active = executor
+                        .spawn(async { crate::services::lock_keys::active() })
+                        .await;
+                    let _ = weak.update(cx, |shell, cx| {
+                        if shell.lock_keys != active {
+                            shell.lock_keys = active;
+                            cx.notify();
+                        }
+                    });
+                }
+                executor.timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
@@ -401,7 +454,15 @@ impl ShellApp {
             }
             let worker = shell.notification_server_thread.take();
             let executor = cx.background_executor().clone();
+            let border_cleanup = shell
+                .availability
+                .command_session()
+                .filter(|_| shell.wallpaper_border_queued)
+                .map(|session| shell.session.clear_wallpaper_border(session));
             async move {
+                if let Some(cleanup) = border_cleanup {
+                    cleanup.await;
+                }
                 if let Some(worker) = worker {
                     executor
                         .spawn(async move {
@@ -882,7 +943,9 @@ impl ShellApp {
                         // Publish decoded image to background surfaces.
                         let _ = weak.update(cx, |shell, cx| {
                             shell.background_image = Some(wallpaper.clone());
+                            shell.sync_wallpaper_accent();
                             shell.reconcile_background_surfaces(cx);
+                            cx.notify();
                         });
                         // Only persist and report for user-initiated applies.
                         let is_user_apply = weak
@@ -1050,11 +1113,14 @@ impl ShellApp {
             keyboard_switch_pending: false,
             device_state: crate::services::device_state::DeviceServiceState::new(),
             network_status: crate::services::network::NetworkStatus::default(),
+            weather: None,
+            lock_keys: [false; 2],
             keep_awake: None,
             keep_awake_pending: false,
             night_light: None,
             night_light_status: None,
             night_light_generation: 0,
+            night_light_schedule_target: None,
             control_feedback: system_menu::ControlFeedback::default(),
             volume_worker: None,
             osd: OsdState::default(),
@@ -1080,6 +1146,7 @@ impl ShellApp {
             dock_window: None,
             dock_request: None,
             dock_target: None,
+            dock_reveal: dock::EdgeReveal::default(),
             shell_config: shell_config.clone(),
             shell_config_runtime,
             keyboard_name: None,
@@ -1106,6 +1173,7 @@ impl ShellApp {
             bar_target: None,
             background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
+            wallpaper_border_queued: false,
             bar_open_pending: false,
             output_router: OutputRouter::default(),
             monitor_refresh_in_flight: false,
@@ -1713,12 +1781,33 @@ impl ShellApp {
     }
 
     fn toggle_night_light(&mut self, cx: &mut Context<Self>) {
+        self.set_night_light(self.night_light.is_none(), cx);
+    }
+
+    fn sync_night_light_schedule(&mut self, cx: &mut Context<Self>) {
+        use chrono::Timelike;
+        let target = (self.shell_config.shell.night_light_schedule
+            && self.availability.command_session().is_some())
+        .then(|| crate::services::night_light::scheduled_at(chrono::Local::now().hour()));
+        if target != self.night_light_schedule_target {
+            self.night_light_schedule_target = target;
+            if let Some(enabled) = target {
+                self.set_night_light(enabled, cx);
+            }
+        }
+    }
+
+    fn set_night_light(&mut self, enabled: bool, cx: &mut Context<Self>) {
         use crate::services::night_light::{NightLight, Status};
 
+        if enabled && self.night_light.is_some() {
+            return;
+        }
         self.night_light_generation = self.night_light_generation.wrapping_add(1);
         let generation = self.night_light_generation;
         self.night_light_status = None;
-        if self.night_light.take().is_some() {
+        if !enabled {
+            self.night_light = None;
             cx.notify();
             return;
         }
@@ -2179,6 +2268,11 @@ impl ShellApp {
                     launcher.update(cx, |_, cx| cx.notify());
                 }
                 self.tokens.preferences = appearance.to_preferences();
+                self.sync_wallpaper_accent();
+                self.sync_night_light_schedule(cx);
+                if !config.shell.show_weather {
+                    self.weather = None;
+                }
                 self.time = top_bar::current_time_with(clock_format);
                 self.preferred_output = bar_output;
                 self.sync_bar_output(cx);
@@ -2554,6 +2648,25 @@ impl ShellApp {
     /// Apply a static wallpaper image path (internal, no user flag).
     pub fn apply_wallpaper_static(&mut self, path: String) -> u64 {
         self.wallpaper_runtime.apply_static(path)
+    }
+
+    fn sync_wallpaper_accent(&mut self) {
+        let accent = self
+            .background_image
+            .as_ref()
+            .and_then(|image| image.accent)
+            .filter(|_| self.shell_config.appearance.wallpaper_accent);
+        self.tokens.set_wallpaper_accent(accent);
+        if let Some(session) = self.availability.command_session()
+            && (accent.is_some() || self.wallpaper_border_queued)
+        {
+            match self.session.set_wallpaper_border(session, accent) {
+                Ok(()) => self.wallpaper_border_queued = true,
+                Err(error) => self
+                    .failure_history
+                    .record("Apply wallpaper border", error.to_string()),
+            };
+        }
     }
 
     /// Apply a static wallpaper image path with an explicit fit.
@@ -2962,6 +3075,8 @@ impl ShellApp {
                 }
                 self.output_router.replace_monitors(&snapshot.monitors);
                 self.status = ConnectionStatus::Connected;
+                self.sync_wallpaper_accent();
+                self.sync_night_light_schedule(cx);
                 self.refresh_dock();
                 self.sync_bar_output(cx);
                 self.reconcile_background_surfaces(cx);
@@ -3001,7 +3116,10 @@ impl ShellApp {
                         self.output_router.remove_monitor(name);
                         true
                     }
-                    crate::services::hyprland::Event::ConfigReloaded => true,
+                    crate::services::hyprland::Event::ConfigReloaded => {
+                        self.sync_wallpaper_accent();
+                        true
+                    }
                     crate::services::hyprland::Event::ActiveLayout { keyboard, layout } => {
                         if self.keyboard_name.is_none()
                             || self.keyboard_name.as_deref() == Some(keyboard.as_str())
@@ -3105,6 +3223,8 @@ impl ShellApp {
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
+                self.night_light_schedule_target = None;
+                self.set_night_light(false, cx);
                 self.close_launcher(cx);
                 self.close_clipboard_history(cx);
                 self.close_notification_toast(cx);
@@ -3156,6 +3276,13 @@ impl ShellApp {
                     Err(error) => self.osd.set(error),
                 }
                 cx.notify();
+            }
+            SessionUpdate::WallpaperBorderFailed { session, reason } => {
+                if self.availability.is_live(session) {
+                    self.failure_history
+                        .record("Apply wallpaper border", reason);
+                    cx.notify();
+                }
             }
             SessionUpdate::MonitorSnapshot { session, monitors } => {
                 if !self.availability.is_runtime_session(session) {

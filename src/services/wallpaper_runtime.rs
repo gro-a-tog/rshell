@@ -43,6 +43,32 @@ pub struct DecodedWallpaper {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    pub accent: Option<crate::theme::Color>,
+}
+
+fn wallpaper_accent(pixels: &[u8]) -> Option<crate::theme::Color> {
+    let mut bins = [(0u32, [0u32; 3]); 64];
+    let stride = (pixels.len() / 4).div_ceil(4096).max(1);
+    for pixel in pixels.as_chunks::<4>().0.iter().step_by(stride) {
+        let [red, green, blue] = [pixel[0], pixel[1], pixel[2]];
+        let saturation = red.max(green).max(blue) - red.min(green).min(blue);
+        if pixel[3] < 192 || saturation < 32 {
+            continue;
+        }
+        let index = usize::from((red >> 6) << 4 | (green >> 6) << 2 | (blue >> 6));
+        let (weight, sums) = &mut bins[index];
+        let saturation = u32::from(saturation);
+        *weight += saturation;
+        for (sum, channel) in sums.iter_mut().zip([red, green, blue]) {
+            *sum += u32::from(channel) * saturation;
+        }
+    }
+    let (weight, sums) = bins.into_iter().max_by_key(|(weight, _)| *weight)?;
+    if weight == 0 {
+        return None;
+    }
+    let [red, green, blue] = sums.map(|sum| (sum / weight) as u8);
+    Some(crate::theme::Color::opaque(red, green, blue))
 }
 
 /// Result of a wallpaper apply operation.
@@ -145,6 +171,7 @@ impl WallpaperRuntime {
                 ApplyResult::Success {
                     wallpaper: DecodedWallpaper {
                         path: path.to_owned(),
+                        accent: wallpaper_accent(rgba.as_raw()),
                         bytes: rgba.into_raw(),
                         width: w,
                         height: h,
@@ -177,6 +204,7 @@ impl WallpaperRuntime {
                             ApplyResult::Success {
                                 wallpaper: DecodedWallpaper {
                                     path: first.to_string_lossy().to_string(),
+                                    accent: wallpaper_accent(rgba.as_raw()),
                                     bytes: rgba.into_raw(),
                                     width: w,
                                     height: h,
@@ -512,6 +540,17 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_accent_uses_opaque_chromatic_pixels() {
+        let pixels = [
+            200, 20, 10, 255, 210, 20, 10, 255, 0, 0, 255, 0, 128, 128, 128, 255,
+        ];
+        let accent = wallpaper_accent(&pixels).unwrap();
+        assert!((200..=210).contains(&accent.red));
+        assert_eq!((accent.green, accent.blue), (20, 10));
+        assert!(wallpaper_accent(&pixels[8..]).is_none());
+    }
+
+    #[test]
     fn wallpaper_to_render_image_converts_non_gray_pixel() {
         // Create a 2x2 image with non-gray pixels (red and blue).
         let mut bytes = vec![0u8; 2 * 2 * 4];
@@ -526,6 +565,7 @@ mod tests {
             bytes: bytes.clone(),
             width: 2,
             height: 2,
+            accent: None,
         };
         let result = wallpaper_to_render_image(&wallpaper);
         assert!(
@@ -546,6 +586,7 @@ mod tests {
             bytes: vec![0u8; 4], // too short for 2x2
             width: 2,
             height: 2,
+            accent: None,
         };
         let result = wallpaper_to_render_image(&wallpaper);
         assert!(result.is_err(), "conversion should fail for short data");

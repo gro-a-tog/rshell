@@ -411,6 +411,30 @@ impl Tokens {
         tokens
     }
 
+    pub fn set_wallpaper_accent(&mut self, color: Option<Color>) {
+        let default = Self::built_in();
+        self.accent = color.unwrap_or(default.accent);
+        self.focus.color = self.accent;
+        let Some(color) = color else {
+            self.accent_ink = default.accent_ink;
+            self.droplet = default.droplet;
+            return;
+        };
+        let tint = |channel| (u16::from(channel) / 5 + 204) as u8;
+        let background = Color::opaque(tint(color.red), tint(color.green), tint(color.blue));
+        let mut ink = color;
+        while ink.contrast_ratio(background) < 4.5
+            || ink.contrast_ratio(self.paper.background) < 4.5
+        {
+            let darken = |channel| (u16::from(channel) * 3 / 4) as u8;
+            ink = Color::opaque(darken(ink.red), darken(ink.green), darken(ink.blue));
+        }
+        self.accent_ink = ink;
+        self.droplet.background = background;
+        self.droplet.text = ink;
+        self.droplet.border = Some(Color { alpha: 31, ..ink });
+    }
+
     pub fn material(&self, kind: MaterialType) -> MaterialToken {
         match kind {
             MaterialType::Ambient => self.ambient,
@@ -419,6 +443,26 @@ impl Tokens {
             MaterialType::Droplet => self.droplet,
             MaterialType::Frost => self.frost,
         }
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_accent_tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_accent_keeps_ink_readable_and_restores_the_default() {
+        let mut tokens = Tokens::built_in();
+        let color = Color::opaque(250, 240, 20);
+        tokens.set_wallpaper_accent(Some(color));
+        assert_eq!(tokens.focus.color, color);
+        assert!(tokens.accent_ink.contrast_ratio(tokens.droplet.background) >= 4.5);
+        assert!(tokens.accent_ink.contrast_ratio(tokens.paper.background) >= 4.5);
+        tokens.set_wallpaper_accent(None);
+        let default = Tokens::built_in();
+        assert_eq!(tokens.accent, default.accent);
+        assert_eq!(tokens.droplet.background, default.droplet.background);
+        assert_eq!(tokens.droplet.text, default.droplet.text);
     }
 }
 

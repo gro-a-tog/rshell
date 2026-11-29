@@ -433,6 +433,23 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
             )
         }))
         .children(indicators)
+        .children(shell.weather.as_ref().map(|weather| {
+            let label = format!("Lima, {}, {}°C", weather.condition, weather.temperature);
+            super::bar_tooltip::attach(
+                div()
+                    .id("bar-weather")
+                    .aria_label(label.clone())
+                    .child(format!("{}°C", weather.temperature)),
+                "weather",
+                label,
+                cx,
+            )
+        }))
+        .children(shell.shell_config.shell.show_lock_keys.then(|| {
+            div().flex().items_center().gap_1().children(
+                crate::services::lock_keys::labels(shell.lock_keys).map(|label| div().child(label)),
+            )
+        }))
         .child(
             div()
                 .flex()

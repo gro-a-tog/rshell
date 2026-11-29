@@ -121,6 +121,10 @@ pub enum SessionUpdate {
         session: u64,
         result: Result<hyprland::KeyboardLayout, String>,
     },
+    WallpaperBorderFailed {
+        session: u64,
+        reason: String,
+    },
     WorkspaceFocus {
         session: u64,
         workspace: WorkspaceId,
@@ -197,6 +201,11 @@ enum Command {
     },
     SwitchKeyboardLayout {
         session: u64,
+    },
+    WallpaperBorder {
+        session: u64,
+        accent: Option<crate::theme::Color>,
+        done: Option<Sender<()>>,
     },
 }
 
@@ -381,6 +390,36 @@ impl Session {
     /// Queue a keyboard layout switch request.
     pub fn switch_keyboard_layout(&self, session: u64) -> Result<(), CommandQueueError> {
         self.try_send(Command::SwitchKeyboardLayout { session })
+    }
+
+    pub fn set_wallpaper_border(
+        &self,
+        session: u64,
+        accent: Option<crate::theme::Color>,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::WallpaperBorder {
+            session,
+            accent,
+            done: None,
+        })
+    }
+
+    pub fn clear_wallpaper_border(&self, session: u64) -> impl Future<Output = ()> + use<> {
+        let commands = self.commands.clone();
+        async move {
+            let (done, wait) = async_channel::bounded(1);
+            if commands
+                .send(Command::WallpaperBorder {
+                    session,
+                    accent: None,
+                    done: Some(done),
+                })
+                .await
+                .is_ok()
+            {
+                let _ = wait.recv().await;
+            }
+        }
     }
 
     fn try_send(&self, command: Command) -> Result<(), CommandQueueError> {
@@ -606,6 +645,7 @@ fn command_worker(
     dispatch_syntax: Arc<AtomicU8>,
 ) {
     let mut drag_resize = None;
+    let mut border = None;
     loop {
         let Ok(command) = commands.recv_blocking() else {
             return;
@@ -790,6 +830,31 @@ fn command_worker(
                     .is_err()
                 {
                     return;
+                }
+            }
+            Command::WallpaperBorder {
+                session,
+                accent,
+                done,
+            } => {
+                if live == session
+                    && let Some(paths) = config.paths.as_ref()
+                {
+                    let result = if resolve_dispatch_syntax(paths, &dispatch_syntax)
+                        == DispatchSyntax::Lua
+                    {
+                        hyprland::update_wallpaper_borders(paths, accent, &mut border)
+                            .map_err(|error| error.to_string())
+                    } else {
+                        Err("Wallpaper borders require Hyprland Lua configuration".into())
+                    };
+                    if let Err(reason) = result {
+                        let _ = updates
+                            .try_send(SessionUpdate::WallpaperBorderFailed { session, reason });
+                    }
+                }
+                if let Some(done) = done {
+                    let _ = done.try_send(());
                 }
             }
             Command::SwitchKeyboardLayout { session } => {

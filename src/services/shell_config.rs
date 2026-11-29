@@ -44,6 +44,7 @@ pub struct AppearanceSettings {
     pub power_saver: bool,
     /// Suppress non-essential motion.
     pub reduced_motion: bool,
+    pub wallpaper_accent: bool,
 }
 
 impl AppearanceSettings {
@@ -54,6 +55,7 @@ impl AppearanceSettings {
             high_contrast: preferences.high_contrast,
             power_saver: preferences.power_saver,
             reduced_motion: preferences.reduced_motion,
+            wallpaper_accent: false,
         }
     }
 
@@ -90,6 +92,10 @@ pub struct ShellSettings {
     pub show_launcher: bool,
     /// Keep a bounded clipboard history in memory and show its shell entry point.
     pub clipboard_history: bool,
+    pub show_weather: bool,
+    pub show_lock_keys: bool,
+    pub dock_edge_reveal: bool,
+    pub night_light_schedule: bool,
 }
 
 impl Default for ShellSettings {
@@ -110,6 +116,10 @@ impl Default for ShellSettings {
             show_dock: true,
             show_launcher: false,
             clipboard_history: false,
+            show_weather: false,
+            show_lock_keys: true,
+            dock_edge_reveal: false,
+            night_light_schedule: false,
         }
     }
 }

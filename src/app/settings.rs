@@ -567,6 +567,16 @@ impl SettingsPanel {
                 ink,
                 secondary,
             ))
+            .child(toggle_row(
+                "Use wallpaper accent",
+                self.appearance.wallpaper_accent,
+                cx.listener(|panel, _, _, cx| {
+                    panel.appearance.wallpaper_accent = !panel.appearance.wallpaper_accent;
+                    cx.notify();
+                }),
+                ink,
+                secondary,
+            ))
             .child(
                 materials::primary_control("apply-appearance", tokens)
                     .self_start()
@@ -944,6 +954,46 @@ impl SettingsPanel {
                 "Clipboard history (in memory only)",
                 self.shell_settings.clipboard_history,
                 on_toggle_clipboard_history,
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Weather for Lima (wttr.in)",
+                self.shell_settings.show_weather,
+                cx.listener(|panel, _, _, cx| {
+                    panel.shell_settings.show_weather = !panel.shell_settings.show_weather;
+                    cx.notify();
+                }),
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Show Caps Lock and Num Lock",
+                self.shell_settings.show_lock_keys,
+                cx.listener(|panel, _, _, cx| {
+                    panel.shell_settings.show_lock_keys = !panel.shell_settings.show_lock_keys;
+                    cx.notify();
+                }),
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Reveal dock at the bottom edge",
+                self.shell_settings.dock_edge_reveal,
+                cx.listener(|panel, _, _, cx| {
+                    panel.shell_settings.dock_edge_reveal = !panel.shell_settings.dock_edge_reveal;
+                    cx.notify();
+                }),
+                ink,
+                secondary,
+            ))
+            .child(toggle_row(
+                "Night Light from 20:00 to 06:00",
+                self.shell_settings.night_light_schedule,
+                cx.listener(|panel, _, _, cx| {
+                    panel.shell_settings.night_light_schedule = !panel.shell_settings.night_light_schedule;
+                    cx.notify();
+                }),
                 ink,
                 secondary,
             ))

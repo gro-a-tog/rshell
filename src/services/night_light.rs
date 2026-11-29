@@ -25,6 +25,11 @@ pub enum Status {
     Unavailable(String),
 }
 
+/// Local-hour schedule with a range that spans midnight.
+pub fn scheduled_at(hour: u32) -> bool {
+    !(6..20).contains(&hour)
+}
+
 /// Dropping the handle closes the control stream. The worker then releases
 /// the Wayland connection and the compositor restores the original tables.
 pub struct NightLight {
@@ -38,12 +43,43 @@ impl NightLight {
         std::thread::Builder::new()
             .name("rshell-night-light".to_owned())
             .spawn(move || {
+                if gammastep_active() {
+                    let _ = status.try_send(Status::Unavailable(
+                        "Gammastep is managing Night Light".into(),
+                    ));
+                    return;
+                }
                 if let Err(error) = run(worker, status.clone()) {
                     let _ = status.try_send(Status::Unavailable(error.to_string()));
                 }
             })?;
         Ok((Self { _control: control }, updates))
     }
+}
+
+fn gammastep_active() -> bool {
+    use zbus::blocking::{Proxy, connection::Builder};
+    use zbus::zvariant::OwnedObjectPath;
+    let result = (|| {
+        let bus = Builder::session()?
+            .method_timeout(std::time::Duration::from_secs(1))
+            .build()?;
+        let manager = Proxy::new(
+            &bus,
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+        )?;
+        let path: OwnedObjectPath = manager.call("GetUnit", &("gammastep.service",))?;
+        let unit = Proxy::new(
+            &bus,
+            "org.freedesktop.systemd1",
+            path.as_str(),
+            "org.freedesktop.systemd1.Unit",
+        )?;
+        unit.get_property::<String>("ActiveState")
+    })();
+    matches!(result.as_deref(), Ok("active" | "activating" | "reloading"))
 }
 
 struct Output {
@@ -235,6 +271,20 @@ delegate_noop!(State: ignore wl_output::WlOutput);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_crosses_midnight() {
+        for (hour, enabled) in [
+            (0, true),
+            (5, true),
+            (6, false),
+            (19, false),
+            (20, true),
+            (23, true),
+        ] {
+            assert_eq!(scheduled_at(hour), enabled);
+        }
+    }
 
     #[test]
     fn warm_gamma_tables_are_bounded_and_have_three_monotonic_channels() {
