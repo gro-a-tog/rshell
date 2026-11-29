@@ -3901,6 +3901,10 @@ pub fn open_shell(
 }
 
 /// Open the ordinary window. This is the smoke path.
+#[expect(
+    clippy::disallowed_macros,
+    reason = "--smoke-test prints its result for the person or script running it"
+)]
 pub fn open_smoke_window(cx: &mut App, seconds: u64) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(960.), px(120.)), cx)),

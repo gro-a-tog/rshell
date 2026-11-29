@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_macros,
+    reason = "this module is the --layer-shell-test tool and prints what it observes"
+)]
+
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{

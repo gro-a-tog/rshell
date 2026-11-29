@@ -57,6 +57,10 @@ fn system_font(alias: &str) -> Option<String> {
     (output.status.success() && !family.is_empty()).then_some(family)
 }
 
+#[expect(
+    clippy::disallowed_macros,
+    reason = "main prints command-line usage errors, command replies, and test-mode results"
+)]
 fn main() {
     logging::init();
 
