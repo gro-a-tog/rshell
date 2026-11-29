@@ -1,6 +1,6 @@
 # rshell
 
-rshell is a personal GPUI desktop shell for Hyprland. It uses the Meniscus design language and keeps compositor-specific behavior behind adapters.
+rshell is a personal GPUI desktop shell for Hyprland. It uses the [Meniscus design language](docs/design/meniscus/README.md) and keeps compositor-specific behavior behind adapters.
 
 ## Current state
 
