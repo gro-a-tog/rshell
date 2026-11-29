@@ -1,6 +1,4 @@
 #!/bin/sh
-# Runs every check this repository enforces. CI runs this same script after
-# `cargo fetch --locked`, so a change that passes here passes there.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -8,15 +6,16 @@ cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 
-# Errors use crate::Error and crate::Result from src/error.rs. The remaining
-# Result<_, String> values are channel and state payloads that must be Clone.
-# The count may only go down: lower the limit when you remove one.
 string_result_limit=6
 string_results=$(git grep -hcE 'Result<[^>]*, ?String>' -- src | awk '{ total += $1 } END { print total + 0 }')
 if [ "$string_results" -gt "$string_result_limit" ]; then
     echo "error: src/ has $string_results Result<_, String>, and the limit is $string_result_limit." >&2
     echo "Return crate::Result<T> and build the error with crate::Error from src/error.rs:" >&2
     git grep -nE 'Result<[^>]*, ?String>' -- src >&2
+    exit 1
+elif [ "$string_results" -lt "$string_result_limit" ]; then
+    echo "error: src/ has $string_results Result<_, String>, below the limit of $string_result_limit." >&2
+    echo "Set string_result_limit=$string_results in scripts/check so the count cannot grow back." >&2
     exit 1
 fi
 
