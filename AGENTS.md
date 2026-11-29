@@ -58,5 +58,5 @@ Run `scripts/check` before you commit. CI runs the same script on every pull req
 | Set one new version per release, in `Cargo.toml` only. | CI runs `scripts/release --check` on every pull request, which fails unless the version is higher than every released tag. `scripts/release` refuses a version whose tag marks another commit. `--locked` builds fail while `Cargo.lock` is stale, and `flake.nix` reads `Cargo.toml`. Picking the increment against the public API list is judgment. |
 | Tag every release `vX.Y.Z` and publish its GitHub Release page. | The `release` job in `.github/workflows/check.yml` runs `scripts/release`. |
 | Prove a UI, CLI, or socket change in the real shell with `verify-rshell`, never in the owner's session. | Judgment. |
-| Do file, process, D-Bus, and socket work on a worker thread, not in a GPUI handler or `render`. | Judgment. Past fixes: `a74ddcf`, `440bc8f`. |
-| After a handler changes an entity's state, call `cx.notify()` so GPUI re-renders. | Judgment. Past fixes: `a28c170`, `08f4c47`. |
+| Do file, process, D-Bus, and socket work on a worker thread, not in a GPUI handler or `render`. | Judgment. Past fixes: `a74ddcf`, `5273129`, `37cd133`. |
+| After a handler changes an entity's state, call `cx.notify()` so GPUI re-renders. | Judgment. Past fixes: `a28c170`, `8d37492`, `449c6d3`. |
