@@ -1,0 +1,637 @@
+#!/usr/bin/env bash
+# Launch, check, drive, and tear down rshell inside a disposable nested Hyprland.
+# Run with no arguments for usage. .claude/skills/verify-rshell/SKILL.md explains the workflow.
+set -euo pipefail
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+skill_dir=$(dirname "$(dirname "$self")")
+repo=$(git -C "$skill_dir" rev-parse --show-toplevel)
+root=${RSHELL_VERIFY_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/rshell-verify}
+marker=RSHELL_VERIFY_RUN
+wallpaper_rgb=1f6f8b
+
+usage() {
+    cat <<'EOF'
+usage: verify-rshell COMMAND [ARGS]
+
+  launch [--no-build]        Build rshell, start a private D-Bus, an off-screen cage, a
+                             nested Hyprland inside it, and rshell. Prints the run ID;
+                             export it as RSV_RUN.
+  doctor                     Read-only health check of the run named by RSV_RUN.
+  run [--] CMD [ARGS...]     Run CMD inside the nested session (rshell, hyprctl, notify-send,
+                             gdbus all reach the nested instance) and record the command,
+                             exit code, stdout, and stderr as evidence.
+  wait-layer NAMESPACE [--absent | --count N] [--timeout SECONDS]
+                             Wait until the nested compositor maps (or unmaps) a layer
+                             surface with this namespace.
+  shot NAME [OUTPUT] [--settle NAMESPACE]
+                             Screenshot the nested compositor (one output, or all) and save
+                             its layers, clients, and monitors as JSON next to it. --settle
+                             first waits until that layer surface stops moving.
+  cleanup                    Stop every process this run started, delete its runtime and
+                             scratch state, and keep its evidence and logs.
+  list                       List runs under the evidence root and whether each is live.
+
+Every command except launch and list reads RSV_RUN.
+Evidence root: ${RSHELL_VERIFY_ROOT:-${XDG_STATE_HOME:-~/.local/state}/rshell-verify}
+EOF
+}
+
+die() {
+    printf 'verify-rshell: %s\n' "$*" >&2
+    exit 1
+}
+
+require_tools() {
+    local tool missing=()
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    done
+    [ ${#missing[@]} -eq 0 ] || die "missing tools: ${missing[*]}"
+}
+
+record() {
+    printf '%s=%q\n' "$1" "$2" >>"$run_dir/run.env"
+    printf -v "$1" '%s' "$2"
+}
+
+load_run() {
+    [ -n "${RSV_RUN:-}" ] || die "RSV_RUN is unset. Use the ID that launch printed; verify-rshell list shows runs."
+    case $RSV_RUN in
+        */* | .*) die "invalid RSV_RUN: $RSV_RUN" ;;
+    esac
+    run_dir=$root/$RSV_RUN
+    [ -f "$run_dir/run.env" ] || die "no run at $run_dir"
+    # shellcheck source=/dev/null
+    . "$run_dir/run.env"
+}
+
+# The environment every process of the run starts from. Nothing else leaks in
+# from the caller, so no process can reach the host compositor, session bus,
+# system bus, or config by accident.
+base_env() {
+    local name
+    env_base=(
+        "PATH=$run_dir/scratch/bin:$PATH"
+        "HOME=$HOME"
+        "USER=${USER:-$(id -un)}"
+        "LOGNAME=${LOGNAME:-$(id -un)}"
+        "LANG=${LANG:-C.UTF-8}"
+        "XDG_RUNTIME_DIR=$RSV_RUNTIME"
+        "XDG_CONFIG_HOME=$run_dir/scratch/config"
+        "XDG_DATA_HOME=$run_dir/scratch/data"
+        "XDG_CACHE_HOME=$run_dir/scratch/cache"
+        "XDG_STATE_HOME=$run_dir/scratch/state"
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=$RSV_RUNTIME/bus"
+        "DBUS_SYSTEM_BUS_ADDRESS=unix:path=$RSV_RUNTIME/no-system-bus"
+        "$marker=$RSV_RUN"
+    )
+    while IFS= read -r name; do
+        case $name in
+            LC_* | TZ | TERM) env_base+=("$name=${!name}") ;;
+        esac
+    done < <(compgen -e)
+}
+
+# cage hosts Hyprland on one off-screen headless output and passes this
+# environment, plus its own WAYLAND_DISPLAY, to Hyprland.
+cage_env() {
+    base_env
+    env_cage=(
+        "${env_base[@]}"
+        "WLR_BACKENDS=headless"
+        "WLR_HEADLESS_OUTPUTS=1"
+        "WLR_RENDERER=gles2"
+        "WLR_RENDER_DRM_DEVICE=$RSV_RENDER_NODE"
+        # An unknown backend name makes libseat fail, so neither cage nor
+        # Hyprland can ask seatd or logind for the real seat, GPU, or input.
+        "LIBSEAT_BACKEND=disabled"
+        "HYPRLAND_NO_SD_VARS=1"
+        "HYPRLAND_NO_SD_NOTIFY=1"
+        "HYPRLAND_NO_RT=1"
+        "XDG_CURRENT_DESKTOP=Hyprland"
+    )
+}
+
+session_env() {
+    base_env
+    env_session=(
+        "${env_base[@]}"
+        "WAYLAND_DISPLAY=$RSV_NESTED_WAYLAND"
+        "HYPRLAND_INSTANCE_SIGNATURE=$RSV_SIG"
+        "XDG_CURRENT_DESKTOP=Hyprland"
+        "XDG_SESSION_TYPE=wayland"
+        "RUST_LOG=${RUST_LOG:-warn,rshell=debug}"
+    )
+}
+
+in_session() {
+    session_env
+    env -i "${env_session[@]}" "$@"
+}
+
+status_field() {
+    sed -n "s/^$2:[[:space:]]*\([0-9]*\).*/\1/p" "/proc/$1/status" 2>/dev/null
+}
+
+# A process belongs to this run when its environment carries the run marker.
+# Hyprland has file capabilities, which make its environment unreadable, so a
+# process whose environment cannot be read belongs to the run when its parent does.
+ours() {
+    local pid=${1:-} environ _
+    for _ in 1 2 3 4 5 6 7 8; do
+        [ -n "$pid" ] && [ "$pid" -gt 1 ] && [ "$(status_field "$pid" Uid)" = "$(id -u)" ] || return 1
+        if environ=$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ"); then
+            grep -qx "$marker=$RSV_RUN" <<<"$environ"
+            return
+        fi
+        pid=$(status_field "$pid" PPid)
+    done
+    return 1
+}
+
+marker_pids() {
+    local proc pid
+    for proc in /proc/[0-9]*; do
+        pid=${proc#/proc/}
+        [ "$pid" != "$$" ] && [ "$pid" != "$BASHPID" ] || continue
+        if ours "$pid"; then
+            printf '%s\n' "$pid"
+        fi
+    done
+}
+
+layer_count() {
+    in_session hyprctl -j layers |
+        jq --arg ns "$1" '[.. | objects | select(.namespace? == $ns)] | length'
+}
+
+write_png() {
+    python3 -I - "$1" "$2" <<'EOF'
+import struct, sys, zlib
+path, rgb = sys.argv[1], bytes.fromhex(sys.argv[2])
+width = height = 64
+rows = b"".join(b"\x00" + rgb * width for _ in range(height))
+def chunk(kind, data):
+    body = kind + data
+    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+with open(path, "wb") as out:
+    out.write(b"\x89PNG\r\n\x1a\n")
+    out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+    out.write(chunk(b"IDAT", zlib.compress(rows)))
+    out.write(chunk(b"IEND", b""))
+EOF
+}
+
+write_configs() {
+    cat >"$run_dir/scratch/dbus-session.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$RSV_RUNTIME/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
+    cat >"$run_dir/scratch/config/hypr/hyprland.lua" <<'EOF'
+-- Nested Hyprland for verify-rshell. Written fresh for every run.
+hl.monitor({ output = "WAYLAND-1", mode = "preferred", position = "0x0", scale = "1" })
+hl.monitor({ output = "", mode = "1280x720@60", position = "auto-right", scale = "1" })
+
+hl.config({
+    xwayland = { enabled = false },
+    animations = { enabled = false },
+    misc = {
+        disable_hyprland_logo = true,
+        disable_splash_rendering = true,
+        force_default_wallpaper = 0,
+        disable_watchdog_warning = true,
+        disable_hyprland_guiutils_check = true,
+        disable_xdg_env_checks = true,
+    },
+    ecosystem = { no_update_news = true, no_donation_nag = true },
+    debug = { disable_logs = false },
+})
+EOF
+
+    write_png "$run_dir/scratch/fixtures/wallpaper.png" "$wallpaper_rgb"
+    cat >"$run_dir/scratch/config/rshell/wallpaper.json" <<EOF
+{"static_path": "$run_dir/scratch/fixtures/wallpaper.png", "mode": "static", "fit": "fill"}
+EOF
+}
+
+launch_failed() {
+    printf 'verify-rshell: launch failed: %s\n' "$1" >&2
+    local log
+    for log in "$run_dir/logs/cage.log" "$run_dir/logs/rshell.log"; do
+        if [ -s "$log" ]; then
+            printf -- '--- last lines of %s\n' "$log" >&2
+            tail -n 25 "$log" >&2
+        fi
+    done
+    cmd_cleanup >&2 || true
+    exit 1
+}
+
+cmd_launch() {
+    local build=1 bin render_node runtime dbus_pid deadline instance
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --no-build) build=0 ;;
+            *) die "unknown launch option: $1" ;;
+        esac
+        shift
+    done
+    require_tools cage Hyprland hyprctl dbus-daemon grim jq python3 gdbus
+    render_node=${RSHELL_VERIFY_RENDER_NODE:-$(find /dev/dri -maxdepth 1 -name 'renderD*' -print -quit 2>/dev/null)}
+    [ -c "$render_node" ] || die "no DRM render node found; set RSHELL_VERIFY_RENDER_NODE=/dev/dri/renderDNNN"
+
+    if [ "$build" -eq 1 ]; then
+        (cd "$repo" && cargo build --locked --offline) || die "cargo build failed"
+    fi
+    bin=$repo/target/debug/rshell
+    [ -x "$bin" ] || die "no binary at $bin; run without --no-build"
+
+    RSV_RUN=$(date +%Y%m%d-%H%M%S)-$$
+    run_dir=$root/$RSV_RUN
+    mkdir -p "$run_dir"/{evidence,logs} "$run_dir"/scratch/{bin,config/hypr,config/rshell,data,cache,state,fixtures}
+    : >"$run_dir/run.env"
+    record RSV_RUN "$RSV_RUN"
+    # Hyprland socket paths are $XDG_RUNTIME_DIR/hypr/<signature>/.socket2.sock and
+    # must fit the 108-byte Unix socket limit, so the runtime dir stays short.
+    runtime=$(mktemp -d /tmp/rsv.XXXXXX) || die "could not create a runtime dir under /tmp"
+    record RSV_RUNTIME "$runtime"
+    record RSV_BIN "$bin"
+    record RSV_REV "$(git -C "$repo" describe --always --dirty)"
+    record RSV_RENDER_NODE "$render_node"
+    ln -s "$bin" "$run_dir/scratch/bin/rshell"
+    write_configs
+
+    base_env
+    dbus_pid=$(env -i "${env_base[@]}" dbus-daemon \
+        --config-file="$run_dir/scratch/dbus-session.conf" --fork --nopidfile --print-pid=1) ||
+        launch_failed "the private dbus-daemon did not start"
+    record RSV_DBUS_PID "$dbus_pid"
+    record RSV_DBUS_START "$(start_time "$dbus_pid")"
+
+    cage_env
+    setsid env -i "${env_cage[@]}" cage -- python3 -I "$skill_dir/bin/wayland-bind-clamp" -- \
+        Hyprland --config "$run_dir/scratch/config/hypr/hyprland.lua" \
+        </dev/null >"$run_dir/logs/cage.log" 2>&1 &
+    record RSV_CAGE_PID "$!"
+    record RSV_CAGE_START "$(start_time "$RSV_CAGE_PID")"
+
+    # The runtime dir is private to this run, so the only instance in it is ours.
+    deadline=$((SECONDS + 30))
+    instance=
+    while [ -z "$instance" ]; do
+        kill -0 "$RSV_CAGE_PID" 2>/dev/null || launch_failed "cage or Hyprland exited during startup"
+        [ $SECONDS -lt $deadline ] || launch_failed "Hyprland did not register an instance within 30s"
+        sleep 0.25
+        instance=$(env -i "${env_base[@]}" hyprctl -j instances 2>/dev/null | jq -c '.[0] // empty' 2>/dev/null || true)
+    done
+    record RSV_HYPR_PID "$(jq -r .pid <<<"$instance")"
+    record RSV_HYPR_START "$(start_time "$RSV_HYPR_PID")"
+    record RSV_SIG "$(jq -r .instance <<<"$instance")"
+    ours "$RSV_HYPR_PID" || launch_failed "the Hyprland instance in $RSV_RUNTIME was not started by this run"
+    record RSV_NESTED_WAYLAND "$(jq -r .wl_socket <<<"$instance")"
+    in_session hyprctl -j version >"$run_dir/logs/hyprland-version.json" ||
+        launch_failed "hyprctl could not reach the nested instance"
+
+    session_env
+    setsid env -i "${env_session[@]}" "$bin" </dev/null >"$run_dir/logs/rshell.log" 2>&1 &
+    record RSV_RSHELL_PID "$!"
+    record RSV_RSHELL_START "$(start_time "$RSV_RSHELL_PID")"
+
+    deadline=$((SECONDS + 60))
+    until [ "$(in_session rshell ping 2>/dev/null)" = pong ] && [ "$(layer_count rshell-bar)" -ge 1 ]; do
+        kill -0 "$RSV_RSHELL_PID" 2>/dev/null || launch_failed "rshell exited during startup"
+        [ $SECONDS -lt $deadline ] || launch_failed "rshell did not answer ping and map rshell-bar within 60s"
+        sleep 0.5
+    done
+
+    cat <<EOF
+rshell is ready in nested Hyprland $(jq -r .version "$run_dir/logs/hyprland-version.json").
+  run:       $RSV_RUN
+  build:     $RSV_REV
+  evidence:  $run_dir/evidence
+  logs:      $run_dir/logs
+Next:
+  export RSV_RUN=$RSV_RUN
+  $self doctor
+EOF
+}
+
+cmd_doctor() {
+    load_run
+    local failed=0 name pid_var pid rev version notify_pid
+    pass() { printf 'ok    %s\n' "$*"; }
+    fail() {
+        printf 'FAIL  %s\n' "$*"
+        failed=1
+    }
+    warn() { printf 'warn  %s\n' "$*"; }
+
+    [ ! -e "$run_dir/cleaned" ] || fail "run $RSV_RUN was already cleaned up"
+    if [ -d "$RSV_RUNTIME" ] && [ -O "$RSV_RUNTIME" ] && [ "$(stat -c %a "$RSV_RUNTIME")" = 700 ]; then
+        pass "runtime dir $RSV_RUNTIME is private to this user"
+    else
+        fail "runtime dir $RSV_RUNTIME is missing, not ours, or not mode 700"
+    fi
+
+    for name in DBUS CAGE HYPR RSHELL; do
+        pid_var=RSV_${name}_PID
+        pid=${!pid_var:-}
+        if ours "$pid"; then
+            pass "$name pid $pid is alive and belongs to this run"
+        else
+            fail "$name pid ${pid:-?} is gone or was not started by this run"
+        fi
+    done
+
+    if [ "$(readlink "/proc/$RSV_RSHELL_PID/exe" 2>/dev/null)" = "$(readlink -f "$RSV_BIN")" ]; then
+        pass "rshell runs $RSV_BIN"
+    else
+        fail "rshell is not running the current $RSV_BIN (rebuilt after launch?); clean up and launch again"
+    fi
+    rev=$(git -C "$repo" describe --always --dirty)
+    if [ "$rev" = "$RSV_REV" ]; then
+        pass "worktree is still at $RSV_REV"
+    else
+        warn "launched at $RSV_REV, worktree is now at $rev"
+    fi
+
+    if version=$(in_session hyprctl -j version 2>/dev/null | jq -r .version); then
+        pass "nested Hyprland $version answers on $RSV_SIG"
+    else
+        fail "hyprctl cannot reach instance $RSV_SIG"
+    fi
+    if in_session hyprctl -j instances 2>/dev/null |
+        jq -e --arg sig "$RSV_SIG" --argjson pid "$RSV_HYPR_PID" \
+            'any(.[]; .instance == $sig and .pid == $pid)' >/dev/null; then
+        pass "instance $RSV_SIG belongs to pid $RSV_HYPR_PID"
+    else
+        fail "instance $RSV_SIG is not owned by pid $RSV_HYPR_PID"
+    fi
+
+    if [ "$(in_session rshell ping 2>/dev/null)" = pong ]; then
+        pass "rshell ping answers pong on $RSV_RUNTIME/rshell.sock"
+    else
+        fail "rshell ping did not answer pong"
+    fi
+    if [ "$(layer_count rshell-bar 2>/dev/null || echo 0)" -ge 1 ]; then
+        pass "the rshell-bar layer surface is mapped"
+    else
+        fail "no rshell-bar layer surface is mapped"
+    fi
+
+    notify_pid=$(in_session gdbus call --session --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID \
+        org.freedesktop.Notifications 2>/dev/null | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p' || true)
+    if [ "$notify_pid" = "$RSV_RSHELL_PID" ]; then
+        pass "rshell owns org.freedesktop.Notifications on the private session bus"
+    else
+        fail "org.freedesktop.Notifications is owned by pid ${notify_pid:-none}, not rshell"
+    fi
+
+    if grep -q 'panicked' "$run_dir/logs/rshell.log"; then
+        fail "rshell.log contains a panic"
+    else
+        pass "rshell.log has no panic ($(grep -c ' ERROR ' "$run_dir/logs/rshell.log" || true) ERROR lines)"
+    fi
+    return "$failed"
+}
+
+cmd_run() {
+    load_run
+    [ "${1:-}" != -- ] || shift
+    [ $# -gt 0 ] || die "run needs a command"
+    local count slug file out err code
+    count=$(find "$run_dir/evidence" -maxdepth 1 -name '*.run.txt' | wc -l)
+    slug=$(printf '%s' "$*" | tr -cs 'A-Za-z0-9' '-' | cut -c1-48)
+    file=$run_dir/evidence/$(printf '%03d' $((count + 1)))-${slug%-}.run.txt
+    out=$(mktemp "$run_dir/scratch/out.XXXXXX")
+    err=$(mktemp "$run_dir/scratch/err.XXXXXX")
+    code=0
+    in_session "$@" >"$out" 2>"$err" || code=$?
+    {
+        printf 'time: %s\n' "$(date -Is)"
+        printf 'command:'
+        printf ' %q' "$@"
+        printf '\nexit: %s\n--- stdout\n' "$code"
+        cat "$out"
+        printf -- '--- stderr\n'
+        cat "$err"
+    } >"$file"
+    cat "$out"
+    cat "$err" >&2
+    rm -f "$out" "$err"
+    return "$code"
+}
+
+cmd_wait_layer() {
+    load_run
+    local namespace=${1:?wait-layer needs a namespace} mode=present want=1 timeout=20 deadline count
+    shift
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --absent) mode=absent ;;
+            --count)
+                mode=count
+                want=${2:?--count needs a number}
+                shift
+                ;;
+            --timeout)
+                timeout=${2:?--timeout needs seconds}
+                shift
+                ;;
+            *) die "unknown wait-layer option: $1" ;;
+        esac
+        shift
+    done
+    deadline=$((SECONDS + timeout))
+    while :; do
+        count=$(layer_count "$namespace" 2>/dev/null) || count=0
+        case $mode in
+            present) [ "$count" -ge 1 ] && break ;;
+            absent) [ "$count" -eq 0 ] && break ;;
+            count) [ "$count" -eq "$want" ] && break ;;
+        esac
+        [ $SECONDS -lt $deadline ] || die "$namespace still has $count layer surface(s) after ${timeout}s"
+        sleep 0.25
+    done
+    printf '%s: %s layer surface(s)\n' "$namespace" "$count"
+}
+
+# Wait until the region of a layer surface stops changing, so a shot does not
+# catch rshell's open motion halfway. Gives up quietly after about 4 seconds.
+settle() {
+    local namespace=$1 region previous current tries
+    region=$(jq -r --arg ns "$namespace" --argjson monitors "$(in_session hyprctl -j monitors)" '
+        to_entries[] | .key as $name | ($monitors[] | select(.name == $name)) as $m
+        | .value | .. | objects | select(.namespace? == $ns)
+        | [([.x, $m.x] | max), ([.y, $m.y] | max),
+           ([.x + .w, $m.x + $m.width / $m.scale] | min), ([.y + .h, $m.y + $m.height / $m.scale] | min)]
+        | "\(.[0] | floor),\(.[1] | floor) \(.[2] - .[0] | floor)x\(.[3] - .[1] | floor)"' \
+        <<<"$(in_session hyprctl -j layers)" | head -n 1)
+    [ -n "$region" ] || die "no $namespace layer surface to settle on"
+    previous=$run_dir/scratch/settle-a.png
+    current=$run_dir/scratch/settle-b.png
+    in_session grim -g "$region" "$previous"
+    for tries in $(seq 20); do
+        sleep 0.2
+        in_session grim -g "$region" "$current"
+        cmp -s "$previous" "$current" && return 0
+        mv "$current" "$previous"
+    done
+    printf 'verify-rshell: %s was still changing after %s captures\n' "$namespace" "$tries" >&2
+}
+
+cmd_shot() {
+    load_run
+    local name=${1:?shot needs a name} output= base
+    shift
+    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "shot names use only letters, digits, dot, dash, underscore"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --settle)
+                settle "${2:?--settle needs a layer namespace}"
+                shift
+                ;;
+            -*) die "unknown shot option: $1" ;;
+            *) output=$1 ;;
+        esac
+        shift
+    done
+    base=$run_dir/evidence/$name
+    if [ -n "$output" ]; then
+        in_session grim -o "$output" "$base.png"
+    else
+        in_session grim "$base.png"
+    fi
+    in_session hyprctl -j layers >"$base.layers.json"
+    in_session hyprctl -j clients >"$base.clients.json"
+    in_session hyprctl -j monitors >"$base.monitors.json"
+    printf '%s\n' "$base.png" "$base.layers.json" "$base.clients.json" "$base.monitors.json"
+}
+
+start_time() {
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+}
+
+# Add every process of this run to run_pids, keyed by PID, with its start time.
+# The four recorded processes count while their start time matches the one
+# recorded at launch, even after an orphaned Hyprland lost its link to cage.
+remember_run_pids() {
+    local name pid_var start_var pid start
+    for name in DBUS CAGE HYPR RSHELL; do
+        pid_var=RSV_${name}_PID
+        start_var=RSV_${name}_START
+        pid=${!pid_var:-}
+        start=${!start_var:-}
+        if [ -n "$pid" ] && [ -n "$start" ] && [ "$(start_time "$pid")" = "$start" ]; then
+            run_pids[$pid]=$start
+        fi
+    done
+    for pid in $(marker_pids); do
+        start=$(start_time "$pid")
+        if [ -n "$start" ] && [ -z "${run_pids[$pid]:-}" ]; then
+            run_pids[$pid]=$start
+        fi
+    done
+}
+
+# Print the remembered PIDs that still name the same process.
+running_run_pids() {
+    local pid
+    for pid in "${!run_pids[@]}"; do
+        if [ "$(start_time "$pid")" = "${run_pids[$pid]}" ]; then
+            printf '%s\n' "$pid"
+        fi
+    done
+}
+
+cmd_cleanup() {
+    load_run
+    local pid pids deadline
+    if [ -n "${RSV_SIG:-}" ] && [ -f "$RSV_RUNTIME/hypr/$RSV_SIG/hyprland.log" ]; then
+        cp "$RSV_RUNTIME/hypr/$RSV_SIG/hyprland.log" "$run_dir/logs/hyprland.log"
+    fi
+    if [ -d "$run_dir/scratch/cache/hyprland" ]; then
+        find "$run_dir/scratch/cache/hyprland" -name 'hyprlandCrashReport*' -exec cp -t "$run_dir/logs" {} +
+    fi
+
+    # Take the whole set before signalling anything. Once cage exits, Hyprland is
+    # reparented and can no longer be traced to this run through its parent.
+    declare -gA run_pids=()
+    remember_run_pids
+    for pid in "${RSV_RSHELL_PID:-}" "${RSV_HYPR_PID:-}" "${RSV_CAGE_PID:-}" "${RSV_DBUS_PID:-}"; do
+        if [ -n "$pid" ] && [ -n "${run_pids[$pid]:-}" ]; then
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done
+    deadline=$((SECONDS + 5))
+    while remember_run_pids && pids=$(running_run_pids) && [ -n "$pids" ] && [ $SECONDS -lt $deadline ]; do
+        sleep 0.25
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
+    done
+    pids=$(running_run_pids)
+    if [ -n "$pids" ]; then
+        # shellcheck disable=SC2086
+        kill -KILL $pids 2>/dev/null || true
+        sleep 0.25
+    fi
+    pids=$(running_run_pids)
+    [ -z "$pids" ] || printf 'verify-rshell: still running after SIGKILL: %s\n' "$pids" >&2
+
+    case ${RSV_RUNTIME:-} in
+        /tmp/rsv.?*) if [ -O "$RSV_RUNTIME" ]; then rm -rf -- "$RSV_RUNTIME"; fi ;;
+    esac
+    rm -rf -- "$run_dir/scratch"
+    : >"$run_dir/cleaned"
+
+    [ -d "$run_dir/evidence" ] || die "evidence directory $run_dir/evidence is missing"
+    printf 'cleaned run %s; evidence and logs kept in %s:\n' "$RSV_RUN" "$run_dir"
+    (cd "$run_dir" && find evidence logs -type f -printf '  %p (%s bytes)\n' | sort)
+}
+
+cmd_list() {
+    local dir id state pid
+    [ -d "$root" ] || return 0
+    for dir in "$root"/*/; do
+        [ -f "$dir/run.env" ] || continue
+        id=$(basename "$dir")
+        if [ -e "$dir/cleaned" ]; then
+            state=cleaned
+        else
+            pid=$(sed -n 's/^RSV_CAGE_PID=//p' "$dir/run.env")
+            RSV_RUN=$id
+            if ours "$pid"; then state=live; else state="stopped, not cleaned"; fi
+        fi
+        printf '%s  %s  %s\n' "$id" "$state" "$dir"
+    done
+}
+
+command=${1:-}
+[ $# -eq 0 ] || shift
+case $command in
+    launch) cmd_launch "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    run) cmd_run "$@" ;;
+    wait-layer) cmd_wait_layer "$@" ;;
+    shot) cmd_shot "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    list) cmd_list "$@" ;;
+    "" | -h | --help | help) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
