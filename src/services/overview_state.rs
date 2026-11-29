@@ -131,12 +131,12 @@ impl OverviewCoordinator {
         self.last_error.as_deref()
     }
 
-    /// Validate and register an action as pending.
-    pub fn begin_action(&mut self, action: OverviewAction) -> crate::Result<OverviewActionId> {
+    /// Register an action as pending.
+    pub fn begin_action(&mut self, action: OverviewAction) -> OverviewActionId {
         let id = OverviewActionId::new(self.next_action_id);
         self.next_action_id = self.next_action_id.saturating_add(1);
         self.pending.insert(id, action.clone());
-        Ok(id)
+        id
     }
 
     /// Apply a typed result. Unknown actions or stale generations are ignored.
@@ -152,9 +152,7 @@ impl OverviewCoordinator {
 
     /// Convenience: show the overview and unsuspend capture.
     pub fn show_confirmed(&mut self) -> OverviewActionId {
-        let action_id = self
-            .begin_action(OverviewAction::Show)
-            .expect("show accepted");
+        let action_id = self.begin_action(OverviewAction::Show);
         self.state.set_visible(true);
         let _ = self.apply_result(OverviewActionResult::Completed { action: action_id });
         action_id
@@ -162,9 +160,7 @@ impl OverviewCoordinator {
 
     /// Convenience: hide the overview (suspends capture) and mark success.
     pub fn hide_confirmed(&mut self) -> OverviewActionId {
-        let action_id = self
-            .begin_action(OverviewAction::Hide)
-            .expect("hide accepted");
+        let action_id = self.begin_action(OverviewAction::Hide);
         self.state.set_visible(false);
         let _ = self.apply_result(OverviewActionResult::Completed { action: action_id });
         action_id

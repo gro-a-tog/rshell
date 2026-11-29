@@ -5,6 +5,7 @@ use crate::services::network::{ConnectionKind, NetworkStatus};
 use crate::services::quick_controls;
 use gpui_kit::assets::IconName;
 use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
+use std::sync::PoisonError;
 use std::time::Instant;
 
 pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
@@ -993,7 +994,10 @@ impl SystemMenu {
         let shell = self.shell.read(cx);
         let (_, _, secondary) = materials::frost_palette(tokens);
         let count = shell.notification_unread_count();
-        let coord = shell.notification_coordinator.lock().unwrap();
+        let coord = shell
+            .notification_coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let entries: Vec<_> = coord
             .state()
             .tracked_notifications()
@@ -1028,7 +1032,7 @@ impl SystemMenu {
                     shell
                         .notification_coordinator
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(PoisonError::into_inner)
                         .state_mut()
                         .close(
                             &id,
@@ -1083,7 +1087,7 @@ impl SystemMenu {
                 shell
                     .notification_coordinator
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .state_mut()
                     .mark_all_read();
             });

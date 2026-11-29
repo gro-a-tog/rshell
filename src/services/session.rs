@@ -232,28 +232,36 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(config: SessionConfig) -> Self {
+    /// Start the event and command workers.
+    ///
+    /// If a worker thread cannot be spawned, `start` returns the error and
+    /// drops the session, whose stop flag ends any worker that already started.
+    pub fn start(config: SessionConfig) -> crate::Result<Self> {
         let (update_tx, update_rx) = unbounded();
         let (command_tx, command_rx) = bounded(COMMAND_QUEUE_CAPACITY);
-        let stop = Arc::new(AtomicBool::new(false));
+        let session = Self {
+            updates: update_rx,
+            commands: command_tx,
+            stop: Arc::new(AtomicBool::new(false)),
+            inert: false,
+        };
         let current_session = Arc::new(AtomicU64::new(0));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
 
         {
             let config = config.clone();
             let update_tx = update_tx.clone();
-            let stop = Arc::clone(&stop);
+            let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
             thread::Builder::new()
                 .name("rshell-hyprland-events".to_owned())
-                .spawn(move || event_worker(config, update_tx, stop, current_session))
-                .expect("spawn the Hyprland event worker");
+                .spawn(move || event_worker(config, update_tx, stop, current_session))?;
         }
 
         {
             let config = config.clone();
             let update_tx = update_tx.clone();
-            let stop = Arc::clone(&stop);
+            let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
             let dispatch_syntax = Arc::clone(&dispatch_syntax);
             thread::Builder::new()
@@ -267,16 +275,10 @@ impl Session {
                         current_session,
                         dispatch_syntax,
                     )
-                })
-                .expect("spawn the Hyprland command worker");
+                })?;
         }
 
-        Self {
-            updates: update_rx,
-            commands: command_tx,
-            stop,
-            inert: false,
-        }
+        Ok(session)
     }
 
     pub fn receiver(&self) -> Receiver<SessionUpdate> {
@@ -1129,7 +1131,8 @@ mod tests {
         let fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
         assert!(matches!(recv(&updates), SessionUpdate::Connected { .. }));
         let SessionUpdate::Snapshot {
@@ -1155,7 +1158,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         // The runtime subscribes before it takes the snapshot.
@@ -1228,7 +1232,8 @@ mod tests {
         let mut fixture = Fixture::start_with_version("0.57.2");
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1272,7 +1277,8 @@ mod tests {
         let mut fixture = Fixture::start_rejecting_commands();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1315,7 +1321,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1362,7 +1369,7 @@ mod tests {
 
     #[test]
     fn runtime_reports_unavailable_without_an_instance() {
-        let session = Session::start(SessionConfig { paths: None });
+        let session = Session::start(SessionConfig { paths: None }).unwrap();
         let updates = session.receiver();
         match recv(&updates) {
             SessionUpdate::Disconnected {
@@ -1414,7 +1421,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1543,7 +1551,8 @@ mod tests {
         let mut fixture = Fixture::start_with_version("0.57.2");
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1587,7 +1596,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();

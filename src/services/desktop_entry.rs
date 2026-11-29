@@ -351,8 +351,7 @@ fn parse_exec(exec: &str) -> Vec<ExecToken> {
                     chars.next();
                     current.push('%');
                     started = true;
-                } else if chars.peek().is_some_and(|next| next.is_ascii_alphabetic()) {
-                    let code = chars.next().expect("peeked field code");
+                } else if let Some(code) = chars.next_if(char::is_ascii_alphabetic) {
                     tokens.push(ExecToken::Field(code));
                 } else {
                     current.push('%');
@@ -466,6 +465,19 @@ pub fn launch(entry: &DesktopEntry, args: &[String]) -> Result<std::process::Com
     }
 }
 
+/// Supported terminals in fallback order, each with the flag before the command.
+const TERMINALS: [(&str, &str); 9] = [
+    ("foot", "-e"),
+    ("footclient", "-e"),
+    ("kitty", "--"),
+    ("alacritty", "-e"),
+    ("wezterm", "--"),
+    ("ghostty", "--"),
+    ("gnome-terminal", "--"),
+    ("konsole", "-e"),
+    ("x-terminal-emulator", "-e"),
+];
+
 fn terminal_invocation() -> Result<(PathBuf, Vec<String>)> {
     if let Some(configured) = std::env::var_os("RSHELL_TERMINAL")
         .or_else(|| std::env::var_os("TERMINAL"))
@@ -483,19 +495,8 @@ fn terminal_invocation() -> Result<(PathBuf, Vec<String>)> {
         return Ok((path, parts));
     }
 
-    for candidate in [
-        "foot",
-        "footclient",
-        "kitty",
-        "alacritty",
-        "wezterm",
-        "ghostty",
-        "gnome-terminal",
-        "konsole",
-        "x-terminal-emulator",
-    ] {
+    for (candidate, _) in TERMINALS {
         if let Some(path) = find_executable(candidate) {
-            terminal_separator_for(&path).expect("the supported terminal list has a separator");
             return Ok((path, Vec::new()));
         }
     }
@@ -515,11 +516,10 @@ fn find_executable(program: &str) -> Option<PathBuf> {
 }
 
 fn terminal_separator_for(path: &Path) -> Option<&'static str> {
-    match path.file_name()?.to_string_lossy().as_ref() {
-        "foot" | "footclient" | "alacritty" | "konsole" | "x-terminal-emulator" => Some("-e"),
-        "kitty" | "wezterm" | "ghostty" | "gnome-terminal" => Some("--"),
-        _ => None,
-    }
+    let name = path.file_name()?.to_string_lossy();
+    TERMINALS
+        .into_iter()
+        .find_map(|(terminal, separator)| (terminal == name).then_some(separator))
 }
 
 /// Resolve a desktop entry icon path.

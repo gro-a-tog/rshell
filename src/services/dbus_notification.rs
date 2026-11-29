@@ -1,6 +1,6 @@
 //! D-Bus notification server using zbus blocking API.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::Connection;
@@ -52,7 +52,10 @@ impl NotificationInterface {
 
         let deadline = (expire_timeout > 0)
             .then(|| Instant::now() + Duration::from_millis(expire_timeout as u64));
-        let mut coord = self.coordinator.lock().unwrap();
+        let mut coord = self
+            .coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let id = if replaces_id != 0 {
             // Replace only valid outstanding IDs.
             match coord.state().find_by_serial(replaces_id) {
@@ -83,7 +86,10 @@ impl NotificationInterface {
         id: u32,
     ) {
         let closed = {
-            let mut coord = self.coordinator.lock().unwrap();
+            let mut coord = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             coord
                 .state()
                 .find_by_serial(id)
@@ -150,13 +156,20 @@ impl NotificationServer {
 
     /// The earliest active expiry deadline.
     pub fn next_expiry(&self) -> Option<Instant> {
-        self.coordinator.lock().unwrap().state().next_expiry()
+        self.coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state()
+            .next_expiry()
     }
 
     /// Expire due notifications and emit their close signals.
     pub fn expire_due(&self, now: Instant) -> Vec<u32> {
         let expired = {
-            let mut coord = self.coordinator.lock().unwrap();
+            let mut coord = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             coord.state_mut().expire_due(now)
         };
         let mut serials = Vec::with_capacity(expired.len());

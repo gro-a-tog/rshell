@@ -1,6 +1,6 @@
 [package]
 name = "rshell"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.92"
 description = "A personal GPUI desktop shell for Hyprland"
@@ -33,6 +33,8 @@ unused_imports = "forbid"
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+expect_used = "deny"
+unwrap_used = "deny"
 
 [dev-dependencies]
 gpui-test-support = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }

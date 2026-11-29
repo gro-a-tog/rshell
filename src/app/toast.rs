@@ -3,6 +3,7 @@
 use super::*;
 use crate::domain::Notification;
 use gpui_kit::assets::IconName;
+use std::sync::PoisonError;
 use std::time::Instant;
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -30,7 +31,10 @@ impl ShellApp {
         self.last_notification_revision = revision;
 
         let (arrival, active) = {
-            let coordinator = self.notification_coordinator.lock().unwrap();
+            let coordinator = self
+                .notification_coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let state = coordinator.state();
             let arrival = state.latest_arrival().map(|(version, tracked)| {
                 (
