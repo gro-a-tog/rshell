@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 usage() {
     echo "usage: scripts/release [--check | --dry-run]" >&2
-    echo "  --check    fail unless Cargo.toml has a version higher than every released tag" >&2
+    echo "  --check    fail unless Cargo.toml has a version higher than every released tag and than main's" >&2
     echo "  --dry-run  show what publishing would do" >&2
     echo "Set RELEASE_REMOTE to the remote of the main repository (default: origin)." >&2
     exit 2
@@ -20,33 +20,101 @@ esac
 [ "$#" -le 1 ] || usage
 
 remote=${RELEASE_REMOTE:-origin}
-version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
-if ! printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+
+# Prints the version in the [package] table of the Cargo.toml on stdin.
+cargo_version() {
+    sed -n 's/^version = "\([^"]*\)"$/\1/p' | head -n 1
+}
+
+is_version() {
+    printf '%s\n' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+# Succeeds when version $1 is higher than version $2.
+is_newer() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+}
+
+# Sets latest to the highest vMAJOR.MINOR.PATCH tag on the remote, without the
+# v, or to nothing when no version is released.
+read_latest_release() {
+    if ! tag_refs=$(git ls-remote --tags --refs "$remote" 'v*'); then
+        echo "error: cannot list the tags on $remote." >&2
+        exit 1
+    fi
+    latest=$(printf '%s\n' "$tag_refs" | sed -n 's#.*refs/tags/v##p' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+}
+
+# Sets main_commit to the tip of main on the remote and fetches that commit if
+# it is missing. It reads the remote directly, so it works whatever refspec the
+# remote fetches.
+read_remote_main() {
+    if ! main_ref=$(git ls-remote "$remote" refs/heads/main); then
+        echo "error: cannot read main on $remote." >&2
+        exit 1
+    fi
+    main_commit=$(printf '%s\n' "$main_ref" | awk '$2 == "refs/heads/main" { print $1 }')
+    if [ -z "$main_commit" ]; then
+        echo "error: $remote has no main branch." >&2
+        exit 1
+    fi
+    if ! git cat-file -e "$main_commit^{commit}" 2>/dev/null; then
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --quiet --depth=1 "$remote" "$main_commit"
+        else
+            git fetch --quiet "$remote" "$main_commit"
+        fi
+    fi
+}
+
+version=$(cargo_version < Cargo.toml)
+if ! is_version "$version"; then
     echo "error: cannot read a MAJOR.MINOR.PATCH version from the [package] table of Cargo.toml (got \"$version\")." >&2
     exit 1
 fi
 tag="v$version"
 
 if [ "$mode" = check ]; then
-    latest=$(git ls-remote --tags --refs "$remote" 'v*' | sed 's#.*refs/tags/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-    if [ -n "$latest" ] && { [ "$latest" = "$version" ] || [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; }; then
+    read_latest_release
+    if [ -n "$latest" ] && ! is_newer "$version" "$latest"; then
         echo "error: Cargo.toml has $version, but v$latest is already released." >&2
         echo "Set the next version in Cargo.toml as AGENTS.md describes, then run cargo update -p rshell --offline." >&2
         exit 1
     fi
-    echo "$version is a new release (latest released: ${latest:-none})."
+    read_remote_main
+    main_version=$(git show "$main_commit:Cargo.toml" | cargo_version)
+    if ! is_version "$main_version"; then
+        echo "error: cannot read a MAJOR.MINOR.PATCH version from Cargo.toml on $remote/main (got \"$main_version\")." >&2
+        exit 1
+    fi
+    if ! is_newer "$version" "$main_version"; then
+        echo "error: Cargo.toml has $version, but $remote/main already has $main_version." >&2
+        echo "Set a version higher than main's in Cargo.toml as AGENTS.md describes, then run cargo update -p rshell --offline." >&2
+        exit 1
+    fi
+    echo "$version is a new release (latest released: ${latest:-none}, main: $main_version)."
     exit 0
 fi
 
 head=$(git rev-parse HEAD)
-git fetch --quiet "$remote" main
-if ! git merge-base --is-ancestor "$head" "$remote/main"; then
+read_remote_main
+if ! git merge-base --is-ancestor "$head" "$main_commit"; then
     echo "error: HEAD ($(git rev-parse --short HEAD)) is not on $remote/main. Release only commits that landed on main." >&2
     exit 1
 fi
 
-repo=$(git remote get-url "$remote" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
-remote_commit=$(git ls-remote --tags "$remote" "refs/tags/$tag^{}" | cut -f1)
+remote_url=$(git remote get-url "$remote")
+repo=$(printf '%s\n' "$remote_url" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
+if ! tag_refs=$(git ls-remote --tags "$remote" "refs/tags/$tag" "refs/tags/$tag^{}"); then
+    echo "error: cannot list the tags on $remote." >&2
+    exit 1
+fi
+# An annotated tag names the commit it marks on its ^{} line. A lightweight tag
+# has no such line, because it is the commit itself.
+remote_commit=$(printf '%s\n' "$tag_refs" | awk -v tag="refs/tags/$tag" '
+    $2 == tag "^{}" { peeled = $1 }
+    $2 == tag { plain = $1 }
+    END { print (peeled != "" ? peeled : plain) }')
 if [ -n "$remote_commit" ] && [ "$remote_commit" != "$head" ]; then
     echo "error: $tag is already released at $(printf '%.7s' "$remote_commit"). Set a new version in Cargo.toml for this release." >&2
     exit 1
@@ -69,10 +137,18 @@ fi
 if page=$(gh api "repos/$repo/releases/tags/$tag" --jq .html_url 2>&1); then
     echo "The $tag release page already exists: $page"
 elif printf '%s\n' "$page" | grep -q 'HTTP 404'; then
-    if [ "$mode" = dry-run ]; then
-        echo "would publish the $tag release page on $repo"
+    # Releases can publish out of order, so mark this one Latest only when no
+    # released version is higher.
+    read_latest_release
+    if [ -z "$latest" ] || ! is_newer "$latest" "$version"; then
+        latest_flag=--latest
     else
-        gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag
+        latest_flag=--latest=false
+    fi
+    if [ "$mode" = dry-run ]; then
+        echo "would publish the $tag release page on $repo with $latest_flag"
+    else
+        gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag "$latest_flag"
     fi
 else
     echo "error: cannot check the $tag release page on $repo: $page" >&2
