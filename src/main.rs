@@ -13,7 +13,7 @@ mod theme;
 // S06 top bar and keyboard behavior. Depends on S01/S03/S04/S05.
 mod top_bar;
 
-pub use error::{Error, Failure, Result};
+use error::{Error, Failure, Result};
 
 use std::{
     cell::Cell,
@@ -31,7 +31,7 @@ use log::error;
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
-pub static COMMAND_WORKER: Mutex<
+static COMMAND_WORKER: Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 > = Mutex::new(None);
 
