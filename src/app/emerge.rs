@@ -740,7 +740,7 @@ impl Blob {
         let shoulder = neck.map_or(0., |(_, _, pinch)| (width * 0.32).min(28.) * pinch);
         let radius = radius.min((width / 2. - shoulder).max(0.)).min(height / 2.);
         let tangent = 0.552_284_8 * radius;
-        let mut path = Outline(vec![at(left + radius, top)]);
+        let mut path = Outline::new(at(left + radius, top));
         if let Some((x, y, pinch)) = neck {
             let center = neck_center(x, left, width, radius + shoulder);
             let stem = 6.5 * pinch;
@@ -782,24 +782,35 @@ impl Blob {
             at(left, top + radius - tangent),
             at(left + radius - tangent, top),
         );
-        path.0
+        path.points
     }
 }
 // Use one flattened outline for paint and for the compositor mask so the
 // background follows the neck as well as the rounded body.
-struct Outline(Vec<Point<Pixels>>);
+struct Outline {
+    points: Vec<Point<Pixels>>,
+    last: Point<Pixels>,
+}
 
 impl Outline {
+    fn new(start: Point<Pixels>) -> Self {
+        Self {
+            points: vec![start],
+            last: start,
+        }
+    }
+
     fn line_to(&mut self, point: Point<Pixels>) {
-        self.0.push(point);
+        self.points.push(point);
+        self.last = point;
     }
 
     fn cubic_bezier_to(&mut self, end: Point<Pixels>, a: Point<Pixels>, b: Point<Pixels>) {
-        let start = *self.0.last().expect("outline has a starting point");
+        let start = self.last;
         for step in 1..=12 {
             let t = step as f32 / 12.;
             let u = 1. - t;
-            self.0.push(
+            self.line_to(
                 start * u.powi(3) + a * (3. * u * u * t) + b * (3. * u * t * t) + end * t.powi(3),
             );
         }

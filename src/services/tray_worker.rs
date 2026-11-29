@@ -37,7 +37,10 @@ pub enum TrayResult {
     Items(Vec<TrayItem>),
     /// The item service confirmed the activation.
     Activated,
-    Menu(u64, Result<Vec<super::status_notifier::MenuItem>, String>),
+    Menu(
+        u64,
+        Result<Vec<super::status_notifier::MenuItem>, crate::Failure>,
+    ),
     /// The activation failed.
     ActivateFailed(String),
 }
@@ -97,9 +100,7 @@ impl TrayWorker {
                             }
                         }
                         Ok(TrayCommand::Menu(request, item, parent)) => {
-                            let menu = notifier
-                                .menu(&item, parent)
-                                .map_err(|error| error.to_string());
+                            let menu = notifier.menu(&item, parent).map_err(crate::Failure::from);
                             let _ = result_tx.send(TrayResult::Menu(request, menu));
                         }
                         Ok(TrayCommand::Choose(item, id)) => {

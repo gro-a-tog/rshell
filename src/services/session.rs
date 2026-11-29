@@ -28,6 +28,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::domain::{ActionId, WorkspaceId};
 use crate::services::hyprland::{self, DispatchSyntax, Event, Monitor, Snapshot, SocketPaths};
+use crate::{Error, Failure};
 
 /// Connection attempts after a loss before the bar reports `offline` instead
 /// of `reconnecting`. The runtime keeps trying after that.
@@ -116,12 +117,12 @@ pub enum SessionUpdate {
     CommandFinished {
         session: u64,
         action: ActionId,
-        result: Result<(), String>,
+        result: Result<(), Failure>,
     },
     /// The confirmed main keyboard layout after a switch attempt.
     KeyboardLayoutChanged {
         session: u64,
-        result: Result<hyprland::KeyboardLayout, String>,
+        result: Result<hyprland::KeyboardLayout, Failure>,
     },
     WallpaperBorderFailed {
         session: u64,
@@ -144,7 +145,7 @@ pub enum SessionUpdate {
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
         session: u64,
-        monitors: Result<Vec<Monitor>, String>,
+        monitors: Result<Vec<Monitor>, Failure>,
     },
 }
 
@@ -231,28 +232,36 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(config: SessionConfig) -> Self {
+    /// Start the event and command workers.
+    ///
+    /// If a worker thread cannot be spawned, `start` returns the error and
+    /// drops the session, whose stop flag ends any worker that already started.
+    pub fn start(config: SessionConfig) -> crate::Result<Self> {
         let (update_tx, update_rx) = unbounded();
         let (command_tx, command_rx) = bounded(COMMAND_QUEUE_CAPACITY);
-        let stop = Arc::new(AtomicBool::new(false));
+        let session = Self {
+            updates: update_rx,
+            commands: command_tx,
+            stop: Arc::new(AtomicBool::new(false)),
+            inert: false,
+        };
         let current_session = Arc::new(AtomicU64::new(0));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
 
         {
             let config = config.clone();
             let update_tx = update_tx.clone();
-            let stop = Arc::clone(&stop);
+            let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
             thread::Builder::new()
                 .name("rshell-hyprland-events".to_owned())
-                .spawn(move || event_worker(config, update_tx, stop, current_session))
-                .expect("spawn the Hyprland event worker");
+                .spawn(move || event_worker(config, update_tx, stop, current_session))?;
         }
 
         {
             let config = config.clone();
             let update_tx = update_tx.clone();
-            let stop = Arc::clone(&stop);
+            let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
             let dispatch_syntax = Arc::clone(&dispatch_syntax);
             thread::Builder::new()
@@ -266,16 +275,10 @@ impl Session {
                         current_session,
                         dispatch_syntax,
                     )
-                })
-                .expect("spawn the Hyprland command worker");
+                })?;
         }
 
-        Self {
-            updates: update_rx,
-            commands: command_tx,
-            stop,
-            inert: false,
-        }
+        Ok(session)
     }
 
     pub fn receiver(&self) -> Receiver<SessionUpdate> {
@@ -662,10 +665,11 @@ fn command_worker(
                 action,
                 workspace,
             } => {
-                let result = if live != session {
+                let result: crate::Result<()> = if live != session {
                     Err(format!(
                         "the request belongs to session {session} but session {live} is live"
-                    ))
+                    )
+                    .into())
                 } else {
                     match config.paths.as_ref() {
                         Some(paths) => {
@@ -675,9 +679,9 @@ fn command_worker(
                                 workspace.value(),
                                 syntax,
                             )
-                            .map_err(|error| error.to_string())
+                            .map_err(Error::from)
                         }
-                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".into()),
                     }
                 };
 
@@ -685,7 +689,7 @@ fn command_worker(
                     .send_blocking(SessionUpdate::CommandFinished {
                         session,
                         action,
-                        result,
+                        result: result.map_err(Failure::from),
                     })
                     .is_err()
                 {
@@ -698,10 +702,11 @@ fn command_worker(
                 address,
                 toggle_dock,
             } => {
-                let result = if live != session {
+                let result: crate::Result<()> = if live != session {
                     Err(format!(
                         "the request belongs to session {session} but session {live} is live"
-                    ))
+                    )
+                    .into())
                 } else {
                     match config.paths.as_ref() {
                         Some(paths) => {
@@ -713,9 +718,9 @@ fn command_worker(
                                     paths, &address, syntax,
                                 )
                             }
-                            .map_err(|error| error.to_string())
+                            .map_err(Error::from)
                         }
-                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".into()),
                     }
                 };
 
@@ -723,7 +728,7 @@ fn command_worker(
                     .send_blocking(SessionUpdate::CommandFinished {
                         session,
                         action,
-                        result,
+                        result: result.map_err(Failure::from),
                     })
                     .is_err()
                 {
@@ -833,21 +838,23 @@ fn command_worker(
                 }
             }
             Command::RefreshMonitors { session } => {
-                let monitors = if live != session {
+                let monitors: crate::Result<Vec<Monitor>> = if live != session {
                     Err(format!(
                         "the monitor refresh belongs to session {session} but session {live} is live"
-                    ))
+                    )
+                    .into())
                 } else {
                     match config.paths.as_ref() {
-                        Some(paths) => {
-                            hyprland::fetch_monitors(paths).map_err(|error| error.to_string())
-                        }
-                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                        Some(paths) => hyprland::fetch_monitors(paths).map_err(Error::from),
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".into()),
                     }
                 };
 
                 if updates
-                    .send_blocking(SessionUpdate::MonitorSnapshot { session, monitors })
+                    .send_blocking(SessionUpdate::MonitorSnapshot {
+                        session,
+                        monitors: monitors.map_err(Failure::from),
+                    })
                     .is_err()
                 {
                     return;
@@ -879,20 +886,23 @@ fn command_worker(
                 }
             }
             Command::SwitchKeyboardLayout { session } => {
-                let result = if live != session {
+                let result: crate::Result<hyprland::KeyboardLayout> = if live != session {
                     Err(format!(
                         "the request belongs to session {session} but session {live} is live"
-                    ))
+                    )
+                    .into())
                 } else {
                     match config.paths.as_ref() {
-                        Some(paths) => hyprland::switch_keyboard_layout(paths)
-                            .map_err(|error| error.to_string()),
-                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned()),
+                        Some(paths) => hyprland::switch_keyboard_layout(paths).map_err(Error::from),
+                        None => Err("HYPRLAND_INSTANCE_SIGNATURE is not set".into()),
                     }
                 };
 
                 if updates
-                    .send_blocking(SessionUpdate::KeyboardLayoutChanged { session, result })
+                    .send_blocking(SessionUpdate::KeyboardLayoutChanged {
+                        session,
+                        result: result.map_err(Failure::from),
+                    })
                     .is_err()
                 {
                     return;
@@ -1121,7 +1131,8 @@ mod tests {
         let fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
         assert!(matches!(recv(&updates), SessionUpdate::Connected { .. }));
         let SessionUpdate::Snapshot {
@@ -1147,7 +1158,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         // The runtime subscribes before it takes the snapshot.
@@ -1220,7 +1232,8 @@ mod tests {
         let mut fixture = Fixture::start_with_version("0.57.2");
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1264,7 +1277,8 @@ mod tests {
         let mut fixture = Fixture::start_rejecting_commands();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1294,7 +1308,7 @@ mod tests {
         match recv(&updates) {
             SessionUpdate::CommandFinished { result, .. } => {
                 assert_eq!(
-                    result,
+                    result.map_err(|failure| failure.to_string()),
                     Err("hyprland ipc protocol error: invalid workspace".to_owned())
                 );
             }
@@ -1307,7 +1321,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1354,7 +1369,7 @@ mod tests {
 
     #[test]
     fn runtime_reports_unavailable_without_an_instance() {
-        let session = Session::start(SessionConfig { paths: None });
+        let session = Session::start(SessionConfig { paths: None }).unwrap();
         let updates = session.receiver();
         match recv(&updates) {
             SessionUpdate::Disconnected {
@@ -1406,7 +1421,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1535,7 +1551,8 @@ mod tests {
         let mut fixture = Fixture::start_with_version("0.57.2");
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();
@@ -1579,7 +1596,8 @@ mod tests {
         let mut fixture = Fixture::start();
         let session = Session::start(SessionConfig {
             paths: Some(fixture.paths()),
-        });
+        })
+        .unwrap();
         let updates = session.receiver();
 
         fixture.subscription();

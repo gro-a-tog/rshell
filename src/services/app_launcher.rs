@@ -5,7 +5,7 @@
 //! thread never waits for a process start.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::PathBuf};
 
@@ -136,11 +136,10 @@ impl AppCatalog {
             .next()
             .unwrap_or(class)
             .split(['-', '_'])
-            .filter(|part| !part.is_empty())
-            .map(|part| {
+            .filter_map(|part| {
                 let mut letters = part.chars();
-                let first = letters.next().expect("nonempty part");
-                format!("{}{}", first.to_uppercase(), letters.as_str())
+                let first = letters.next()?;
+                Some(format!("{}{}", first.to_uppercase(), letters.as_str()))
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -208,14 +207,17 @@ impl LaunchBackend for ProcessLaunchBackend {
             .stderr(std::process::Stdio::null());
         let child = command.spawn()?;
         let pid = child.id();
-        self.children.lock().unwrap().push(child);
+        self.children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(child);
         Ok(pid)
     }
 
     fn reap(&self) {
         self.children
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
 }

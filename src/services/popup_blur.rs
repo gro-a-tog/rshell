@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     os::unix::net::UnixStream,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use gpui_kit::{Pixels, Point};
@@ -93,7 +93,7 @@ impl PopupBlur {
 
     pub fn set_mask(&self, mask: Mask) {
         // Keep the latest mask if the compositor falls behind the animation.
-        *self.pending.lock().unwrap() = Some(mask);
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(mask);
         let _ = (&self.control).write(&[1]);
     }
 }
@@ -172,7 +172,10 @@ fn run(control: UnixStream, placement: Placement, pending: PendingMask) -> crate
         if !matches!(control.read(&mut signals), Ok(count) if count > 0) {
             return false;
         }
-        let mask = pending.lock().unwrap().take();
+        let mask = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let Some(mask) = mask
             && surface.is_alive()
         {

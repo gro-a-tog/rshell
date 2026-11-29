@@ -16,6 +16,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -185,7 +186,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     display_brightness: std::collections::BTreeMap<
         String,
-        Result<crate::services::display_brightness::Reading, String>,
+        crate::Result<crate::services::display_brightness::Reading>,
     >,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
@@ -301,13 +302,13 @@ impl StartupSettings {
 }
 
 impl ShellApp {
-    /// Build the application state and start the background runtime.
-    fn new(cx: &mut Context<Self>, startup: StartupSettings) -> Self {
+    /// Build the application state on a started session and start the
+    /// background runtime.
+    fn new(cx: &mut Context<Self>, startup: StartupSettings, session: Session) -> Self {
         let shell_config = &startup.shell;
         let mut tokens = Tokens::from_environment();
         // The saved appearance settings win over the environment defaults.
         tokens.preferences = shell_config.appearance.to_preferences();
-        let session = Session::start(SessionConfig::from_env());
         let updates = session.receiver();
 
         Self::observe_popup_closes(cx);
@@ -561,14 +562,14 @@ impl ShellApp {
                         coord,
                     ) {
                         Ok(server) => {
-                            *status.lock().unwrap() =
+                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
                                 crate::services::diagnostics::RuntimeStatus::Ready;
                             if let Err(error) = server.run_scheduler(rx) {
                                 error!("notification scheduler failed: {error}");
                             }
                         }
                         Err(e) => {
-                            *status.lock().unwrap() =
+                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
                                 crate::services::diagnostics::RuntimeStatus::Unavailable(e.to_string());
                             error!("notification server failed: {e}");
                         }
@@ -995,7 +996,7 @@ impl ShellApp {
                     let current_rev = shell
                         .notification_coordinator
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(PoisonError::into_inner)
                         .state()
                         .revision();
                     shell.sync_notification_toast(current_rev, cx);
@@ -2047,11 +2048,18 @@ impl ShellApp {
         features.push(clipboard);
 
         let (tracked, unread) = {
-            let coordinator = self.notification_coordinator.lock().unwrap();
+            let coordinator = self
+                .notification_coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let state = coordinator.state();
             (state.tracked_count(), state.unread_count())
         };
-        let notification_status = self.notification_status.lock().unwrap().clone();
+        let notification_status = self
+            .notification_status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let notification_feature = match notification_status {
             crate::services::diagnostics::RuntimeStatus::Pending => FeatureReport::new(
                 "Notifications",
@@ -2187,7 +2195,7 @@ impl ShellApp {
                                 format!("{}%", reading.percent)
                             },
                         ),
-                        Some(Err(error)) => (Availability::Unavailable, error.clone()),
+                        Some(Err(error)) => (Availability::Unavailable, error.to_string()),
                         None => (Availability::Pending, "Checking display brightness".into()),
                     };
                     features.push(FeatureReport::new(
@@ -2617,7 +2625,7 @@ impl ShellApp {
     pub fn notification_unread_count(&self) -> u32 {
         self.notification_coordinator
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .state()
             .unread_count()
     }
@@ -3103,10 +3111,10 @@ impl ShellApp {
                 let failed = result.is_err();
                 let outcome = match result {
                     Ok(()) => ActionResult::Completed { action, generation },
-                    Err(message) => ActionResult::Failed {
+                    Err(failure) => ActionResult::Failed {
                         action,
                         generation,
-                        message,
+                        message: failure.to_string(),
                     },
                 };
                 let applied = self.coordinator.apply_result(outcome);
@@ -3126,7 +3134,7 @@ impl ShellApp {
                         self.keyboard_name = Some(layout.name);
                         self.keyboard_layout = Some(layout.layout);
                     }
-                    Err(error) => self.osd.set(error),
+                    Err(error) => self.osd.set(error.to_string()),
                 }
                 cx.notify();
             }
@@ -3152,7 +3160,7 @@ impl ShellApp {
                         }
                         Err(error) => {
                             self.failure_history
-                                .record("Refresh compositor outputs", error.clone());
+                                .record("Refresh compositor outputs", error.to_string());
                             warn!("failed to refresh compositor monitors: {error}");
                         }
                     }
@@ -3890,7 +3898,14 @@ pub fn open_shell(
             .background_executor()
             .spawn(async { StartupSettings::load() })
             .await;
-        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup)));
+        let session = match Session::start(SessionConfig::from_env()) {
+            Ok(session) => session,
+            Err(error) => {
+                error!("failed to start the Hyprland session: {error}");
+                std::process::exit(1);
+            }
+        };
+        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup, session)));
         while let Ok((command, reply)) = commands.recv().await {
             shell.update(cx, |shell, cx| {
                 shell.dispatch_command_request(&command, reply, cx);
@@ -3921,10 +3936,17 @@ pub fn open_smoke_window(cx: &mut App, seconds: u64) {
             .background_executor()
             .spawn(async { StartupSettings::load() })
             .await;
+        let session = match Session::start(SessionConfig::from_env()) {
+            Ok(session) => session,
+            Err(error) => {
+                eprintln!("failed to start the Hyprland session: {error}");
+                std::process::exit(1);
+            }
+        };
         cx.update(|cx| {
-            if let Err(error) =
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| ShellApp::new(cx, startup)))
-            {
+            if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|cx| ShellApp::new(cx, startup, session))
+            }) {
                 eprintln!("failed to open rshell window: {error:#}");
                 std::process::exit(1);
             }

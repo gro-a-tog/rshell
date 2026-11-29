@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
 use zbus::blocking::Connection;
@@ -64,7 +64,7 @@ impl WatcherInterface {
     fn registered_status_notifier_items(&self) -> Vec<String> {
         self.registry
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .values()
             .map(|item| item.bus_name.clone())
             .collect()
@@ -93,7 +93,10 @@ impl WatcherInterface {
         };
         if let Some(item) = read_item(&service) {
             let identity = item.identity();
-            self.registry.lock().unwrap().insert(identity, item);
+            self.registry
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(identity, item);
         }
     }
 
@@ -250,8 +253,13 @@ impl StatusNotifier {
         let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else {
             return;
         };
-        let mut identities: std::collections::BTreeSet<_> =
-            self.registry.lock().unwrap().keys().cloned().collect();
+        let mut identities: std::collections::BTreeSet<_> = self
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
         for name in &names {
             if name.starts_with(ITEM_PREFIX)
                 || name.starts_with("org.freedesktop.StatusNotifierItem-")
@@ -267,7 +275,7 @@ impl StatusNotifier {
                 read_item_with(&self.conn, &format!("{}{}", id.bus_name, id.object_path))
             })
             .collect();
-        let mut registry = self.registry.lock().unwrap();
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         registry.retain(|id, _| active.contains(&id.bus_name));
         for item in items {
             registry.insert(item.identity(), item);
@@ -276,7 +284,12 @@ impl StatusNotifier {
 
     /// Confirmed tray entries.
     pub fn items(&self) -> Vec<NotifierItem> {
-        self.registry.lock().unwrap().values().cloned().collect()
+        self.registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Whether the watcher service owns its bus name.
@@ -288,7 +301,7 @@ impl StatusNotifier {
         let item = self
             .registry
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(identity)
             .cloned()
             .ok_or("Tray item disappeared")?;
@@ -346,7 +359,7 @@ impl StatusNotifier {
         let path = self
             .registry
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(identity)
             .and_then(|item| item.menu_path.clone())
             .ok_or("Tray menu disappeared")?;

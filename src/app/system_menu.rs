@@ -5,6 +5,7 @@ use crate::services::network::{ConnectionKind, NetworkStatus};
 use crate::services::quick_controls;
 use gpui_kit::assets::IconName;
 use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
+use std::sync::PoisonError;
 use std::time::Instant;
 
 pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
@@ -569,7 +570,7 @@ use crate::services::{
 pub(super) struct TrayMenu {
     identity: TrayItemIdentity,
     parents: Vec<i32>,
-    pub(super) items: Option<Result<Vec<MenuItem>, String>>,
+    pub(super) items: Option<Result<Vec<MenuItem>, crate::Failure>>,
 }
 
 impl ShellApp {
@@ -589,7 +590,7 @@ impl ShellApp {
         self.tray_menu = Some(TrayMenu {
             identity,
             parents,
-            items: (!sent).then(|| Err("Tray worker unavailable".into())),
+            items: (!sent).then(|| Err(crate::Error::custom("Tray worker unavailable").into())),
         });
     }
 }
@@ -993,7 +994,10 @@ impl SystemMenu {
         let shell = self.shell.read(cx);
         let (_, _, secondary) = materials::frost_palette(tokens);
         let count = shell.notification_unread_count();
-        let coord = shell.notification_coordinator.lock().unwrap();
+        let coord = shell
+            .notification_coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let entries: Vec<_> = coord
             .state()
             .tracked_notifications()
@@ -1028,7 +1032,7 @@ impl SystemMenu {
                     shell
                         .notification_coordinator
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(PoisonError::into_inner)
                         .state_mut()
                         .close(
                             &id,
@@ -1083,7 +1087,7 @@ impl SystemMenu {
                 shell
                     .notification_coordinator
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .state_mut()
                     .mark_all_read();
             });
@@ -1285,7 +1289,7 @@ impl SystemMenu {
             );
         match &menu.items {
             None => list = list.child("Loading menu…"),
-            Some(Err(message)) => list = list.child(message.clone()),
+            Some(Err(message)) => list = list.child(message.to_string()),
             Some(Ok(items)) if items.is_empty() => list = list.child("No menu entries"),
             Some(Ok(items)) => {
                 for item in items {
@@ -1421,7 +1425,9 @@ impl SystemMenu {
                     software = reading.software;
                     reading.percent
                 });
-            unavailable = reading.and_then(|reading| reading.as_ref().err()).cloned();
+            unavailable = reading
+                .and_then(|reading| reading.as_ref().err())
+                .map(ToString::to_string);
         }
         let (_, ink, secondary) = materials::frost_palette(tokens);
         let label = match (value, muted) {
