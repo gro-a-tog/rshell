@@ -31,7 +31,6 @@ use log::error;
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
-#[allow(clippy::type_complexity)]
 pub static COMMAND_WORKER: Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 > = Mutex::new(None);

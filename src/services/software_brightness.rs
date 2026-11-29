@@ -9,7 +9,6 @@ use wayland_client::{
 };
 
 mod protocol {
-    #[allow(clippy::single_component_path_imports)]
     use wayland_client;
     use wayland_client::protocol::*;
 
