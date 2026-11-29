@@ -1,6 +1,4 @@
 //! Backlight adapter: reads and writes /sys/class/backlight/<device>.
-//!
-#![allow(dead_code)]
 
 use std::fs;
 use std::path::Path;
@@ -90,11 +88,6 @@ fn set_session_brightness(device: &str, level: u32) -> zbus::Result<()> {
 
 /// Shared backend handle.
 pub type SharedBackend = Arc<dyn BacklightBackend>;
-
-/// Discover backlight devices.
-pub fn discover() -> Vec<BacklightDevice> {
-    discover_with(&SysfsBackend)
-}
 
 /// Discover backlight devices using the given backend.
 pub fn discover_with(backend: &dyn BacklightBackend) -> Vec<BacklightDevice> {

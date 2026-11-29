@@ -980,11 +980,7 @@ impl Dispatch<ExtToplevelHandle, ()> for CaptureState {
                 toplevel.identifier = Some(identifier.to_owned());
             }
             ext_foreign_toplevel_handle_v1::Event::Done => {
-                let _ = state.statuses.send(CaptureStatus::ToplevelDiscovered {
-                    app_id: toplevel.app_id.clone(),
-                    title: toplevel.title.clone(),
-                    identifier: toplevel.identifier.clone(),
-                });
+                let _ = state.statuses.send(CaptureStatus::ToplevelDiscovered);
             }
             ext_foreign_toplevel_handle_v1::Event::Closed => {
                 toplevel.closed = true;

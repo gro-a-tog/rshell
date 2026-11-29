@@ -1,18 +1,14 @@
 mod app;
 // S03 plain-Rust state and coordination. Later milestones consume this API.
-#[allow(dead_code)]
 mod application;
 mod capture;
-#[allow(dead_code)]
 mod domain;
 mod greeter;
 mod layer_shell;
 mod services;
 // S05 Meniscus material tokens and motion. Consumed by S06+ views.
-#[allow(dead_code)]
 mod theme;
 // S06 top bar and keyboard behavior. Depends on S01/S03/S04/S05.
-#[allow(dead_code)]
 mod top_bar;
 
 use std::{

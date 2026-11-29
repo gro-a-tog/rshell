@@ -8,10 +8,7 @@
 //! itself, so renumbering or re-addressing a resource does not change who owns
 //! it.
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    fmt,
-};
+use std::{collections::BTreeMap, fmt};
 
 /// A stable identity for a compositor output.
 ///
@@ -117,10 +114,6 @@ impl NotificationId {
         }
     }
 
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-
     pub fn serial(&self) -> u32 {
         self.serial
     }
@@ -136,33 +129,21 @@ impl fmt::Display for NotificationId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Output {
     id: OutputIdentity,
-    preferred: bool,
     focused: bool,
 }
 
 impl Output {
     pub fn new(id: OutputIdentity) -> Self {
-        Self {
-            id,
-            preferred: false,
-            focused: false,
-        }
+        Self { id, focused: false }
     }
 
     pub fn id(&self) -> &OutputIdentity {
         &self.id
     }
 
-    pub fn is_preferred(&self) -> bool {
-        self.preferred
-    }
-
+    #[cfg(test)]
     pub fn is_focused(&self) -> bool {
         self.focused
-    }
-
-    pub fn set_preferred(&mut self, preferred: bool) {
-        self.preferred = preferred;
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -263,17 +244,10 @@ impl Window {
         self.workspace
     }
 
+    #[cfg(test)]
     pub fn output(&self) -> Option<&OutputIdentity> {
         self.output.as_ref()
     }
-}
-
-/// Notification urgency from the notification protocol.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Urgency {
-    Low,
-    Normal,
-    Critical,
 }
 
 /// One notification.
@@ -283,7 +257,6 @@ pub struct Notification {
     app_name: String,
     summary: String,
     body: String,
-    urgency: Urgency,
 }
 
 impl Notification {
@@ -292,14 +265,12 @@ impl Notification {
         app_name: impl Into<String>,
         summary: impl Into<String>,
         body: impl Into<String>,
-        urgency: Urgency,
     ) -> Self {
         Self {
             id,
             app_name: app_name.into(),
             summary: summary.into(),
             body: body.into(),
-            urgency,
         }
     }
 
@@ -318,118 +289,13 @@ impl Notification {
     pub fn body(&self) -> &str {
         &self.body
     }
-
-    pub fn urgency(&self) -> Urgency {
-        self.urgency
-    }
-}
-
-/// A bounded notification history.
-///
-/// A notification with an existing identity replaces the older entry. The
-/// oldest entries are evicted when the capacity is exceeded.
-#[derive(Clone, Debug)]
-pub struct NotificationHistory {
-    capacity: usize,
-    entries: VecDeque<Notification>,
-}
-
-impl NotificationHistory {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            entries: VecDeque::new(),
-        }
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Notification> {
-        self.entries.iter()
-    }
-
-    pub fn get(&self, id: &NotificationId) -> Option<&Notification> {
-        self.entries.iter().find(|entry| entry.id() == id)
-    }
-
-    /// Insert or replace a notification and return any evicted entries.
-    pub fn upsert(&mut self, notification: Notification) -> Vec<Notification> {
-        self.entries.retain(|entry| entry.id() != notification.id());
-        self.entries.push_back(notification);
-
-        let mut evicted = Vec::new();
-        while self.entries.len() > self.capacity {
-            if let Some(oldest) = self.entries.pop_front() {
-                evicted.push(oldest);
-            }
-        }
-        evicted
-    }
-
-    pub fn remove(&mut self, id: &NotificationId) -> Option<Notification> {
-        let index = self.entries.iter().position(|entry| entry.id() == id)?;
-        self.entries.remove(index)
-    }
 }
 
 /// The single panel that is currently open.
-///
-/// This is one explicit choice, so the panels can never overlap. Opening any
-/// panel closes the previous one, and toggling the open panel closes it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PanelState {
     #[default]
     Closed,
-    Controls,
-    Notifications,
-    Overview,
-}
-
-/// A panel the user can request to open.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PanelKind {
-    Controls,
-    Notifications,
-    Overview,
-}
-
-impl From<PanelKind> for PanelState {
-    fn from(kind: PanelKind) -> Self {
-        match kind {
-            PanelKind::Controls => Self::Controls,
-            PanelKind::Notifications => Self::Notifications,
-            PanelKind::Overview => Self::Overview,
-        }
-    }
-}
-
-impl PanelState {
-    pub fn is_open(self) -> bool {
-        self != Self::Closed
-    }
-
-    /// Toggle one panel. Opening a different panel closes the current one.
-    pub fn toggle(self, kind: PanelKind) -> Self {
-        if self == Self::from(kind) {
-            Self::Closed
-        } else {
-            Self::from(kind)
-        }
-    }
-
-    pub fn close(self) -> Self {
-        Self::Closed
-    }
 }
 
 /// Ownership of the floating layout mode.
@@ -442,6 +308,7 @@ pub struct FloatMode {
 }
 
 impl FloatMode {
+    #[cfg(test)]
     pub fn owner(&self) -> Option<WorkspaceId> {
         self.owner
     }
@@ -459,8 +326,6 @@ impl FloatMode {
     }
 }
 
-pub const DEFAULT_NOTIFICATION_HISTORY_CAPACITY: usize = 32;
-
 /// Confirmed backend state.
 ///
 /// Pending user actions live in the coordinator, not here. This type only
@@ -471,7 +336,6 @@ pub struct ShellState {
     outputs: BTreeMap<OutputIdentity, Output>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
     windows: BTreeMap<WindowId, Window>,
-    notifications: NotificationHistory,
     active_workspace: Option<WorkspaceId>,
     focused_window: Option<WindowId>,
     float_mode: FloatMode,
@@ -479,26 +343,21 @@ pub struct ShellState {
 
 impl Default for ShellState {
     fn default() -> Self {
-        Self::with_history_capacity(DEFAULT_NOTIFICATION_HISTORY_CAPACITY)
+        Self {
+            session: SessionGeneration::INITIAL,
+            outputs: BTreeMap::new(),
+            workspaces: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            active_workspace: None,
+            focused_window: None,
+            float_mode: FloatMode::default(),
+        }
     }
 }
 
 impl ShellState {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_history_capacity(capacity: usize) -> Self {
-        Self {
-            session: SessionGeneration::INITIAL,
-            outputs: BTreeMap::new(),
-            workspaces: BTreeMap::new(),
-            windows: BTreeMap::new(),
-            notifications: NotificationHistory::new(capacity),
-            active_workspace: None,
-            focused_window: None,
-            float_mode: FloatMode::default(),
-        }
     }
 
     pub fn session(&self) -> SessionGeneration {
@@ -509,6 +368,7 @@ impl ShellState {
         self.outputs.values()
     }
 
+    #[cfg(test)]
     pub fn output_count(&self) -> usize {
         self.outputs.len()
     }
@@ -533,17 +393,6 @@ impl ShellState {
             .retain(|_, window| window.output.as_ref() != Some(id));
         self.clear_focus_if_window_gone();
         true
-    }
-
-    /// Set the focused flag on an existing output.
-    pub fn set_output_focused(&mut self, id: &OutputIdentity, focused: bool) -> bool {
-        match self.outputs.get_mut(id) {
-            Some(output) => {
-                output.set_focused(focused);
-                true
-            }
-            None => false,
-        }
     }
 
     /// Mark exactly one output as focused, clearing every other output.
@@ -571,18 +420,6 @@ impl ShellState {
 
     pub fn add_workspace(&mut self, workspace: Workspace) {
         self.workspaces.insert(workspace.id(), workspace);
-    }
-
-    /// Change only the external workspace number.
-    ///
-    /// Float-mode ownership and every other reference stay attached to the
-    /// stable identity.
-    pub fn renumber_workspace(&mut self, id: WorkspaceId, number: u32) -> bool {
-        let Some(workspace) = self.workspaces.get_mut(&id) else {
-            return false;
-        };
-        workspace.number = number;
-        true
     }
 
     /// Rekey a workspace whose compositor ID also serves as its domain ID.
@@ -635,6 +472,7 @@ impl ShellState {
         self.windows.values()
     }
 
+    #[cfg(test)]
     pub fn window_count(&self) -> usize {
         self.windows.len()
     }
@@ -730,15 +568,13 @@ impl ShellState {
         true
     }
 
-    pub fn float_mode(&self) -> FloatMode {
-        self.float_mode
-    }
-
+    #[cfg(test)]
     pub fn float_mode_owner(&self) -> Option<WorkspaceId> {
         self.float_mode.owner()
     }
 
     /// Toggle floating layout ownership for one workspace.
+    #[cfg(test)]
     pub fn toggle_float(&mut self, workspace: WorkspaceId) -> bool {
         if !self.workspaces.contains_key(&workspace) {
             return false;
@@ -760,27 +596,10 @@ impl ShellState {
         true
     }
 
-    pub fn notifications(&self) -> &NotificationHistory {
-        &self.notifications
-    }
-
-    pub fn has_notification(&self, id: &NotificationId) -> bool {
-        self.notifications.get(id).is_some()
-    }
-
-    pub fn add_notification(&mut self, notification: Notification) -> Vec<Notification> {
-        self.notifications.upsert(notification)
-    }
-
-    pub fn remove_notification(&mut self, id: &NotificationId) -> bool {
-        self.notifications.remove(id).is_some()
-    }
-
     /// Start a new compositor session.
     ///
     /// Every compositor-scoped reference from the previous session becomes
-    /// obsolete and is dropped. Notification history is kept because it is
-    /// owned by the notification server, not by the compositor.
+    /// obsolete and is dropped.
     pub fn reset_for_new_session(&mut self) -> SessionGeneration {
         self.session = self.session.next();
         self.clear_compositor_state();
@@ -790,7 +609,6 @@ impl ShellState {
     /// Drop compositor-scoped state without changing the session generation.
     ///
     /// Used when a fresh snapshot replaces the previous confirmed picture.
-    /// Notification history is kept.
     pub fn clear_compositor_state(&mut self) {
         self.outputs.clear();
         self.workspaces.clear();
@@ -816,9 +634,6 @@ impl ShellState {
 pub enum Action {
     FocusWorkspace(WorkspaceId),
     ActivateWindow(WindowId),
-    ToggleFloat(WorkspaceId),
-    ActivateNotification(NotificationId),
-    DismissNotification(NotificationId),
 }
 
 /// Identifies one in-flight action.
@@ -828,10 +643,6 @@ pub struct ActionId(u64);
 impl ActionId {
     pub const fn new(value: u64) -> Self {
         Self(value)
-    }
-
-    pub fn value(self) -> u64 {
-        self.0
     }
 }
 
@@ -881,37 +692,6 @@ impl ActionResult {
 mod tests {
     use super::*;
 
-    fn notification(serial: u32, summary: &str) -> Notification {
-        Notification::new(
-            NotificationId::new("app", serial),
-            "App",
-            summary,
-            "",
-            Urgency::Normal,
-        )
-    }
-
-    #[test]
-    fn panel_state_is_mutually_exclusive() {
-        let mut panel = PanelState::Closed;
-        assert_eq!(
-            panel.toggle(PanelKind::Notifications),
-            PanelState::Notifications
-        );
-
-        panel = panel.toggle(PanelKind::Overview);
-        assert_eq!(panel, PanelState::Overview);
-
-        panel = panel.toggle(PanelKind::Controls);
-        assert_eq!(panel, PanelState::Controls);
-
-        panel = panel.toggle(PanelKind::Controls);
-        assert_eq!(panel, PanelState::Closed);
-
-        panel = panel.toggle(PanelKind::Controls);
-        assert_eq!(panel, PanelState::Controls);
-    }
-
     #[test]
     fn removing_an_output_removes_its_windows_without_a_new_session() {
         let mut state = ShellState::new();
@@ -957,60 +737,6 @@ mod tests {
     }
 
     #[test]
-    fn renumbering_a_workspace_keeps_float_mode_ownership() {
-        let mut state = ShellState::new();
-        let first = WorkspaceId::new(1);
-        let second = WorkspaceId::new(2);
-        state.add_workspace(Workspace::new(first, 1));
-        state.add_workspace(Workspace::new(second, 2));
-        assert!(state.toggle_float(first));
-
-        assert!(state.renumber_workspace(first, 9));
-        assert_eq!(state.workspace(first).unwrap().number(), 9);
-        assert_eq!(state.float_mode_owner(), Some(first));
-
-        assert!(state.toggle_float(second));
-        assert_eq!(state.float_mode_owner(), Some(second));
-        assert!(state.renumber_workspace(second, 4));
-        assert_eq!(state.float_mode_owner(), Some(second));
-    }
-
-    #[test]
-    fn notification_history_is_bounded() {
-        let mut history = NotificationHistory::new(2);
-        for serial in 0..5 {
-            history.upsert(notification(serial, "Summary"));
-        }
-
-        assert_eq!(history.len(), 2);
-        let serials: Vec<_> = history.iter().map(|entry| entry.id().serial()).collect();
-        assert_eq!(serials, vec![3, 4]);
-    }
-
-    #[test]
-    fn replacing_a_notification_keeps_one_entry() {
-        let mut history = NotificationHistory::new(4);
-        let id = NotificationId::new("app", 7);
-        history.upsert(Notification::new(
-            id.clone(),
-            "App",
-            "First",
-            "",
-            Urgency::Normal,
-        ));
-        history.upsert(Notification::new(
-            id.clone(),
-            "App",
-            "Second",
-            "",
-            Urgency::Critical,
-        ));
-
-        assert_eq!(history.len(), 1);
-        assert_eq!(history.get(&id).unwrap().summary(), "Second");
-    }
-
-    #[test]
     fn reset_for_new_session_advances_the_generation_and_drops_compositor_state() {
         let mut state = ShellState::new();
         let output = Output::new(OutputIdentity::new("output-a"));
@@ -1023,13 +749,11 @@ mod tests {
             Some(WorkspaceId::new(1)),
             Some(output.id().clone()),
         ));
-        state.add_notification(notification(1, "Kept"));
 
         let generation = state.reset_for_new_session();
         assert_eq!(generation, SessionGeneration::INITIAL.next());
         assert_eq!(state.output_count(), 0);
         assert_eq!(state.workspace_count(), 0);
         assert_eq!(state.window_count(), 0);
-        assert_eq!(state.notifications().len(), 1);
     }
 }

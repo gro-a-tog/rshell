@@ -1,6 +1,4 @@
 //! Serialized volume worker.
-//!
-#![allow(dead_code)]
 
 use std::sync::mpsc::{self, Receiver, Sender};
 

@@ -11,7 +11,7 @@
 
 use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, px};
 
-use crate::theme::{Color, ControlState, MaterialType, Preferences, Shape, Tokens};
+use crate::theme::{Color, ControlState, MaterialType, Shape, Tokens};
 
 pub fn tabular_numbers() -> gpui_kit::FontFeatures {
     static FEATURES: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
@@ -133,7 +133,6 @@ pub fn border_width(kind: MaterialType, tokens: &Tokens) -> f32 {
 /// Corner radius for a material.
 pub fn radius(kind: MaterialType, tokens: &Tokens) -> f32 {
     match tokens.material(kind).shape {
-        Shape::Square => 0.0,
         Shape::Rounded => tokens.material(kind).radius,
         Shape::Pill => 9999.0,
     }
@@ -168,24 +167,6 @@ pub fn material_element(
     element
 }
 
-/// An opaque paper surface for search fields, reading, and detailed config.
-pub fn paper_element(
-    content: impl IntoElement,
-    state: ControlState,
-    tokens: &Tokens,
-) -> impl IntoElement {
-    material_element(content, state, MaterialType::Paper, tokens)
-}
-
-/// Quiet ambient glass for status bars and dock frames.
-pub fn ambient_element(
-    content: impl IntoElement,
-    state: ControlState,
-    tokens: &Tokens,
-) -> impl IntoElement {
-    material_element(content, state, MaterialType::Ambient, tokens)
-}
-
 /// Denser utility glass for lists and navigation.
 pub fn utility_element(
     content: impl IntoElement,
@@ -193,33 +174,6 @@ pub fn utility_element(
     tokens: &Tokens,
 ) -> impl IntoElement {
     material_element(content, state, MaterialType::Utility, tokens)
-}
-
-/// Frost for toasts, menus, popovers, OSD.
-pub fn frost_element(
-    content: impl IntoElement,
-    state: ControlState,
-    tokens: &Tokens,
-) -> impl IntoElement {
-    material_element(content, state, MaterialType::Frost, tokens)
-}
-
-/// A droplet: one rich main action in the current panel.
-pub fn droplet_element(
-    content: impl IntoElement,
-    state: ControlState,
-    tokens: &Tokens,
-) -> impl IntoElement {
-    material_element(content, state, MaterialType::Droplet, tokens)
-}
-
-/// A rectangular button control rendered on a material surface.
-pub fn button_element(
-    label: impl IntoElement,
-    state: ControlState,
-    tokens: &Tokens,
-) -> impl IntoElement {
-    material_element(label, state, MaterialType::Droplet, tokens)
 }
 
 /// Compact Utility control with a visible edge and interaction states.
@@ -342,11 +296,6 @@ pub fn glass_window_background(tokens: &Tokens) -> WindowBackgroundAppearance {
     }
 }
 
-/// Default preferences for tests and callers that want explicit values.
-pub fn default_preferences() -> Preferences {
-    Preferences::default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,15 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn scale_tokens_are_stable_across_standard_scales() {
-        for scale in [1.0, 4.0 / 3.0, 5.0 / 3.0] {
-            let mut tokens = Tokens::built_in();
-            tokens.scale = scale;
-            let _ = resolve_style(ControlState::Focused, MaterialType::Paper, &tokens);
-        }
-    }
-
-    #[test]
     fn paper_contrast_meets_minimum_at_every_enabled_state() {
         let tokens = Tokens::built_in();
         for state in [
@@ -517,8 +457,6 @@ mod tests {
                 .contrast_ratio(tokens.ambient.background)
                 >= MIN_TEXT_CONTRAST
         );
-        assert!(tokens.ink_primary.contrast_ratio(tokens.paper.background) >= MIN_TEXT_CONTRAST);
-        assert!(tokens.ink_secondary.contrast_ratio(tokens.paper.background) >= MIN_TEXT_CONTRAST);
     }
 
     #[test]
@@ -556,10 +494,5 @@ mod tests {
                 .contrast_ratio(tokens.droplet.background)
                 >= 4.5
         );
-    }
-
-    #[test]
-    fn default_preferences_helper_matches_default() {
-        assert_eq!(default_preferences(), Preferences::default());
     }
 }

@@ -4,8 +4,6 @@
 //! launch backend starts one entry. The worker serializes launches so the UI
 //! thread never waits for a process start.
 
-#![allow(dead_code)]
-
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -23,6 +21,7 @@ pub struct AppCatalog {
 impl AppCatalog {
     /// Build a catalog from parsed entries. A later entry replaces an earlier
     /// entry with the same id.
+    #[cfg(test)]
     pub fn from_entries(entries: impl IntoIterator<Item = DesktopEntry>) -> Self {
         Self::from_entries_for_desktop(entries, desktop_entry::current_desktop())
     }
@@ -47,11 +46,6 @@ impl AppCatalog {
         Self::from_entries_for_desktop(desktop_entry::discover(), desktop_entry::current_desktop())
     }
 
-    /// Every catalog entry, ordered by id.
-    pub fn entries(&self) -> impl Iterator<Item = &DesktopEntry> {
-        self.entries.values()
-    }
-
     /// One entry by id.
     pub fn get(&self, id: &str) -> Option<&DesktopEntry> {
         self.entries.get(id)
@@ -60,11 +54,6 @@ impl AppCatalog {
     /// Number of entries in the catalog.
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    /// Whether the catalog holds no entries.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     /// Launchable entries that match the query.
@@ -247,7 +236,7 @@ pub enum LauncherResult {
     /// The catalog finished loading.
     Catalog(AppCatalog),
     /// The entry started.
-    Started { id: String, pid: u32, request: u64 },
+    Started { id: String, request: u64 },
     /// The entry did not start.
     Failed {
         id: String,
@@ -348,6 +337,7 @@ impl LauncherWorker {
 
     /// Spawn a worker with an explicit catalog and backend. Fixture tests use
     /// this.
+    #[cfg(test)]
     pub fn spawn_with(catalog: AppCatalog, backend: Arc<dyn LaunchBackend>) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
@@ -391,9 +381,8 @@ fn run_worker(
                 message: format!("unknown desktop entry: {id}"),
             },
             Some(entry) => match backend.launch(entry, &args) {
-                Ok(pid) => LauncherResult::Started {
+                Ok(_) => LauncherResult::Started {
                     id: id.clone(),
-                    pid,
                     request,
                 },
                 Err(message) => LauncherResult::Failed {
@@ -618,10 +607,9 @@ mod tests {
         assert!(matches!(result, LauncherResult::Catalog(_)));
         let result = worker.result_rx.recv().expect("launch result");
         match result {
-            LauncherResult::Started { id, pid, request } => {
+            LauncherResult::Started { id, request } => {
                 assert_eq!(request, 42);
                 assert_eq!(id, "firefox");
-                assert_eq!(pid, 4242);
             }
             other => panic!("unexpected result: {other:?}"),
         }

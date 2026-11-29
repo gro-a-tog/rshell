@@ -1,6 +1,4 @@
 //! Volume adapter: reads and writes default sink volume via wpctl.
-//!
-#![allow(dead_code)]
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -109,11 +107,6 @@ impl VolumeBackend for WpctlBackend {
     fn run(&self, args: &[String]) -> Result<String, String> {
         run_bounded("wpctl", args, COMMAND_TIMEOUT)
     }
-}
-
-/// Read default sink volume.
-pub fn read_default() -> Result<VolumeReading, String> {
-    read_default_with(&WpctlBackend)
 }
 
 /// Read default sink volume using the given backend.

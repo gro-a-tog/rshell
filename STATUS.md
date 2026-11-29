@@ -64,7 +64,7 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline` passed 352 tests with 9 ignored.
+- `cargo test --locked --offline` passed 303 tests with 9 ignored.
 - The private D-Bus run passed 7 session-bus tests and the battery smoke test. A nested compositor passed the live capture test.
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`

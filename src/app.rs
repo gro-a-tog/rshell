@@ -253,7 +253,6 @@ pub struct ShellApp {
     battery_unavailable: bool,
     /// Bounded history of failed user actions.
     failure_history: crate::services::diagnostics::FailureHistory,
-    #[allow(dead_code)]
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
     >,
@@ -758,11 +757,10 @@ impl ShellApp {
                                         cx.notify();
                                     }
                                 }
-                                crate::services::tray_worker::TrayResult::Activated(_) => {
+                                crate::services::tray_worker::TrayResult::Activated => {
                                     cx.notify();
                                 }
                                 crate::services::tray_worker::TrayResult::ActivateFailed(
-                                    _,
                                     error,
                                 ) => {
                                     shell.failure_history
@@ -905,12 +903,10 @@ impl ShellApp {
                                     }
                                     cx.notify();
                                 }
-                                crate::services::mpris_worker::MediaResult::ActionConfirmed(_, _) => {
+                                crate::services::mpris_worker::MediaResult::ActionConfirmed => {
                                     cx.notify();
                                 }
                                 crate::services::mpris_worker::MediaResult::ActionFailed(
-                                    _,
-                                    _,
                                     error,
                                 ) => {
                                     shell.failure_history
@@ -1293,7 +1289,6 @@ impl ShellApp {
         self.overview.state().is_visible()
     }
 
-    #[allow(dead_code)]
     /// Ask the compositor to focus a specific window by address.
     ///
     /// The confirmed selection does not move here. It moves when the
@@ -1796,28 +1791,12 @@ impl ShellApp {
         self.osd.message()
     }
 
-    /// Publish an OSD message with its own expiration deadline.
-    #[allow(dead_code)]
-    pub fn set_osd(&mut self, message: impl Into<String>) {
-        self.osd.set(message);
-    }
-
-    #[allow(dead_code)]
-    pub fn clear_osd(&mut self) {
-        self.osd.clear();
-    }
-
     pub fn keyboard_layout(&self) -> Option<&str> {
         self.keyboard_layout.as_deref()
     }
 
     pub fn device_state(&self) -> &crate::services::device_state::DeviceServiceState {
         &self.device_state
-    }
-
-    #[allow(dead_code)]
-    pub fn tray_dock(&self) -> &crate::services::tray_dock_state::TrayDockState {
-        &self.tray_dock
     }
 
     /// The desktop entries that the shell can launch.
@@ -2631,7 +2610,6 @@ impl ShellApp {
     }
 
     /// Get the notification unread count.
-    #[allow(dead_code)]
     pub fn notification_unread_count(&self) -> u32 {
         self.notification_coordinator
             .lock()
@@ -2659,7 +2637,6 @@ impl ShellApp {
     }
 
     /// Whether the wallpaper slideshow is active.
-    #[allow(dead_code)]
     pub fn wallpaper_slideshow_active(&self) -> bool {
         self.wallpaper_runtime.slideshow_active
     }

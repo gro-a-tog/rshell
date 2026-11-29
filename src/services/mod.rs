@@ -8,8 +8,6 @@ pub mod battery_worker;
 pub mod clipboard_history;
 pub mod clipboard_worker;
 pub mod command_server;
-pub mod control_state;
-pub mod dbus_adapter;
 pub mod dbus_notification;
 pub mod desktop_entry;
 pub mod device_state;

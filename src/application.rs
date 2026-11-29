@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::domain::{
-    Action, ActionId, ActionRequest, ActionResult, NotificationId, PanelKind, PanelState,
-    SessionGeneration, ShellState, WindowId, WorkspaceId,
+    Action, ActionId, ActionRequest, ActionResult, PanelState, SessionGeneration, ShellState,
+    WindowId, WorkspaceId,
 };
 
 /// A rejected user action that the confirmed state cannot support.
@@ -21,7 +21,6 @@ use crate::domain::{
 pub enum CommandError {
     Workspace(WorkspaceId),
     Window(WindowId),
-    Notification(NotificationId),
 }
 
 impl fmt::Display for CommandError {
@@ -29,7 +28,6 @@ impl fmt::Display for CommandError {
         match self {
             Self::Workspace(id) => write!(f, "unknown workspace {id}"),
             Self::Window(id) => write!(f, "unknown window {id}"),
-            Self::Notification(id) => write!(f, "unknown notification {id}"),
         }
     }
 }
@@ -49,6 +47,7 @@ impl PendingActions {
         self.entries.remove(&id)
     }
 
+    #[cfg(test)]
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -94,10 +93,7 @@ impl Coordinator {
         &mut self.state
     }
 
-    pub fn panel(&self) -> PanelState {
-        self.panel
-    }
-
+    #[cfg(test)]
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
@@ -115,18 +111,6 @@ impl Coordinator {
     pub fn record_failure(&mut self, action: Action, message: impl Into<String>) {
         self.last_error = Some(message.into());
         self.last_failed_action = Some(action);
-    }
-
-    /// Toggle a panel. Panels are mutually exclusive, so this also closes any
-    /// other open panel.
-    pub fn toggle_panel(&mut self, kind: PanelKind) -> PanelState {
-        self.panel = self.panel.toggle(kind);
-        self.panel
-    }
-
-    pub fn close_panel(&mut self) -> PanelState {
-        self.panel = self.panel.close();
-        self.panel
     }
 
     /// Validate an action against confirmed state and register it as pending.
@@ -174,22 +158,6 @@ impl Coordinator {
         true
     }
 
-    /// Focus a workspace: validate, mutate confirmed state, and complete the
-    /// pending action in one call. Used by local UI (top bar workspace strip).
-    pub fn focus_workspace(&mut self, id: WorkspaceId) -> bool {
-        let action = Action::FocusWorkspace(id);
-        let request = match self.begin_action(action) {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        let ok = self.state.set_active_workspace(id);
-        let _ = self.apply_result(ActionResult::Completed {
-            action: request.id,
-            generation: request.generation,
-        });
-        ok
-    }
-
     /// Resolve every pending action as failed.
     ///
     /// A lost compositor session cannot confirm an older command. Confirmed
@@ -218,7 +186,7 @@ impl Coordinator {
 
     fn validate(&self, action: &Action) -> Result<(), CommandError> {
         match action {
-            Action::FocusWorkspace(id) | Action::ToggleFloat(id) => {
+            Action::FocusWorkspace(id) => {
                 if self.state.has_workspace(*id) {
                     Ok(())
                 } else {
@@ -232,13 +200,6 @@ impl Coordinator {
                     Err(CommandError::Window(id.clone()))
                 }
             }
-            Action::ActivateNotification(id) | Action::DismissNotification(id) => {
-                if self.state.has_notification(id) {
-                    Ok(())
-                } else {
-                    Err(CommandError::Notification(id.clone()))
-                }
-            }
         }
     }
 }
@@ -246,9 +207,7 @@ impl Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        Notification, NotificationId, Output, OutputIdentity, Urgency, WindowId, Workspace,
-    };
+    use crate::domain::{Output, OutputIdentity, WindowId, Workspace};
 
     fn seed(coordinator: &mut Coordinator) -> (WorkspaceId, WindowId) {
         let output = OutputIdentity::new("output-a");
@@ -270,28 +229,6 @@ mod tests {
                 Some(output),
             ));
         (workspace, window)
-    }
-
-    #[test]
-    fn toggling_a_panel_reopens_it_after_closing() {
-        let mut coordinator = Coordinator::new();
-        assert_eq!(
-            coordinator.toggle_panel(PanelKind::Controls),
-            PanelState::Controls
-        );
-        assert_eq!(
-            coordinator.toggle_panel(PanelKind::Controls),
-            PanelState::Closed
-        );
-        assert_eq!(
-            coordinator.toggle_panel(PanelKind::Controls),
-            PanelState::Controls
-        );
-        assert_eq!(
-            coordinator.toggle_panel(PanelKind::Notifications),
-            PanelState::Notifications
-        );
-        assert_eq!(coordinator.panel(), PanelState::Notifications);
     }
 
     #[test]
@@ -420,15 +357,7 @@ mod tests {
     fn reconnecting_clears_obsolete_references_and_pending_actions() {
         let mut coordinator = Coordinator::new();
         let (workspace, window) = seed(&mut coordinator);
-        coordinator.state_mut().add_notification(Notification::new(
-            NotificationId::new("app", 1),
-            "App",
-            "Summary",
-            "",
-            Urgency::Normal,
-        ));
         assert!(coordinator.state_mut().focus_window(&window));
-        coordinator.toggle_panel(PanelKind::Notifications);
         let request = coordinator
             .begin_action(Action::FocusWorkspace(workspace))
             .expect("action should be accepted");
@@ -439,8 +368,6 @@ mod tests {
         assert_eq!(coordinator.state().workspace_count(), 0);
         assert_eq!(coordinator.state().window_count(), 0);
         assert_eq!(coordinator.state().focused_window(), None);
-        assert_eq!(coordinator.state().notifications().len(), 1);
-        assert_eq!(coordinator.panel(), PanelState::Closed);
         assert_eq!(coordinator.pending_len(), 0);
         assert_eq!(coordinator.last_error(), None);
 

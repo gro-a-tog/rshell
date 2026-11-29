@@ -51,7 +51,6 @@ struct Chip {
     label: String,
     focused: bool,
     failed: bool,
-    windows: u32,
 }
 
 /// Render the bar.
@@ -129,10 +128,6 @@ fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
         .workspaces()
         .map(|workspace| {
             let id = workspace.id();
-            let windows = state
-                .windows()
-                .filter(|window| window.workspace() == Some(id))
-                .count() as u32;
             Chip {
                 id,
                 label: workspace
@@ -141,7 +136,6 @@ fn workspace_chips(shell: &ShellApp) -> Vec<Chip> {
                     .unwrap_or_else(|| workspace.number().to_string()),
                 focused: active == Some(id),
                 failed: failed == Some(id),
-                windows,
             }
         })
         .collect()

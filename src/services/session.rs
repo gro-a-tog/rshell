@@ -168,7 +168,6 @@ enum Command {
         action: ActionId,
         workspace: WorkspaceId,
     },
-    #[allow(dead_code)]
     ActivateWindow {
         session: u64,
         action: ActionId,

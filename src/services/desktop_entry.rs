@@ -4,8 +4,6 @@
 //! startup. Discovery and icon lookup run off the UI thread through the
 //! launcher worker.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,6 +38,7 @@ pub struct DesktopEntry {
 
 impl DesktopEntry {
     /// Whether the entry should appear when the current desktop is unknown.
+    #[cfg(test)]
     pub fn is_launchable(&self) -> bool {
         self.is_launchable_for_desktop(None)
     }
@@ -389,6 +388,7 @@ pub fn split_exec(exec: &str) -> Vec<String> {
 }
 
 /// Replace field codes in an Exec line with the given arguments.
+#[cfg(test)]
 pub fn build_exec(exec: &str, args: &[String]) -> String {
     expand_exec(parse_exec(exec), args, None).join(" ")
 }
@@ -615,6 +615,7 @@ impl IconResolver {
     }
 }
 
+#[cfg(test)]
 fn resolve_icon_path_in(
     icon: &str,
     data_dirs: &[PathBuf],

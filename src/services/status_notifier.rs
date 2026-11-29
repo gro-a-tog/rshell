@@ -1,6 +1,4 @@
 //! StatusNotifierWatcher service for the system tray.
-//!
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -394,24 +392,11 @@ fn menu_proxy<'a>(
     .map_err(|e| e.to_string())
 }
 
-/// Activate one tray item on the session bus.
-pub fn activate_item(bus_name: &str) -> Result<(), String> {
-    let conn = Connection::session().map_err(|error| error.to_string())?;
-    activate_item_with(&conn, bus_name)
-}
-
-/// Activate one tray item using an existing connection.
+/// Activate one StatusNotifierItem using an explicit service and object path.
 ///
 /// Newer items publish `Activate()` without arguments. Older items publish
 /// `Activate(x, y)`. The call tries the new form first and falls back to the
 /// old form when the item rejects it.
-pub fn activate_item_with(conn: &Connection, service: &str) -> Result<(), String> {
-    let (bus_name, object_path) = parse_service_and_path(service);
-    let identity = TrayItemIdentity::new(bus_name, object_path);
-    activate_item_with_identity(conn, &identity)
-}
-
-/// Activate one StatusNotifierItem using an explicit service and object path.
 pub fn activate_item_with_identity(
     conn: &Connection,
     identity: &TrayItemIdentity,
@@ -447,11 +432,6 @@ pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::T
     entry.menu_only = item.menu_only;
     entry.visible = item.is_visible();
     entry
-}
-
-/// Read a string property from a raw value.
-pub fn value_as_string(value: &Value<'_>) -> Option<String> {
-    value.downcast_ref::<String>().ok()
 }
 
 #[cfg(test)]
@@ -795,20 +775,19 @@ mod dbus_tests {
             .cmd_tx
             .send(TrayCommand::Activate(identity.clone()))
             .expect("send tray activation");
-        let activated = loop {
+        loop {
             match worker
                 .result_rx
                 .recv_timeout(Duration::from_secs(2))
                 .expect("wait for tray activation")
             {
-                TrayResult::Activated(identity) => break identity,
-                TrayResult::ActivateFailed(identity, error) => {
+                TrayResult::Activated => break,
+                TrayResult::ActivateFailed(error) => {
                     panic!("activate {identity:?}: {error}");
                 }
                 _ => {}
             }
-        };
-        assert_eq!(activated, identity);
+        }
         assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
 
         drop(item_conn);

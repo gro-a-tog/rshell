@@ -1,6 +1,4 @@
 //! Battery adapter: reads power supply state from sysfs.
-//!
-#![allow(dead_code)]
 
 use std::fs;
 use std::path::Path;
@@ -88,6 +86,7 @@ fn read_time_remaining(path: &Path, capacity: u8) -> Option<u64> {
 pub type SharedBackend = Arc<dyn BatteryBackend>;
 
 /// Read the first available battery.
+#[cfg(test)]
 pub fn read() -> Option<BatteryReading> {
     read_with(&SysfsBackend)
 }

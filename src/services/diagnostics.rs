@@ -178,9 +178,6 @@ pub fn action_label(action: &Action) -> String {
     match action {
         Action::FocusWorkspace(id) => format!("Focus workspace {id}"),
         Action::ActivateWindow(id) => format!("Activate window {}", id.as_str()),
-        Action::ToggleFloat(id) => format!("Toggle floating mode for workspace {id}"),
-        Action::ActivateNotification(id) => format!("Activate notification {id}"),
-        Action::DismissNotification(id) => format!("Dismiss notification {id}"),
     }
 }
 
