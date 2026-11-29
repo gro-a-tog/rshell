@@ -198,9 +198,17 @@ impl CaptureTestApp {
             loop {
                 cx.background_executor().timer(STATUS_POLL_INTERVAL).await;
 
-                while let Ok(frame) = frames.try_recv() {
+                for _ in 0..FRAME_QUEUE_CAPACITY {
+                    let Ok(frame) = frames.try_recv() else {
+                        break;
+                    };
+                    let metadata = (frame.dropped_frames, frame.width, frame.height);
+                    let image = cx
+                        .background_executor()
+                        .spawn(async move { frame_to_render_image(&frame) })
+                        .await;
                     if entity
-                        .update(cx, |app, cx| app.accept_frame(frame, cx))
+                        .update(cx, |app, cx| app.accept_frame(metadata, image, cx))
                         .is_err()
                     {
                         return;
@@ -236,18 +244,23 @@ impl CaptureTestApp {
         }
     }
 
-    fn accept_frame(&mut self, frame: CapturedFrame, cx: &mut Context<Self>) {
-        self.dropped_frames += frame.dropped_frames;
-        match frame_to_render_image(&frame) {
+    fn accept_frame(
+        &mut self,
+        (dropped, width, height): (u64, u32, u32),
+        image: Result<Arc<gpui_kit::RenderImage>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropped_frames += dropped;
+        match image {
             Ok(image) => {
                 if let Some(previous) = self.image.replace(Arc::clone(&image)) {
                     cx.drop_image(previous, None);
                 }
                 self.frame_count += 1;
-                self.last_size = Some((frame.width, frame.height));
+                self.last_size = Some((width, height));
                 self.status = format!(
                     "Live frame {} received ({}x{}, dropped {})",
-                    self.frame_count, frame.width, frame.height, self.dropped_frames
+                    self.frame_count, width, height, self.dropped_frames
                 );
                 self.received_frame.store(true, Ordering::Release);
                 eprintln!("rshell capture test: {}", self.status);

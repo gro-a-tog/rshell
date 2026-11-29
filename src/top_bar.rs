@@ -496,46 +496,42 @@ pub fn truncate_title(title: &str) -> String {
     }
 }
 
-/// The current local time as `HH:MM`.
-pub fn current_time() -> String {
-    current_time_with(crate::services::shell_config::ClockFormat::TwentyFourHour)
+pub fn format_time(
+    now: chrono::DateTime<chrono::Local>,
+    format: crate::services::shell_config::ClockFormat,
+) -> String {
+    let pattern = match format {
+        crate::services::shell_config::ClockFormat::TwentyFourHour => "%H:%M",
+        crate::services::shell_config::ClockFormat::TwelveHour => "%I:%M %p",
+    };
+    now.format(pattern).to_string()
 }
 
-/// The current local time in the requested format.
-pub fn current_time_with(format: crate::services::shell_config::ClockFormat) -> String {
-    match format {
-        crate::services::shell_config::ClockFormat::TwentyFourHour => {
-            chrono::Local::now().format("%H:%M").to_string()
-        }
-        crate::services::shell_config::ClockFormat::TwelveHour => {
-            chrono::Local::now().format("%I:%M %p").to_string()
-        }
-    }
+pub fn format_date(
+    now: chrono::DateTime<chrono::Local>,
+    display: crate::services::shell_config::DateDisplay,
+) -> Option<String> {
+    let pattern = match display {
+        crate::services::shell_config::DateDisplay::Hidden => return None,
+        crate::services::shell_config::DateDisplay::Short => "%a %b %d",
+        crate::services::shell_config::DateDisplay::Long => "%A, %B %d",
+    };
+    Some(now.format(pattern).to_string())
 }
 
-/// The current local date in the requested display mode.
-pub fn current_date(display: crate::services::shell_config::DateDisplay) -> Option<String> {
-    match display {
-        crate::services::shell_config::DateDisplay::Hidden => None,
-        crate::services::shell_config::DateDisplay::Short => {
-            Some(chrono::Local::now().format("%a %b %d").to_string())
-        }
-        crate::services::shell_config::DateDisplay::Long => {
-            Some(chrono::Local::now().format("%A, %B %d").to_string())
-        }
-    }
+/// Wait for the next minute and sample local time on the background executor.
+pub async fn sample_next_minute(
+    clock: chrono::DateTime<chrono::Local>,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> chrono::DateTime<chrono::Local> {
+    executor.timer(seconds_until_next_minute(clock)).await;
+    executor.spawn(async { chrono::Local::now() }).await
 }
 
 /// How long the clock waits before the next minute boundary.
-pub fn seconds_until_next_minute() -> Duration {
-    let now = chrono::Local::now();
-    let seconds = now
-        .format("%S")
-        .to_string()
-        .parse::<u64>()
-        .unwrap_or(0)
-        .min(59);
-    seconds_until_next_minute_from_second(seconds)
+fn seconds_until_next_minute(now: chrono::DateTime<chrono::Local>) -> Duration {
+    use chrono::Timelike;
+    seconds_until_next_minute_from_second(u64::from(now.second()))
 }
 
 /// Compute the delay from one second inside a minute to the next minute.
@@ -584,7 +580,7 @@ mod tests {
 
     #[test]
     fn clock_waits_at_most_one_minute() {
-        let delay = seconds_until_next_minute();
+        let delay = seconds_until_next_minute(chrono::Local::now());
         assert!(delay <= Duration::from_secs(60));
         assert!(delay >= Duration::from_secs(1));
     }
@@ -610,7 +606,7 @@ mod tests {
 
     #[test]
     fn clock_text_has_two_parts() {
-        let time = current_time();
+        let time = format_time(chrono::Local::now(), Default::default());
         let parts: Vec<&str> = time.split(':').collect();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].len(), 2);

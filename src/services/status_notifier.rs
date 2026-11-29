@@ -444,7 +444,6 @@ pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::T
         entry.tooltip = Some(item.id.clone());
     }
     entry.icon_path = item.icon_path.clone();
-    entry.pixmap = item.pixmap.clone();
     entry.menu_only = item.menu_only;
     entry.visible = item.is_visible();
     entry
@@ -778,9 +777,11 @@ mod dbus_tests {
             assert!(!remaining.is_zero(), "timed out waiting for tray items");
             match worker.result_rx.recv_timeout(remaining) {
                 Ok(TrayResult::Items(items)) => {
-                    if let Some(item) = items.iter().find(|item| item.object_path == "/CustomItem")
+                    if let Some(item) = items
+                        .iter()
+                        .find(|item| item.entry.object_path == "/CustomItem")
                     {
-                        break to_tray_entry(item).identity();
+                        break item.entry.identity();
                     }
                 }
                 Ok(_) => {}

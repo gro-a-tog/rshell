@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use gpui_kit::{Pixels, Point};
 use uuid::Uuid;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
@@ -38,19 +39,46 @@ pub struct Placement {
     pub height: i32,
 }
 
-pub type Rectangle = (i32, i32, i32, i32);
-type PendingRegion = Arc<Mutex<Option<Vec<Rectangle>>>>;
+type Rectangle = (i32, i32, i32, i32);
+type PendingMask = Arc<Mutex<Option<Mask>>>;
+
+#[derive(Clone, PartialEq)]
+pub enum Mask {
+    Empty,
+    Outline(Vec<Point<Pixels>>),
+    Rounded { top: i32, height: i32, radius: i32 },
+}
+
+impl Mask {
+    fn rectangles(self, placement: Placement) -> Vec<Rectangle> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Outline(points) => mask_rectangles(&points, placement.width, placement.height),
+            Self::Rounded {
+                top,
+                height,
+                radius,
+            } => {
+                let mut rectangles = Vec::new();
+                rounded_region(placement.width, height, radius, |x, y, w, h| {
+                    rectangles.push((x, y + top, w, h));
+                });
+                rectangles
+            }
+        }
+    }
+}
 
 pub struct PopupBlur {
     control: UnixStream,
-    pending: PendingRegion,
+    pending: PendingMask,
 }
 
 impl PopupBlur {
     pub fn start(placement: Placement) -> std::io::Result<Self> {
         let (control, worker) = UnixStream::pair()?;
         control.set_nonblocking(true)?;
-        let pending = PendingRegion::default();
+        let pending = PendingMask::default();
         let worker_pending = pending.clone();
         std::thread::Builder::new()
             .name("rshell-popup-blur".to_owned())
@@ -62,9 +90,9 @@ impl PopupBlur {
         Ok(Self { control, pending })
     }
 
-    pub fn set_region(&self, region: Vec<Rectangle>) {
+    pub fn set_mask(&self, mask: Mask) {
         // Keep the latest mask if the compositor falls behind the animation.
-        *self.pending.lock().unwrap() = Some(region);
+        *self.pending.lock().unwrap() = Some(mask);
         let _ = (&self.control).write(&[1]);
     }
 }
@@ -88,7 +116,7 @@ struct Surface {
 fn run(
     control: UnixStream,
     placement: Placement,
-    pending: PendingRegion,
+    pending: PendingMask,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Blur>(&connection)?;
@@ -141,32 +169,73 @@ fn run(
     let effect = manager.get_background_effect(&surface, &qh, ());
     surface.commit();
 
+    let mut current = Vec::new();
     run_with_control(&mut queue, &mut state, control, |control| {
         let mut signals = [0; 64];
         if !matches!(control.read(&mut signals), Ok(count) if count > 0) {
             return false;
         }
-        if let Some(rectangles) = pending.lock().unwrap().take()
+        let mask = pending.lock().unwrap().take();
+        if let Some(mask) = mask
             && surface.is_alive()
         {
-            let region = compositor.create_region(&qh, ());
-            for (x, y, w, h) in rectangles {
-                region.add(x, y, w, h);
+            let rectangles = mask.rectangles(placement);
+            if rectangles != current {
+                let region = compositor.create_region(&qh, ());
+                for &(x, y, w, h) in &rectangles {
+                    region.add(x, y, w, h);
+                }
+                effect.set_blur_region(Some(&region));
+                region.destroy();
+                surface.commit();
+                current = rectangles;
             }
-            effect.set_blur_region(Some(&region));
-            region.destroy();
-            surface.commit();
         }
         true
     })
 }
 
-pub fn rounded_region(
+pub(crate) fn mask_rectangles(
+    outline: &[Point<Pixels>],
     width: i32,
     height: i32,
-    radius: i32,
-    mut add: impl FnMut(i32, i32, i32, i32),
-) {
+) -> Vec<Rectangle> {
+    let mut rectangles: Vec<Rectangle> = Vec::new();
+    let mut intersections = Vec::new();
+    let edges = outline.iter().zip(outline.iter().cycle().skip(1));
+    for row in 0..height {
+        let y = row as f32 + 0.5;
+        intersections.clear();
+        for (a, b) in edges.clone() {
+            let ay = f32::from(a.y);
+            let by = f32::from(b.y);
+            if (ay <= y && y < by) || (by <= y && y < ay) {
+                let x = f32::from(a.x) + f32::from(b.x - a.x) * ((y - ay) / (by - ay));
+                intersections.push(x);
+            }
+        }
+        intersections.sort_unstable_by(f32::total_cmp);
+        for span in intersections.as_chunks::<2>().0 {
+            let left = (span[0].ceil() as i32).clamp(0, width);
+            let right = (span[1].floor() as i32).clamp(0, width);
+            if right <= left {
+                continue;
+            }
+            if let Some((x, top, w, h)) = rectangles.last_mut()
+                && *x == left
+                && *w == right - left
+                && *top + *h == row
+            {
+                *h += 1;
+            } else {
+                rectangles.push((left, row, right - left, 1));
+            }
+        }
+    }
+    rectangles
+}
+
+fn rounded_region(width: i32, height: i32, radius: i32, mut add: impl FnMut(i32, i32, i32, i32)) {
     let radius = radius.max(0).min(width / 2).min(height / 2);
     for row in 0..radius {
         let y = f64::from(radius - row) - 0.5;

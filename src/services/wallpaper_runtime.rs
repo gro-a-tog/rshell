@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 #![allow(unused_imports)]
 //!
-//! Pure Rust state (no GPUI). The worker runs on a background thread;
+//! The worker decodes images and prepares render data on a background thread;
 //! results are published through a channel and consumed on the UI thread.
 //!
 //! Apply is transactional: candidate settings and the first decode happen
@@ -40,7 +40,7 @@ enum WorkItem {
 #[derive(Clone, Debug)]
 pub struct DecodedWallpaper {
     pub path: String,
-    pub bytes: Vec<u8>,
+    pub render_image: std::sync::Arc<gpui_kit::RenderImage>,
     pub width: u32,
     pub height: u32,
     pub accent: Option<crate::theme::Color>,
@@ -167,15 +167,12 @@ impl WallpaperRuntime {
         match image::open(p) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
+                let wallpaper = match prepare_wallpaper(path.to_owned(), rgba) {
+                    Ok(wallpaper) => wallpaper,
+                    Err(error) => return ApplyResult::Failure(error),
+                };
                 ApplyResult::Success {
-                    wallpaper: DecodedWallpaper {
-                        path: path.to_owned(),
-                        accent: wallpaper_accent(rgba.as_raw()),
-                        bytes: rgba.into_raw(),
-                        width: w,
-                        height: h,
-                    },
+                    wallpaper,
                     settings: settings.clone(),
                     images: Vec::new(),
                 }
@@ -199,16 +196,15 @@ impl WallpaperRuntime {
                     let pp = std::path::Path::new(first);
                     match image::open(pp) {
                         Ok(img) => {
-                            let rgba = img.to_rgba8();
-                            let (w, h) = rgba.dimensions();
+                            let wallpaper = match prepare_wallpaper(
+                                first.to_string_lossy().into_owned(),
+                                img.to_rgba8(),
+                            ) {
+                                Ok(wallpaper) => wallpaper,
+                                Err(error) => return ApplyResult::Failure(error),
+                            };
                             ApplyResult::Success {
-                                wallpaper: DecodedWallpaper {
-                                    path: first.to_string_lossy().to_string(),
-                                    accent: wallpaper_accent(rgba.as_raw()),
-                                    bytes: rgba.into_raw(),
-                                    width: w,
-                                    height: h,
-                                },
+                                wallpaper,
                                 settings: settings.clone(),
                                 images: images
                                     .iter()
@@ -419,11 +415,6 @@ impl WallpaperRuntime {
         self.set_slideshow_paused(!self.slideshow_paused)
     }
 
-    /// Save current accepted settings to disk.
-    pub fn save(&self) -> Result<(), String> {
-        crate::services::wallpaper::save_settings(&self.accepted.settings)
-    }
-
     /// Get the current accepted settings.
     pub fn settings(&self) -> &WallpaperSettings {
         &self.accepted.settings
@@ -435,34 +426,28 @@ impl WallpaperRuntime {
     }
 }
 
-/// Convert a decoded wallpaper (RGBA bytes) to a GPUI RenderImage.
-/// The decoder emits standard RGBA (R, G, B, A in memory).
-pub fn wallpaper_to_render_image(
-    wallpaper: &DecodedWallpaper,
-) -> Result<std::sync::Arc<gpui_kit::RenderImage>, String> {
-    use image::RgbaImage;
-    let row_bytes = (wallpaper.width as usize)
-        .checked_mul(4)
-        .ok_or_else(|| "row size overflow".to_owned())?;
-    let expected = row_bytes
-        .checked_mul(wallpaper.height as usize)
-        .ok_or_else(|| "image size overflow".to_owned())?;
-    if wallpaper.bytes.len() < expected {
-        return Err(format!(
-            "wallpaper contains {} bytes, but {expected} bytes are required",
-            wallpaper.bytes.len()
-        ));
+fn prepare_wallpaper(
+    path: String,
+    mut pixels: image::RgbaImage,
+) -> Result<DecodedWallpaper, String> {
+    let (width, height) = pixels.dimensions();
+    if width == 0 || height == 0 {
+        return Err("wallpaper is empty".to_owned());
     }
+    let accent = wallpaper_accent(pixels.as_raw());
     // GPUI uploads render image bytes as BGRA.
-    let mut pixels = wallpaper.bytes[..expected].to_vec();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
     }
-    let image = RgbaImage::from_raw(wallpaper.width, wallpaper.height, pixels)
-        .ok_or_else(|| "failed to construct render image".to_owned())?;
-    Ok(std::sync::Arc::new(gpui_kit::RenderImage::new(vec![
-        image::Frame::new(image),
-    ])))
+    Ok(DecodedWallpaper {
+        path,
+        render_image: std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(
+            pixels,
+        )])),
+        width,
+        height,
+        accent,
+    })
 }
 
 #[cfg(test)]
@@ -551,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_to_render_image_converts_non_gray_pixel() {
+    fn wallpaper_preparation_converts_non_gray_pixels() {
         // Create a 2x2 image with non-gray pixels (red and blue).
         let mut bytes = vec![0u8; 2 * 2 * 4];
         // Pixel (0,0) = red (255, 0, 0, 255)
@@ -560,36 +545,18 @@ mod tests {
         // Pixel (1,0) = blue (0, 0, 255, 255)
         bytes[4 + 2] = 255;
         bytes[4 + 3] = 255;
-        let wallpaper = DecodedWallpaper {
-            path: "/tmp/test.png".to_owned(),
-            bytes: bytes.clone(),
-            width: 2,
-            height: 2,
-            accent: None,
-        };
-        let result = wallpaper_to_render_image(&wallpaper);
-        assert!(
-            result.is_ok(),
-            "conversion should succeed for valid RGBA data"
-        );
-        // Verify the render image was created with correct pixel data.
-        let render_image = result.unwrap();
+        let pixels = image::RgbaImage::from_raw(2, 2, bytes).unwrap();
+        let render_image = prepare_wallpaper("/tmp/test.png".into(), pixels)
+            .unwrap()
+            .render_image;
         let bytes = render_image.as_bytes(0).expect("should have frame bytes");
         assert_eq!(&bytes[..4], &[0, 0, 255, 255], "red pixel in BGRA");
         assert_eq!(&bytes[4..8], &[255, 0, 0, 255], "blue pixel in BGRA");
     }
 
     #[test]
-    fn wallpaper_to_render_image_rejects_short_data() {
-        let wallpaper = DecodedWallpaper {
-            path: "/tmp/test.png".to_owned(),
-            bytes: vec![0u8; 4], // too short for 2x2
-            width: 2,
-            height: 2,
-            accent: None,
-        };
-        let result = wallpaper_to_render_image(&wallpaper);
-        assert!(result.is_err(), "conversion should fail for short data");
+    fn wallpaper_preparation_rejects_empty_images() {
+        assert!(prepare_wallpaper("/tmp/test.png".into(), image::RgbaImage::new(0, 0)).is_err());
     }
 
     #[test]

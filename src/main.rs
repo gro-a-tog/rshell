@@ -151,9 +151,6 @@ fn main() {
     let capture_failed = Arc::new(AtomicBool::new(false));
     let capture_received_frame = Arc::new(AtomicBool::new(false));
 
-    let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
-    let mono_font = system_font("monospace");
-
     gpui_kit::application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit::assets::AllAssets)
@@ -166,20 +163,10 @@ fn main() {
                 gpui_kit::init(cx);
                 // Meniscus uses light materials, including the GPUI text editors.
                 gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
-                let installed = cx.text_system().all_font_names();
-                gpui_kit::component::Theme::update(cx, |theme| {
-                    if let Some(font) = ui_font.filter(|font| installed.contains(font)) {
-                        theme.font_family = font.into();
-                    }
-                    if let Some(font) = mono_font.filter(|font| installed.contains(font)) {
-                        theme.mono_font_family = font.into();
-                    }
-                });
-
-                match mode {
+                let open_mode = move |cx: &mut gpui_kit::App, clock| match mode {
                     RunMode::Greeter => {
                         if let Some(config) = greeter
-                            && let Err(error) = greeter::open(config, cx)
+                            && let Err(error) = greeter::open(config, clock, cx)
                         {
                             eprintln!("rshell greeter: {error}");
                             greeter_failed.set(true);
@@ -202,18 +189,7 @@ fn main() {
                         }
                         app::open_shell(cx, cmd_rx);
                     }
-                    RunMode::SmokeTest => {
-                        app::open_smoke_window(cx);
-                        eprintln!("rshell smoke test: window opened");
-                        cx.spawn(async move |cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_secs(smoke_test_seconds))
-                                .await;
-                            eprintln!("rshell smoke test: requesting shutdown");
-                            cx.update(|cx| cx.quit());
-                        })
-                        .detach();
-                    }
+                    RunMode::SmokeTest => app::open_smoke_window(cx, smoke_test_seconds),
                     RunMode::LayerShellTest => {
                         match layer_shell::open(cx) {
                             Ok(()) => {
@@ -280,7 +256,29 @@ fn main() {
                             }
                         }
                     }
-                }
+                };
+                let text_system = Arc::clone(cx.text_system());
+                cx.spawn(async move |cx| {
+                    let (ui_font, mono_font, installed, clock) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
+                            let mono_font = system_font("monospace");
+                            (ui_font, mono_font, text_system.all_font_names(), chrono::Local::now())
+                        })
+                        .await;
+                    cx.update(move |cx| {
+                        gpui_kit::component::Theme::update(cx, |theme| {
+                            if let Some(font) = ui_font.filter(|font| installed.contains(font)) {
+                                theme.font_family = font.into();
+                            }
+                            if let Some(font) = mono_font.filter(|font| installed.contains(font)) {
+                                theme.mono_font_family = font.into();
+                            }
+                        });
+                        open_mode(cx, clock);
+                    });
+                }).detach();
             }
         });
 

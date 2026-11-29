@@ -459,7 +459,7 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .children(show_value.then_some(label))
         })
         .collect::<Vec<_>>();
-    let date = top_bar::current_date(shell.shell_config.shell.date_display);
+    let date = shell.date(shell.shell_config.shell.date_display);
     let (network_symbol, network_label) = network_indicator(&shell.network_status);
     let control = materials::control("system-menu", tokens, ControlState::Resting)
         .gap_2()
@@ -544,7 +544,7 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(shell.time().to_owned())
+                .child(shell.time())
                 .children(date),
         );
     emerge::bar_trigger(
@@ -1540,7 +1540,7 @@ impl Render for SystemMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
         let tokens = shell.tokens().clone();
-        let time = shell.time().to_owned();
+        let time = shell.time();
         let unread = shell.notification_unread_count();
         let showing_tray = shell.tray_menu.is_some();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
@@ -1696,9 +1696,11 @@ impl Render for SystemMenu {
                             .gap_2()
                             .text_color(secondary)
                             .child(icon(IconName::Calendar, secondary))
-                            .children(top_bar::current_date(
-                                crate::services::shell_config::DateDisplay::Long,
-                            )),
+                            .children(
+                                self.shell
+                                    .read(cx)
+                                    .date(crate::services::shell_config::DateDisplay::Long),
+                            ),
                     )
                     .children(show_volume.then(|| self.row(Control::Volume, None, &tokens, cx)))
                     .children(

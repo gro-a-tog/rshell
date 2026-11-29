@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui_kit::assets::IconName;
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 
 const TILE_WIDTH: u32 = 44;
 const DOCK_HEIGHT: f32 = 60.;
@@ -47,12 +47,11 @@ impl EdgeReveal {
 }
 
 impl ShellApp {
-    pub(super) fn sync_dock(&mut self, mode_dir: &Path, cx: &mut Context<Self>) {
+    pub(super) fn sync_dock(&mut self, workspace_enabled: bool, cx: &mut Context<Self>) {
         let config = &self.shell_config.shell;
-        let workspace = self.state().active_workspace();
         let placement = if config.show_dock
             && self.availability.command_session().is_some()
-            && workspace.is_some_and(|id| mode_dir.join(id.value().to_string()).is_file())
+            && workspace_enabled
         {
             let apps = self.dock_apps.len().min(config.dock_max_items as usize);
             let tiles = (apps + usize::from(config.show_launcher)) as u32;

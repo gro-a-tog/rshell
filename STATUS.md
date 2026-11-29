@@ -45,7 +45,18 @@ The shell is implemented in small, independently verified slices. Offline checks
 ## Follow-up
 
 - Evaluate whether rshell should expose Night Light schedule and temperature settings. Decide how changes would persist and who would own the configuration before adding controls.
-- Audit synchronous work across rshell. Identify what can run asynchronously or on a worker, starting with UI-thread I/O and expensive processing. Keep synchronous work where ordering, thread ownership, or measured cost requires it.
+## UI thread audit
+
+| Path | Execution |
+|---|---|
+| Font discovery, local clock sampling, shell and wallpaper configuration reads, float-workspace marker checks | Background executor. The UI uses the results after they return. |
+| Wallpaper scan, decode, accent extraction, pixel conversion, and settings writes | Background workers. Outputs share a prepared image. Writes run in order and report completion for the matching Settings request. |
+| Tray discovery, icon lookup, and pixmap preparation | Tray worker. The UI registers entries and hands prepared pixmaps to GPUI. |
+| Capture and pixel conversion for Overview, workspace drag, and capture tests | Capture workers and the background executor. The UI publishes finished images. |
+| Hyprland IPC, device and sensor reads, systemd and D-Bus calls, desktop entry discovery, and command socket I/O | Existing workers. The UI queues commands and applies results in order. |
+| Popup blur rasterization | The blur worker converts the latest outline to Wayland region rectangles. |
+| Layout, input handling, entity changes, and window and GPU operations | GPUI thread. Event handlers work from cached state. Shared notification state uses short in-memory lock scopes. |
+| CLI socket round trip and command worker join | CLI process or shutdown after the event loop. These waits preserve command replies and socket cleanup. |
 
 ## Offline verification
 

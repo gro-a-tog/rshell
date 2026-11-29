@@ -6,11 +6,14 @@
 
 #![allow(dead_code)]
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, Sender},
+};
 use std::time::Duration;
 
-use crate::services::status_notifier::{NotifierItem, StatusNotifier};
-use crate::services::tray_dock_state::TrayItemIdentity;
+use crate::services::status_notifier::{NotifierItem, StatusNotifier, to_tray_entry};
+use crate::services::tray_dock_state::{TrayEntry, TrayItemIdentity};
 
 /// How long the worker waits before it scans the bus again.
 const SCAN_INTERVAL: Duration = Duration::from_millis(500);
@@ -33,12 +36,30 @@ pub enum TrayResult {
         owns_service: bool,
     },
     /// The confirmed tray items after a scan.
-    Items(Vec<NotifierItem>),
+    Items(Vec<TrayItem>),
     /// The item service confirmed the activation.
     Activated(TrayItemIdentity),
     Menu(u64, Result<Vec<super::status_notifier::MenuItem>, String>),
     /// The activation failed.
     ActivateFailed(TrayItemIdentity, String),
+}
+
+/// Tray state with ready-to-upload pixmap data.
+#[derive(Clone, Debug)]
+pub struct TrayItem {
+    pub entry: TrayEntry,
+    pub image: Option<Arc<gpui_kit::RenderImage>>,
+}
+
+impl From<NotifierItem> for TrayItem {
+    fn from(item: NotifierItem) -> Self {
+        let entry = to_tray_entry(&item);
+        let image = item
+            .pixmap
+            .and_then(|(width, height, bytes)| image::RgbaImage::from_raw(width, height, bytes))
+            .map(|pixels| Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(pixels)])));
+        Self { entry, image }
+    }
 }
 
 /// Tray worker.
@@ -91,6 +112,7 @@ impl TrayWorker {
                             let items = notifier.items();
                             if items != previous {
                                 previous.clone_from(&items);
+                                let items = items.into_iter().map(TrayItem::from).collect();
                                 if result_tx.send(TrayResult::Items(items)).is_err() {
                                     break;
                                 }

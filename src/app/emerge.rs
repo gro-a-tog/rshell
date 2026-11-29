@@ -12,9 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::services::popup_blur::{
-    Placement as BlurPlacement, PopupBlur, Rectangle, rounded_region,
-};
+use crate::services::popup_blur::{Mask as BlurMask, Placement as BlurPlacement, PopupBlur};
 use crate::theme::{MaterialType, Tokens, materials};
 
 const OPEN_MS: f32 = 370.;
@@ -215,7 +213,7 @@ pub(super) struct Emerge {
     input_size: Option<(Size<Pixels>, Size<Pixels>)>,
     size_limit: Option<Size<Pixels>>,
     blur_origin: Option<(uuid::Uuid, Point<Pixels>)>,
-    blur: Option<(BlurPlacement, PopupBlur, Vec<Rectangle>)>,
+    blur: Option<(BlurPlacement, PopupBlur, BlurMask)>,
 }
 
 /// Includes the transparent space that joins the button to the panel.
@@ -544,25 +542,25 @@ impl Emerge {
         {
             self.blur = PopupBlur::start(placement)
                 .ok()
-                .map(|blur| (placement, blur, Vec::new()));
+                .map(|blur| (placement, blur, BlurMask::Empty));
         }
         let Some((_, blur, current)) = &mut self.blur else {
             return;
         };
-        let mut region = Vec::new();
-        if let Some(outline) = outline {
-            region = mask_rectangles(outline, placement.width, placement.height);
+        let mask = if let Some(outline) = outline {
+            BlurMask::Outline(outline.to_vec())
         } else if progress > 0. {
-            let top = f32::from(inset) as i32;
-            let height = f32::from(size.height - self.top_inset) as i32;
-            let radius = materials::radius(MaterialType::Frost, tokens) as i32;
-            rounded_region(placement.width, height, radius, |x, y, w, h| {
-                region.push((x, y + top, w, h));
-            });
-        }
-        if *current != region {
-            current.clone_from(&region);
-            blur.set_region(region);
+            BlurMask::Rounded {
+                top: f32::from(inset) as i32,
+                height: f32::from(size.height - self.top_inset) as i32,
+                radius: materials::radius(MaterialType::Frost, tokens) as i32,
+            }
+        } else {
+            BlurMask::Empty
+        };
+        if *current != mask {
+            current.clone_from(&mask);
+            blur.set_mask(mask);
         }
     }
 
@@ -808,41 +806,6 @@ impl Outline {
     }
 }
 
-fn mask_rectangles(outline: &[Point<Pixels>], width: i32, height: i32) -> Vec<Rectangle> {
-    let mut rectangles: Vec<Rectangle> = Vec::new();
-    let mut intersections = Vec::new();
-    let edges = outline.iter().zip(outline.iter().cycle().skip(1));
-    for row in 0..height {
-        let y = row as f32 + 0.5;
-        intersections.clear();
-        for (a, b) in edges.clone() {
-            let ay = f32::from(a.y);
-            let by = f32::from(b.y);
-            if (ay <= y && y < by) || (by <= y && y < ay) {
-                intersections.push(lerp(f32::from(a.x), f32::from(b.x), (y - ay) / (by - ay)));
-            }
-        }
-        intersections.sort_unstable_by(f32::total_cmp);
-        for span in intersections.as_chunks::<2>().0 {
-            let left = (span[0].ceil() as i32).clamp(0, width);
-            let right = (span[1].floor() as i32).clamp(0, width);
-            if right <= left {
-                continue;
-            }
-            if let Some((x, top, w, h)) = rectangles.last_mut()
-                && *x == left
-                && *w == right - left
-                && *top + *h == row
-            {
-                *h += 1;
-            } else {
-                rectangles.push((left, row, right - left, 1));
-            }
-        }
-    }
-    rectangles
-}
-
 fn neck_center(x: f32, left: f32, width: f32, inset: f32) -> f32 {
     // Work in local coordinates to keep a zero-width interval valid at
     // fractional screen positions.
@@ -942,7 +905,7 @@ mod tests {
             radius: 12.,
         };
         let outline = blob.outline(Some((50., 0., 1.)), |x, y| point(px(x), px(y)));
-        let mask = mask_rectangles(&outline, 100, 80);
+        let mask = crate::services::popup_blur::mask_rectangles(&outline, 100, 80);
         let covers = |x, y| {
             mask.iter().any(|&(left, top, width, height)| {
                 x >= left && y >= top && x < left + width && y < top + height

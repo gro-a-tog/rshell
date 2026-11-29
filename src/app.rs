@@ -152,7 +152,7 @@ pub struct ShellApp {
     status: ConnectionStatus,
     availability: SessionAvailability,
     generation: SessionGeneration,
-    time: String,
+    clock: chrono::DateTime<chrono::Local>,
     overview: OverviewCoordinator,
     capture_controller: Option<CaptureController>,
     overview_panel: Option<AnyWindowHandle>,
@@ -178,9 +178,9 @@ pub struct ShellApp {
     /// The pending clipboard history window request, if any.
     clipboard_window_request: Option<DeferredWindowRequest>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
-    /// Whether the current wallpaper apply was initiated by the user (via
-    /// Settings). Only user applies persist and update Settings status.
-    wallpaper_user_apply_pending: bool,
+    /// The latest user wallpaper request. Save results use its generation to
+    /// avoid clearing the status of a newer request.
+    wallpaper_user_apply_generation: Option<u64>,
     brightness_level: Option<u8>,
     display_brightness: std::collections::BTreeMap<
         String,
@@ -284,11 +284,27 @@ pub struct ShellApp {
     _display_subscription: Option<Subscription>,
 }
 
+struct StartupSettings {
+    shell: crate::services::shell_config::ShellConfig,
+    wallpaper: crate::services::wallpaper::WallpaperSettings,
+    clock: chrono::DateTime<chrono::Local>,
+}
+
+impl StartupSettings {
+    fn load() -> Self {
+        Self {
+            shell: crate::services::shell_config::load(),
+            wallpaper: crate::services::wallpaper::load_settings(),
+            clock: chrono::Local::now(),
+        }
+    }
+}
+
 impl ShellApp {
     /// Build the application state and start the background runtime.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>, startup: StartupSettings) -> Self {
+        let shell_config = &startup.shell;
         let mut tokens = Tokens::from_environment();
-        let shell_config = crate::services::shell_config::load();
         // The saved appearance settings win over the environment defaults.
         tokens.preferences = shell_config.appearance.to_preferences();
         let session = Session::start(SessionConfig::from_env());
@@ -319,8 +335,32 @@ impl ShellApp {
                     cx.background_executor()
                         .timer(Duration::from_millis(250))
                         .await;
+                    let Ok((generation, workspace)) = weak.update(cx, |shell, _| {
+                        let workspace = shell.state().active_workspace().filter(|_| {
+                            shell.shell_config.shell.show_dock
+                                && shell.availability.command_session().is_some()
+                        });
+                        (shell.generation, workspace)
+                    }) else {
+                        break;
+                    };
+                    let enabled = if let Some(workspace) = workspace {
+                        let path = mode_dir.join(workspace.value().to_string());
+                        cx.background_executor()
+                            .spawn(async move { path.is_file() })
+                            .await
+                    } else {
+                        false
+                    };
                     if weak
-                        .update(cx, |shell, cx| shell.sync_dock(&mode_dir, cx))
+                        .update(cx, |shell, cx| {
+                            if shell.generation == generation
+                                && (workspace.is_none()
+                                    || shell.state().active_workspace() == workspace)
+                            {
+                                shell.sync_dock(enabled, cx);
+                            }
+                        })
                         .is_err()
                     {
                         break;
@@ -330,17 +370,14 @@ impl ShellApp {
             .detach();
         }
 
-        // The clock belongs to this entity. It wakes up on the next minute
-        // boundary and updates the bar without any other owner.
+        // Sample local time off-thread. Timezone lookup can touch the filesystem.
+        let mut clock = startup.clock;
         cx.spawn(async move |weak, cx| {
             loop {
-                cx.background_executor()
-                    .timer(top_bar::seconds_until_next_minute())
-                    .await;
+                clock = top_bar::sample_next_minute(clock, cx.background_executor()).await;
                 if weak
                     .update(cx, |shell, cx| {
-                        shell.time =
-                            top_bar::current_time_with(shell.shell_config.shell.clock_format);
+                        shell.clock = clock;
                         cx.notify();
                     })
                     .is_err()
@@ -459,8 +496,59 @@ impl ShellApp {
         })
         .detach();
 
-        // Wallpaper completion loop: handles startup load and Apply results.
-        // Replaces per-click detached pollers with one ShellApp-owned path.
+        // Keep saves in order and keep service polling live during disk I/O.
+        let (wallpaper_saves, save_requests) =
+            async_channel::unbounded::<(u64, crate::services::wallpaper::WallpaperSettings)>();
+        let (saved, save_results) = async_channel::unbounded();
+        let mut save_worker = Some(cx.background_executor().spawn(async move {
+            while let Ok((generation, settings)) = save_requests.recv().await {
+                let result = crate::services::wallpaper::save_settings(&settings);
+                let _ = saved.try_send((generation, result));
+            }
+        }));
+        let save_shutdown = wallpaper_saves.clone();
+        cx.on_app_quit(move |_, _| {
+            save_shutdown.close();
+            let worker = save_worker.take();
+            async move {
+                if let Some(worker) = worker {
+                    worker.await;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |weak, cx| {
+            while let Ok((generation, result)) = save_results.recv().await {
+                if weak
+                    .update(cx, |shell, cx| {
+                        if let Err(error) = &result {
+                            shell
+                                .failure_history
+                                .record("Persist wallpaper settings", error.clone());
+                        }
+                        if shell.wallpaper_user_apply_generation == Some(generation)
+                            && let Some(entity) = &shell.settings_entity
+                        {
+                            let message = match result {
+                                Ok(()) => "Applied wallpaper".to_owned(),
+                                Err(error) => format!("Applied but persist failed: {error}"),
+                            };
+                            entity.update(cx, |panel, cx| {
+                                panel.pending = false;
+                                panel.status = Some(message);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |weak, cx| {
             // Startup: start notification D-Bus server on a private thread.
             let _ = weak.update(cx, |shell, _cx| {
@@ -653,16 +741,14 @@ impl ShellApp {
                                 }
                                 crate::services::tray_worker::TrayResult::Items(items) => {
                                     shell.tray_dock.clear_trays();
-                                    shell.tray_images.clear();
-                                    for item in &items {
-                                        if let Some((width, height, bytes)) = &item.pixmap
-                                            && let Some(pixels) = image::RgbaImage::from_raw(*width, *height, bytes.clone())
-                                        {
-                                            shell.tray_images.insert(item.identity(), std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(pixels)])));
+                                    for (_, image) in std::mem::take(&mut shell.tray_images) {
+                                        cx.drop_image(image, None);
+                                    }
+                                    for item in items {
+                                        if let Some(image) = item.image {
+                                            shell.tray_images.insert(item.entry.identity(), image);
                                         }
-                                        shell.tray_dock.register_tray(
-                                            crate::services::status_notifier::to_tray_entry(item),
-                                        );
+                                        shell.tray_dock.register_tray(item.entry);
                                     }
                                     cx.notify();
                                 }
@@ -926,52 +1012,29 @@ impl ShellApp {
                         wallpaper,
                         ..
                     })) => {
-                        // Publish decoded image to background surfaces.
-                        let _ = weak.update(cx, |shell, cx| {
-                            shell.background_image = Some(wallpaper.clone());
+                        let Ok(save) = weak.update(cx, |shell, cx| {
+                            let previous = shell.background_image.replace(wallpaper);
                             shell.sync_wallpaper_accent();
                             shell.reconcile_background_surfaces(cx);
+                            if let Some(previous) = previous {
+                                cx.drop_image(previous.render_image, None);
+                            }
                             cx.notify();
-                        });
-                        // Only persist and report for user-initiated applies.
-                        let is_user_apply = weak
-                            .update(cx, |shell, _| {
-                                let pending = shell.wallpaper_user_apply_pending;
-                                shell.wallpaper_user_apply_pending = false;
-                                pending
+
+                            let generation = shell.wallpaper_runtime.generation;
+                            (shell.wallpaper_user_apply_generation == Some(generation)).then(|| {
+                                (generation, shell.wallpaper_runtime.settings().clone())
                             })
-                            .unwrap_or(false);
-                        if is_user_apply {
-                            // Persist accepted settings.
-                            let save_result = weak
-                                .update(cx, |shell, _| shell.wallpaper_runtime.save())
-                                .unwrap_or(Err("entity gone".to_owned()));
-                            // Update settings panel if open.
-                            let _ = weak.update(cx, |shell, cx| {
-                                if let Err(error) = &save_result {
-                                    shell.failure_history.record(
-                                        "Persist wallpaper settings",
-                                        error.clone(),
-                                    );
-                                }
-                                if let Some(entity) = &shell.settings_entity {
-                                    let msg = match save_result {
-                                        Ok(()) => "Applied wallpaper".to_owned(),
-                                        Err(e) => format!("Applied but persist failed: {e}"),
-                                    };
-                                    entity.update(cx, |panel, cx| {
-                                        panel.pending = false;
-                                        panel.status = Some(msg);
-                                        cx.notify();
-                                    });
-                                }
-                            });
+                        }) else {
+                            break;
+                        };
+                        if let Some(save) = save {
+                            let _ = wallpaper_saves.try_send(save);
                         }
                     }
                     Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
                         eprintln!("rshell: wallpaper apply failed: {msg}");
                         let _ = weak.update(cx, |shell, cx| {
-                            shell.wallpaper_user_apply_pending = false;
                             shell.failure_history
                                 .record("Apply wallpaper", msg.clone());
                             if let Some(entity) = &shell.settings_entity {
@@ -996,17 +1059,15 @@ impl ShellApp {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
-        let wallpaper_settings = crate::services::wallpaper::load_settings();
         let shell_config_runtime =
             crate::services::shell_config::ShellConfigRuntime::new(shell_config.clone());
 
         Self::build_state(
             cx,
             tokens,
-            shell_config,
+            startup,
             shell_config_runtime,
             session,
-            wallpaper_settings,
             preferred_output,
         )
     }
@@ -1026,10 +1087,13 @@ impl ShellApp {
         Self::build_state(
             cx,
             Tokens::built_in(),
-            shell_config,
+            StartupSettings {
+                shell: shell_config,
+                wallpaper: Default::default(),
+                clock: chrono::Local::now(),
+            },
             shell_config_runtime,
             Session::disabled(),
-            crate::services::wallpaper::WallpaperSettings::default(),
             None,
         )
     }
@@ -1038,13 +1102,16 @@ impl ShellApp {
     fn build_state(
         cx: &mut Context<Self>,
         tokens: Tokens,
-        shell_config: crate::services::shell_config::ShellConfig,
+        startup: StartupSettings,
         shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
         session: Session,
-        wallpaper_settings: crate::services::wallpaper::WallpaperSettings,
         preferred_output: Option<String>,
     ) -> Self {
-        let time = top_bar::current_time_with(shell_config.shell.clock_format);
+        let StartupSettings {
+            shell: shell_config,
+            wallpaper: wallpaper_settings,
+            clock,
+        } = startup;
         let offline_mode = session.is_inert();
         let subscription = if offline_mode {
             None
@@ -1062,7 +1129,7 @@ impl ShellApp {
             status: ConnectionStatus::Connecting,
             availability: SessionAvailability::default(),
             generation: SessionGeneration::INITIAL,
-            time,
+            clock,
             overview: OverviewCoordinator::new(),
             capture_controller: None,
             overview_panel: None,
@@ -1088,7 +1155,7 @@ impl ShellApp {
             wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
                 wallpaper_settings,
             ),
-            wallpaper_user_apply_pending: false,
+            wallpaper_user_apply_generation: None,
             brightness_level: None,
             display_brightness: Default::default(),
             keyboard_layout: None,
@@ -1213,8 +1280,12 @@ impl ShellApp {
     }
 
     /// The local wall-clock time as `HH:MM`.
-    pub fn time(&self) -> &str {
-        &self.time
+    pub fn time(&self) -> String {
+        top_bar::format_time(self.clock, self.shell_config.shell.clock_format)
+    }
+
+    fn date(&self, display: crate::services::shell_config::DateDisplay) -> Option<String> {
+        top_bar::format_date(self.clock, display)
     }
 
     /// Whether the overview panel is currently visible.
@@ -2249,7 +2320,6 @@ impl ShellApp {
         match &result {
             crate::services::shell_config::ConfigResult::Accepted(config) => {
                 let appearance = config.appearance;
-                let clock_format = config.shell.clock_format;
                 let bar_output = config.shell.bar_output.clone();
                 let clipboard_enabled = config.shell.clipboard_history;
                 let was_clipboard_enabled = self.shell_config.shell.clipboard_history;
@@ -2263,7 +2333,6 @@ impl ShellApp {
                 if !config.shell.show_weather {
                     self.weather = None;
                 }
-                self.time = top_bar::current_time_with(clock_format);
                 self.preferred_output = bar_output;
                 self.sync_bar_output(cx);
                 if clipboard_enabled && !was_clipboard_enabled {
@@ -2498,8 +2567,9 @@ impl ShellApp {
         path: String,
         fit: crate::services::wallpaper::WallpaperFit,
     ) -> u64 {
-        self.wallpaper_user_apply_pending = true;
-        self.wallpaper_runtime.apply_static_with(path, fit)
+        let generation = self.wallpaper_runtime.apply_static_with(path, fit);
+        self.wallpaper_user_apply_generation = Some(generation);
+        generation
     }
 
     /// Apply slideshow settings (internal, no user flag).
@@ -2524,7 +2594,7 @@ impl ShellApp {
             .apply_slideshow_with(folder, interval, fit, shuffle)
         {
             Ok(generation) => {
-                self.wallpaper_user_apply_pending = true;
+                self.wallpaper_user_apply_generation = Some(generation);
                 Ok(generation)
             }
             Err(error) => {
@@ -3214,10 +3284,10 @@ impl ShellApp {
             })
             .collect();
 
-        // Convert the shared image once.
-        let shared_render_image = self.background_image.as_ref().and_then(|img| {
-            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
-        });
+        let shared_render_image = self
+            .background_image
+            .as_ref()
+            .map(|image| image.render_image.clone());
         let image_size = self
             .background_image
             .as_ref()
@@ -3694,40 +3764,12 @@ impl Render for OverviewPanel {
 
 /// Noninteractive background surface for wallpaper rendering.
 pub struct BackgroundSurface {
-    #[allow(dead_code)]
-    image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     image_size: Option<(u32, u32)>,
     fit: crate::services::wallpaper::WallpaperFit,
 }
 
 impl BackgroundSurface {
-    #[allow(dead_code)]
-    pub fn new(image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>) -> Self {
-        let render_image = image.as_ref().and_then(|img| {
-            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
-        });
-        let image_size = image.as_ref().map(|img| (img.width, img.height));
-        Self {
-            image,
-            render_image,
-            image_size,
-            fit: crate::services::wallpaper::WallpaperFit::Fill,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_image(
-        &mut self,
-        image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
-    ) {
-        self.image = image.clone();
-        self.render_image = image.as_ref().and_then(|img| {
-            crate::services::wallpaper_runtime::wallpaper_to_render_image(img).ok()
-        });
-        self.image_size = image.as_ref().map(|img| (img.width, img.height));
-    }
-
     pub fn set_render_image(
         &mut self,
         render_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
@@ -3747,7 +3789,6 @@ impl BackgroundSurface {
         fit: crate::services::wallpaper::WallpaperFit,
     ) -> Self {
         Self {
-            image: None,
             render_image,
             image_size,
             fit,
@@ -3862,8 +3903,12 @@ pub fn open_shell(
     // The bar surface opens when the compositor reports its outputs. The
     // entity owns that decision, because the snapshot carries the output
     // scale that the layer surface needs.
-    let shell = cx.new(ShellApp::new);
     cx.spawn(async move |cx| {
+        let startup = cx
+            .background_executor()
+            .spawn(async { StartupSettings::load() })
+            .await;
+        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup)));
         while let Ok((command, reply)) = commands.recv().await {
             shell.update(cx, |shell, cx| {
                 shell.dispatch_command_request(&command, reply, cx);
@@ -3874,7 +3919,7 @@ pub fn open_shell(
 }
 
 /// Open the ordinary window. This is the smoke path.
-pub fn open_smoke_window(cx: &mut App) {
+pub fn open_smoke_window(cx: &mut App, seconds: u64) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(960.), px(120.)), cx)),
         titlebar: Some(gpui_kit::TitlebarOptions {
@@ -3885,10 +3930,27 @@ pub fn open_smoke_window(cx: &mut App) {
         ..Default::default()
     };
 
-    if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| cx.new(ShellApp::new)) {
-        eprintln!("failed to open rshell window: {error:#}");
-        std::process::exit(1);
-    }
+    cx.spawn(async move |cx| {
+        let startup = cx
+            .background_executor()
+            .spawn(async { StartupSettings::load() })
+            .await;
+        cx.update(|cx| {
+            if let Err(error) =
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| ShellApp::new(cx, startup)))
+            {
+                eprintln!("failed to open rshell window: {error:#}");
+                std::process::exit(1);
+            }
+        });
+        eprintln!("rshell smoke test: window opened");
+        cx.background_executor()
+            .timer(Duration::from_secs(seconds))
+            .await;
+        eprintln!("rshell smoke test: requesting shutdown");
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// How long an OSD message stays on screen.

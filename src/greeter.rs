@@ -44,7 +44,11 @@ impl Config {
     }
 }
 
-pub(crate) fn open(config: Config, cx: &mut App) -> Result<(), String> {
+pub(crate) fn open(
+    config: Config,
+    clock: chrono::DateTime<chrono::Local>,
+    cx: &mut App,
+) -> Result<(), String> {
     let bounds = Bounds::centered(None, size(px(560.), px(440.)), cx);
     cx.open_window(
         WindowOptions {
@@ -54,9 +58,27 @@ pub(crate) fn open(config: Config, cx: &mut App) -> Result<(), String> {
             ..Default::default()
         },
         |_, cx| {
-            cx.new(|cx| {
+            cx.new(|cx: &mut Context<Greeter>| {
+                cx.spawn(async move |weak, cx| {
+                    let mut clock = clock;
+                    loop {
+                        clock = crate::top_bar::sample_next_minute(clock, cx.background_executor())
+                            .await;
+                        if weak
+                            .update(cx, |greeter, cx| {
+                                greeter.clock = clock;
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 let mut view = Greeter {
                     config,
+                    clock,
                     answer: None,
                     prompt: None,
                     input: None,
@@ -74,6 +96,7 @@ pub(crate) fn open(config: Config, cx: &mut App) -> Result<(), String> {
 
 struct Greeter {
     config: Config,
+    clock: chrono::DateTime<chrono::Local>,
     answer: Option<async_channel::Sender<String>>,
     prompt: Option<(String, bool)>,
     input: Option<Entity<InputState>>,
@@ -157,9 +180,10 @@ impl Render for Greeter {
             .child(
                 div()
                     .text_2xl()
-                    .child(crate::top_bar::current_time_with(Default::default())),
+                    .child(crate::top_bar::format_time(self.clock, Default::default())),
             )
-            .children(crate::top_bar::current_date(
+            .children(crate::top_bar::format_date(
+                self.clock,
                 crate::services::shell_config::DateDisplay::Long,
             ))
             .child(div().text_2xl().child(self.config.user.clone()))
