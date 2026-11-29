@@ -42,6 +42,10 @@ The shell is implemented in small, independently verified slices. Offline checks
 - The system menu shows one brightness row per connected output. Native panels use their DRM backlight. External displays use DDC/CI when the monitor and its I²C device allow access.
 - Run the optional greeter under a Wayland kiosk compositor launched by greetd. Pass the account and session command with `rshell --greeter USER -- COMMAND [ARG ...]`. greetd supplies `GREETD_SOCK` and decides which PAM prompts to use.
 
+## Follow-up
+
+- Evaluate whether rshell should expose Night Light schedule and temperature settings. Decide how changes would persist and who would own the configuration before adding controls.
+
 ## Offline verification
 
 The current Rust tree passes the following checks:
