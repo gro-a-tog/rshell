@@ -543,6 +543,78 @@ fn test_app_toggle_settings_teardown_closes_windows_and_releases_command_socket(
     });
 }
 
+#[gpui_kit::test]
+fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        use crate::services::diagnostics::Availability;
+        use crate::services::wallpaper_runtime::ApplyResult;
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("wallpaper-failure");
+        let shell = create_shell(cx, &config_path);
+        let image_path = config_path.with_extension("png");
+        image::RgbImage::from_pixel(3, 2, image::Rgb([200, 40, 40])).save(&image_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.apply_wallpaper_static(image_path.to_string_lossy().into_owned())
+            })
+        });
+        let accepted = wait_for_wallpaper_result(cx, &shell)?;
+        assert!(matches!(accepted, ApplyResult::Success { .. }));
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(accepted, cx)));
+        let shown = cx.read(|cx| {
+            let shell = shell.read(cx);
+            shell
+                .background_image
+                .as_ref()
+                .map(|image| image.render_image.id)
+        });
+        let shown = shown.ok_or("Should show the accepted wallpaper")?;
+
+        // -- Exec
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.apply_wallpaper_static("/nonexistent/rshell-wallpaper.png".to_owned())
+            })
+        });
+        let failed = wait_for_wallpaper_result(cx, &shell)?;
+        assert!(matches!(failed, ApplyResult::Failure(_)));
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(failed, cx)));
+
+        // -- Check
+        let (image, report) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            let image = shell
+                .background_image
+                .as_ref()
+                .map(|image| (image.render_image.id, image.width, image.height));
+            (image, shell.diagnostics_report())
+        });
+        let (image_id, width, height) = image.ok_or("Should keep showing a wallpaper")?;
+        assert_eq!(image_id, shown);
+        assert_eq!((width, height), (3, 2));
+        let wallpaper = report
+            .features
+            .iter()
+            .find(|feature| feature.name == "Wallpaper")
+            .ok_or("Should report the wallpaper")?;
+        assert_eq!(wallpaper.availability, Availability::Ready);
+        assert!(wallpaper.detail.starts_with("Image loaded"));
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.action == "Apply wallpaper")
+        );
+
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.
@@ -564,6 +636,22 @@ fn scenario_path(name: &str) -> PathBuf {
 
 fn create_shell(cx: &TestAppContext, config_path: &Path) -> Entity<ShellApp> {
     cx.update(|cx| cx.new(|cx| ShellApp::new_for_test(cx, config_path.to_path_buf())))
+}
+
+/// Polls the wallpaper worker until it returns the result of the latest apply.
+fn wait_for_wallpaper_result(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+) -> Result<crate::services::wallpaper_runtime::ApplyResult> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = cx.update(|cx| shell.update(cx, |shell, _| shell.poll_wallpaper_results()));
+        match result {
+            Some(result) => return Ok(result),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            None => return Err("the wallpaper worker did not return a result".into()),
+        }
+    }
 }
 
 fn remove_scenario_files(path: &Path) {

@@ -1030,44 +1030,15 @@ impl ShellApp {
                     polled
                 });
                 match result {
-                    Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Success {
-                        wallpaper,
-                        ..
-                    })) => {
-                        let Ok(save) = weak.update(cx, |shell, cx| {
-                            let previous = shell.background_image.replace(wallpaper);
-                            shell.sync_wallpaper_accent();
-                            shell.reconcile_background_surfaces(cx);
-                            if let Some(previous) = previous {
-                                cx.drop_image(previous.render_image, None);
-                            }
-                            cx.notify();
-
-                            let generation = shell.wallpaper_runtime.generation;
-                            (shell.wallpaper_user_apply_generation == Some(generation)).then(|| {
-                                (generation, shell.wallpaper_runtime.settings().clone())
-                            })
-                        }) else {
+                    Ok(Some(result)) => {
+                        let Ok(save) =
+                            weak.update(cx, |shell, cx| shell.show_wallpaper_result(result, cx))
+                        else {
                             break;
                         };
                         if let Some(save) = save {
                             let _ = wallpaper_saves.try_send(save);
                         }
-                    }
-                    Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
-                        warn!("wallpaper apply failed: {msg}");
-                        let _ = weak.update(cx, |shell, cx| {
-                            shell.failure_history
-                                .record("Apply wallpaper", msg.clone());
-                            if let Some(entity) = &shell.settings_entity {
-                                let msg = format!("Error: {msg}");
-                                entity.update(cx, |panel, cx| {
-                                    panel.pending = false;
-                                    panel.status = Some(msg);
-                                    cx.notify();
-                                });
-                            }
-                        });
                     }
                     Ok(None) => {}
                     Err(_) => break,
@@ -2640,6 +2611,46 @@ impl ShellApp {
             Some(result)
         } else {
             None
+        }
+    }
+
+    /// Show a successful wallpaper result on every background surface.
+    ///
+    /// A failed result keeps the shown wallpaper and reports the error. The
+    /// method returns the generation and settings to save when the result
+    /// answers the latest user apply.
+    fn show_wallpaper_result(
+        &mut self,
+        result: crate::services::wallpaper_runtime::ApplyResult,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, crate::services::wallpaper::WallpaperSettings)> {
+        match result {
+            crate::services::wallpaper_runtime::ApplyResult::Success { wallpaper, .. } => {
+                let previous = self.background_image.replace(wallpaper);
+                self.sync_wallpaper_accent();
+                self.reconcile_background_surfaces(cx);
+                if let Some(previous) = previous {
+                    cx.drop_image(previous.render_image, None);
+                }
+                cx.notify();
+
+                let generation = self.wallpaper_runtime.generation;
+                (self.wallpaper_user_apply_generation == Some(generation))
+                    .then(|| (generation, self.wallpaper_runtime.settings().clone()))
+            }
+            crate::services::wallpaper_runtime::ApplyResult::Failure(msg) => {
+                warn!("wallpaper apply failed: {msg}");
+                self.failure_history.record("Apply wallpaper", msg.clone());
+                if let Some(entity) = &self.settings_entity {
+                    let msg = format!("Error: {msg}");
+                    entity.update(cx, |panel, cx| {
+                        panel.pending = false;
+                        panel.status = Some(msg);
+                        cx.notify();
+                    });
+                }
+                None
+            }
         }
     }
 
