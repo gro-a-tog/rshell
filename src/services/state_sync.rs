@@ -333,10 +333,452 @@ fn workspace_number(id: WorkspaceId) -> u32 {
     u32::try_from(id.value()).unwrap_or(0)
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::hyprland::{Client, Workspace as SnapshotWorkspace};
+
+    #[test]
+    fn test_services_state_sync_command_session_disabled_until_snapshot_arrives() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut availability = SessionAvailability::default();
+
+        // -- Exec & Check
+        assert!(availability.connected(4));
+        assert_eq!(availability.command_session(), None);
+
+        assert!(availability.snapshot_received(4));
+        assert_eq!(availability.command_session(), Some(4));
+        assert!(availability.is_live(4));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_disconnected_disables_commands_without_advancing_session()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut availability = SessionAvailability::default();
+        assert!(availability.connected(4));
+        assert!(availability.snapshot_received(4));
+
+        // -- Exec
+        assert!(availability.disconnected(4));
+
+        // -- Check
+        assert_eq!(availability.command_session(), None);
+        assert!(!availability.is_live(4));
+        assert!(availability.is_runtime_session(4));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_snapshot_received_new_session_rejects_previous_snapshot()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut availability = SessionAvailability::default();
+        assert!(availability.connected(4));
+        assert!(availability.snapshot_received(4));
+        assert!(availability.connected(5));
+
+        // -- Exec & Check
+        assert!(!availability.snapshot_received(4));
+        assert_eq!(availability.command_session(), None);
+        assert!(availability.snapshot_received(5));
+        assert_eq!(availability.command_session(), Some(5));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_disconnected_initial_failed_connection_is_reported() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut availability = SessionAvailability::default();
+
+        // -- Exec & Check
+        assert!(availability.disconnected(0));
+        assert_eq!(availability.command_session(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_monitors_removes_outputs_and_updates_focus() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+        state.add_output(Output::new(OutputIdentity::new("DP-2")));
+
+        let monitors = vec![Monitor {
+            id: 1,
+            name: "DP-2".to_owned(),
+            focused: true,
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            scale: 2.0,
+        }];
+
+        // -- Exec
+        apply_monitors(&mut state, &monitors);
+
+        // -- Check
+        assert_eq!(state.output_count(), 1);
+        assert_eq!(
+            state
+                .outputs()
+                .next()
+                .ok_or("Should keep one output")?
+                .id()
+                .as_str(),
+            "DP-2"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_snapshot_replaces_state_and_selects_confirmed_focus()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+
+        // -- Exec
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Check
+        assert_eq!(state.output_count(), 1);
+        assert_eq!(state.workspace_count(), 2);
+        assert_eq!(state.window_count(), 1);
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(2)));
+        assert_eq!(
+            state.focused_window().map(WindowId::as_str),
+            Some("0xabc123")
+        );
+        let window = state
+            .window(&WindowId::new("0xabc123"))
+            .ok_or("Should have the snapshot window")?;
+        assert_eq!(window.title(), "notes, draft, final");
+        assert_eq!(window.app_id(), Some("foot"));
+        assert_eq!(window.workspace(), Some(WorkspaceId::new(2)));
+        assert_eq!(
+            window.output().map(OutputIdentity::as_str),
+            Some("WAYLAND-1")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_snapshot_replaces_previous_compositor_state() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        let mut empty = snapshot();
+        empty.workspaces.retain(|workspace| workspace.id == 1);
+        empty.clients.clear();
+        empty.focused_window = None;
+        empty.active_workspace = Some(1);
+
+        // -- Exec
+        apply_snapshot(&mut state, &empty);
+
+        // -- Check
+        assert_eq!(state.window_count(), 0);
+        assert_eq!(state.focused_window(), None);
+        assert_eq!(state.workspace_count(), 1);
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(1)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_snapshot_does_not_insert_special_workspaces() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        let mut snapshot = snapshot();
+        snapshot.workspaces.push(SnapshotWorkspace {
+            id: -99,
+            name: "special:magic".to_owned(),
+        });
+
+        // -- Exec
+        apply_snapshot(&mut state, &snapshot);
+
+        // -- Check
+        assert_eq!(state.workspace_count(), 2);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_workspace_activation_updates_selection() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec
+        apply_event(
+            &mut state,
+            &Event::WorkspaceActivated {
+                id: Some(1),
+                name: "1".to_owned(),
+            },
+        );
+
+        // -- Check
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(1)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_workspace_id_change_preserves_windows_focus_and_float_mode()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3")
+            .ok_or("Should parse the workspace id change")?;
+        let old_id = WorkspaceId::new(5);
+        let new_id = WorkspaceId::new(3);
+        let window_id = WindowId::new("0xabc123");
+
+        // -- Exec & Check
+        for name in ["5", "Notes", "05"] {
+            let mut snapshot = snapshot();
+            snapshot.workspaces[1].id = 5;
+            snapshot.workspaces[1].name = name.to_owned();
+            snapshot.clients[0].workspace = Some(5);
+            snapshot.active_workspace = Some(5);
+            let mut state = ShellState::default();
+            apply_snapshot(&mut state, &snapshot);
+            assert!(state.toggle_float(old_id));
+
+            apply_event(&mut state, &event);
+            apply_event(&mut state, &event);
+            assert!(!state.has_workspace(old_id));
+            assert_eq!(state.workspace_count(), 2);
+            let workspace = state
+                .workspace(new_id)
+                .ok_or("Should have the renumbered workspace")?;
+            assert_eq!(workspace.number(), 3);
+            assert_eq!(workspace.name(), Some(if name == "5" { "3" } else { name }));
+            assert_eq!(state.window_count(), 1);
+            assert_eq!(
+                state
+                    .window(&window_id)
+                    .ok_or("Should keep the window")?
+                    .workspace(),
+                Some(new_id)
+            );
+            assert_eq!(state.active_workspace(), Some(new_id));
+            assert_eq!(state.focused_window(), Some(&window_id));
+            assert_eq!(state.float_mode_owner(), Some(new_id));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_workspace_id_change_leaves_updated_snapshot_intact()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut snapshot = snapshot();
+        snapshot.workspaces[1].id = 3;
+        snapshot.workspaces[1].name = "3".to_owned();
+        snapshot.clients[0].workspace = Some(3);
+        snapshot.active_workspace = Some(3);
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot);
+        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3")
+            .ok_or("Should parse the workspace id change")?;
+
+        // -- Exec & Check
+        apply_event(&mut state, &event);
+        assert!(!state.has_workspace(WorkspaceId::new(5)));
+        assert!(state.has_workspace(WorkspaceId::new(3)));
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
+        assert_eq!(
+            state.focused_window().map(WindowId::as_str),
+            Some("0xabc123")
+        );
+
+        // A newer snapshot can also contain a different workspace at the old ID.
+        let reused_id = WorkspaceId::new(5);
+        state.add_workspace(Workspace::new(reused_id, 5));
+        apply_event(&mut state, &event);
+        assert!(state.has_workspace(reused_id));
+        assert_eq!(state.window_count(), 1);
+        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_workspace_create_and_destroy_change_strip() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec & Check
+        apply_event(
+            &mut state,
+            &Event::WorkspaceCreated {
+                id: Some(5),
+                name: "5".to_owned(),
+            },
+        );
+        assert!(state.has_workspace(WorkspaceId::new(5)));
+
+        apply_event(
+            &mut state,
+            &Event::WorkspaceDestroyed {
+                id: Some(5),
+                name: "5".to_owned(),
+            },
+        );
+        assert!(!state.has_workspace(WorkspaceId::new(5)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_window_title_and_focus_follow_events() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec & Check
+        apply_event(
+            &mut state,
+            &Event::WindowTitle {
+                address: "0xabc123".to_owned(),
+                title: "build, test, commit".to_owned(),
+            },
+        );
+        assert_eq!(
+            state
+                .window(&WindowId::new("0xabc123"))
+                .ok_or("Should have the window")?
+                .title(),
+            "build, test, commit"
+        );
+
+        apply_event(
+            &mut state,
+            &Event::ActiveWindow {
+                address: Some("0xabc123".to_owned()),
+            },
+        );
+        assert_eq!(
+            state.focused_window().map(WindowId::as_str),
+            Some("0xabc123")
+        );
+
+        apply_event(&mut state, &Event::ActiveWindow { address: None });
+        assert_eq!(state.focused_window(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_closing_focused_window_clears_focus() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec
+        apply_event(
+            &mut state,
+            &Event::CloseWindow {
+                address: "0xabc123".to_owned(),
+            },
+        );
+
+        // -- Check
+        assert_eq!(state.window_count(), 0);
+        assert_eq!(state.focused_window(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_open_window_adds_real_window() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec
+        apply_event(
+            &mut state,
+            &Event::OpenWindow {
+                address: "0xdef456".to_owned(),
+                workspace: "1".to_owned(),
+                class: "kitty".to_owned(),
+                title: "shell, one".to_owned(),
+            },
+        );
+
+        // -- Check
+        let window = state
+            .window(&WindowId::new("0xdef456"))
+            .ok_or("Should add the opened window")?;
+        assert_eq!(window.title(), "shell, one");
+        assert_eq!(window.workspace(), Some(WorkspaceId::new(1)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_monitor_removal_drops_its_windows() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+        apply_snapshot(&mut state, &snapshot());
+
+        // -- Exec
+        apply_event(
+            &mut state,
+            &Event::MonitorRemoved {
+                name: "WAYLAND-1".to_owned(),
+            },
+        );
+
+        // -- Check
+        assert_eq!(state.output_count(), 0);
+        assert_eq!(state.window_count(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_state_sync_apply_event_unknown_workspace_names_do_not_create_objects()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut state = ShellState::default();
+
+        // -- Exec
+        apply_event(
+            &mut state,
+            &Event::WorkspaceActivated {
+                id: None,
+                name: "special:magic".to_owned(),
+            },
+        );
+
+        // -- Check
+        assert_eq!(state.workspace_count(), 0);
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     fn snapshot() -> Snapshot {
         Snapshot {
@@ -372,311 +814,6 @@ mod tests {
             keyboard_layout: None,
         }
     }
-
-    #[test]
-    fn commands_are_disabled_until_a_snapshot_arrives() {
-        let mut availability = SessionAvailability::default();
-        assert!(availability.connected(4));
-        assert_eq!(availability.command_session(), None);
-
-        assert!(availability.snapshot_received(4));
-        assert_eq!(availability.command_session(), Some(4));
-        assert!(availability.is_live(4));
-    }
-
-    #[test]
-    fn a_disconnect_disables_commands_without_advancing_the_session() {
-        let mut availability = SessionAvailability::default();
-        assert!(availability.connected(4));
-        assert!(availability.snapshot_received(4));
-
-        assert!(availability.disconnected(4));
-        assert_eq!(availability.command_session(), None);
-        assert!(!availability.is_live(4));
-        assert!(availability.is_runtime_session(4));
-    }
-
-    #[test]
-    fn a_new_session_rejects_the_previous_snapshot() {
-        let mut availability = SessionAvailability::default();
-        assert!(availability.connected(4));
-        assert!(availability.snapshot_received(4));
-        assert!(availability.connected(5));
-
-        assert!(!availability.snapshot_received(4));
-        assert_eq!(availability.command_session(), None);
-        assert!(availability.snapshot_received(5));
-        assert_eq!(availability.command_session(), Some(5));
-    }
-
-    #[test]
-    fn an_initial_failed_connection_is_reported() {
-        let mut availability = SessionAvailability::default();
-        assert!(availability.disconnected(0));
-        assert_eq!(availability.command_session(), None);
-    }
-
-    #[test]
-    fn a_monitor_snapshot_removes_outputs_and_updates_focus() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        state.add_output(Output::new(OutputIdentity::new("DP-2")));
-
-        let monitors = vec![Monitor {
-            id: 1,
-            name: "DP-2".to_owned(),
-            focused: true,
-            x: 0,
-            y: 0,
-            width: 2560,
-            height: 1440,
-            scale: 2.0,
-        }];
-        apply_monitors(&mut state, &monitors);
-
-        assert_eq!(state.output_count(), 1);
-        assert_eq!(state.outputs().next().unwrap().id().as_str(), "DP-2");
-    }
-
-    #[test]
-    fn snapshot_replaces_state_and_selects_confirmed_focus() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-
-        assert_eq!(state.output_count(), 1);
-        assert_eq!(state.workspace_count(), 2);
-        assert_eq!(state.window_count(), 1);
-        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(2)));
-        assert_eq!(
-            state.focused_window().map(WindowId::as_str),
-            Some("0xabc123")
-        );
-        let window = state.window(&WindowId::new("0xabc123")).unwrap();
-        assert_eq!(window.title(), "notes, draft, final");
-        assert_eq!(window.app_id(), Some("foot"));
-        assert_eq!(window.workspace(), Some(WorkspaceId::new(2)));
-        assert_eq!(
-            window.output().map(OutputIdentity::as_str),
-            Some("WAYLAND-1")
-        );
-    }
-
-    #[test]
-    fn snapshot_replaces_previous_compositor_state() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-
-        let mut empty = snapshot();
-        empty.workspaces.retain(|workspace| workspace.id == 1);
-        empty.clients.clear();
-        empty.focused_window = None;
-        empty.active_workspace = Some(1);
-        apply_snapshot(&mut state, &empty);
-
-        assert_eq!(state.window_count(), 0);
-        assert_eq!(state.focused_window(), None);
-        assert_eq!(state.workspace_count(), 1);
-        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(1)));
-    }
-
-    #[test]
-    fn special_workspaces_are_not_inserted() {
-        let mut state = ShellState::default();
-        let mut snapshot = snapshot();
-        snapshot.workspaces.push(SnapshotWorkspace {
-            id: -99,
-            name: "special:magic".to_owned(),
-        });
-        apply_snapshot(&mut state, &snapshot);
-        assert_eq!(state.workspace_count(), 2);
-    }
-
-    #[test]
-    fn workspace_activation_updates_selection_from_events() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        apply_event(
-            &mut state,
-            &Event::WorkspaceActivated {
-                id: Some(1),
-                name: "1".to_owned(),
-            },
-        );
-        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(1)));
-    }
-
-    #[test]
-    fn workspace_id_change_preserves_windows_focus_and_float_mode() {
-        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
-        let old_id = WorkspaceId::new(5);
-        let new_id = WorkspaceId::new(3);
-        let window_id = WindowId::new("0xabc123");
-
-        for name in ["5", "Notes", "05"] {
-            let mut snapshot = snapshot();
-            snapshot.workspaces[1].id = 5;
-            snapshot.workspaces[1].name = name.to_owned();
-            snapshot.clients[0].workspace = Some(5);
-            snapshot.active_workspace = Some(5);
-            let mut state = ShellState::default();
-            apply_snapshot(&mut state, &snapshot);
-            assert!(state.toggle_float(old_id));
-
-            apply_event(&mut state, &event);
-            apply_event(&mut state, &event);
-            assert!(!state.has_workspace(old_id));
-            assert_eq!(state.workspace_count(), 2);
-            let workspace = state.workspace(new_id).unwrap();
-            assert_eq!(workspace.number(), 3);
-            assert_eq!(workspace.name(), Some(if name == "5" { "3" } else { name }));
-            assert_eq!(state.window_count(), 1);
-            assert_eq!(state.window(&window_id).unwrap().workspace(), Some(new_id));
-            assert_eq!(state.active_workspace(), Some(new_id));
-            assert_eq!(state.focused_window(), Some(&window_id));
-            assert_eq!(state.float_mode_owner(), Some(new_id));
-        }
-    }
-
-    #[test]
-    fn workspace_id_change_leaves_an_already_updated_snapshot_intact() {
-        let mut snapshot = snapshot();
-        snapshot.workspaces[1].id = 3;
-        snapshot.workspaces[1].name = "3".to_owned();
-        snapshot.clients[0].workspace = Some(3);
-        snapshot.active_workspace = Some(3);
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot);
-        let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
-
-        apply_event(&mut state, &event);
-        assert!(!state.has_workspace(WorkspaceId::new(5)));
-        assert!(state.has_workspace(WorkspaceId::new(3)));
-        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
-        assert_eq!(
-            state.focused_window().map(WindowId::as_str),
-            Some("0xabc123")
-        );
-
-        // A newer snapshot can also contain a different workspace at the old ID.
-        let reused_id = WorkspaceId::new(5);
-        state.add_workspace(Workspace::new(reused_id, 5));
-        apply_event(&mut state, &event);
-        assert!(state.has_workspace(reused_id));
-        assert_eq!(state.window_count(), 1);
-        assert_eq!(state.active_workspace(), Some(WorkspaceId::new(3)));
-    }
-
-    #[test]
-    fn workspace_create_and_destroy_events_change_the_strip() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        apply_event(
-            &mut state,
-            &Event::WorkspaceCreated {
-                id: Some(5),
-                name: "5".to_owned(),
-            },
-        );
-        assert!(state.has_workspace(WorkspaceId::new(5)));
-
-        apply_event(
-            &mut state,
-            &Event::WorkspaceDestroyed {
-                id: Some(5),
-                name: "5".to_owned(),
-            },
-        );
-        assert!(!state.has_workspace(WorkspaceId::new(5)));
-    }
-
-    #[test]
-    fn window_title_and_focus_follow_events() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-
-        apply_event(
-            &mut state,
-            &Event::WindowTitle {
-                address: "0xabc123".to_owned(),
-                title: "build, test, commit".to_owned(),
-            },
-        );
-        assert_eq!(
-            state.window(&WindowId::new("0xabc123")).unwrap().title(),
-            "build, test, commit"
-        );
-
-        apply_event(
-            &mut state,
-            &Event::ActiveWindow {
-                address: Some("0xabc123".to_owned()),
-            },
-        );
-        assert_eq!(
-            state.focused_window().map(WindowId::as_str),
-            Some("0xabc123")
-        );
-
-        apply_event(&mut state, &Event::ActiveWindow { address: None });
-        assert_eq!(state.focused_window(), None);
-    }
-
-    #[test]
-    fn closing_the_focused_window_clears_focus() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        apply_event(
-            &mut state,
-            &Event::CloseWindow {
-                address: "0xabc123".to_owned(),
-            },
-        );
-        assert_eq!(state.window_count(), 0);
-        assert_eq!(state.focused_window(), None);
-    }
-
-    #[test]
-    fn open_window_event_adds_a_real_window() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        apply_event(
-            &mut state,
-            &Event::OpenWindow {
-                address: "0xdef456".to_owned(),
-                workspace: "1".to_owned(),
-                class: "kitty".to_owned(),
-                title: "shell, one".to_owned(),
-            },
-        );
-        let window = state.window(&WindowId::new("0xdef456")).unwrap();
-        assert_eq!(window.title(), "shell, one");
-        assert_eq!(window.workspace(), Some(WorkspaceId::new(1)));
-    }
-
-    #[test]
-    fn monitor_removal_drops_its_windows() {
-        let mut state = ShellState::default();
-        apply_snapshot(&mut state, &snapshot());
-        apply_event(
-            &mut state,
-            &Event::MonitorRemoved {
-                name: "WAYLAND-1".to_owned(),
-            },
-        );
-        assert_eq!(state.output_count(), 0);
-        assert_eq!(state.window_count(), 0);
-    }
-
-    #[test]
-    fn unknown_workspace_names_do_not_create_objects() {
-        let mut state = ShellState::default();
-        apply_event(
-            &mut state,
-            &Event::WorkspaceActivated {
-                id: None,
-                name: "special:magic".to_owned(),
-            },
-        );
-        assert_eq!(state.workspace_count(), 0);
-    }
 }
+
+// endregion: --- Tests

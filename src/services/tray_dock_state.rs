@@ -79,26 +79,45 @@ impl TrayDockState {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn tray_entries_with_the_same_service_keep_distinct_paths() {
+    fn test_services_tray_dock_state_register_tray_same_service_keeps_distinct_paths() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let mut state = TrayDockState::default();
         let first = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/First");
         let second = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/Second");
+
+        // -- Exec
         state.register_tray(TrayEntry::new(first.clone()));
         state.register_tray(TrayEntry::new(second.clone()));
 
+        // -- Check
         assert_eq!(state.trays().count(), 2);
         assert_eq!(
-            state.tray_by_identity(&first).unwrap().object_path,
+            state
+                .tray_by_identity(&first)
+                .ok_or("Should find the first tray")?
+                .object_path,
             "/First"
         );
         assert_eq!(
-            state.tray_by_identity(&second).unwrap().object_path,
+            state
+                .tray_by_identity(&second)
+                .ok_or("Should find the second tray")?
+                .object_path,
             "/Second"
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

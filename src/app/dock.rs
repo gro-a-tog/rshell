@@ -337,14 +337,21 @@ impl Render for Dock {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn dock_requires_edge_dwell_and_hides_after_leave() {
+    fn test_app_dock_hover_requires_edge_dwell_and_hides_after_leave() -> Result<()> {
+        // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();
+
+        // -- Exec & Check
         reveal.hover(Surface::Edge, true, now);
         assert_eq!(reveal.surface(now), Surface::Edge);
         reveal.hover(Surface::Edge, false, now);
@@ -357,15 +364,26 @@ mod tests {
         assert_eq!(reveal.surface(left), Surface::Dock);
         reveal.hover(Surface::Dock, false, left);
         assert_eq!(reveal.surface(left + HIDE_DELAY), Surface::Edge);
+
+        Ok(())
     }
 
     #[test]
-    fn dock_remaps_to_edge_when_pointer_misses_the_revealed_dock() {
+    fn test_app_dock_surface_remaps_to_edge_when_pointer_misses_dock() -> Result<()> {
+        // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();
+
+        // -- Exec
         reveal.hover(Surface::Edge, true, now);
+
+        // -- Check
         let shown = now + REVEAL_DELAY;
         assert_eq!(reveal.surface(shown), Surface::Dock);
         assert_eq!(reveal.surface(shown + ENTER_TIMEOUT), Surface::Edge);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

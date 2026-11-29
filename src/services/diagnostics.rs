@@ -184,63 +184,97 @@ pub fn action_label(action: &Action) -> String {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::domain::WorkspaceId;
 
     #[test]
-    fn failure_history_keeps_the_newest_entries_first() {
+    fn test_services_diagnostics_record_keeps_newest_entries_first() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = FailureHistory::default();
+
+        // -- Exec
         history.record("First", "one");
         history.record("Second", "two");
 
+        // -- Check
         let entries: Vec<_> = history.entries().collect();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].action, "Second");
         assert_eq!(entries[1].action, "First");
+
+        Ok(())
     }
 
     #[test]
-    fn failure_history_is_bounded() {
+    fn test_services_diagnostics_record_is_bounded() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = FailureHistory::default();
+
+        // -- Exec
         for index in 0..(MAX_RECENT_FAILURES + 5) {
             history.record(format!("Action {index}"), "failed");
         }
 
+        // -- Check
         let entries: Vec<_> = history.entries().collect();
         assert_eq!(entries.len(), MAX_RECENT_FAILURES);
         assert_eq!(entries[0].action, "Action 24");
         assert_eq!(entries[MAX_RECENT_FAILURES - 1].action, "Action 5");
+
+        Ok(())
     }
 
     #[test]
-    fn repeated_failures_do_not_fill_the_history() {
+    fn test_services_diagnostics_record_repeated_failures_do_not_fill_history() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = FailureHistory::default();
+
+        // -- Exec
         history.record("Read volume", "no sink");
         history.record("Read volume", "no sink");
         history.record("Read volume", "no sink");
 
+        // -- Check
         assert_eq!(history.entries().count(), 1);
+
+        Ok(())
     }
 
     #[test]
-    fn connection_status_is_reported_without_hiding_the_reason() {
+    fn test_services_diagnostics_connection_report_from_status_keeps_reason() -> Result<()> {
+        // -- Exec
         let report = ConnectionReport::from_status(&ConnectionStatus::Unavailable {
             reason: "socket closed".to_owned(),
             retrying: true,
         });
+
+        // -- Check
         assert_eq!(report.availability, Availability::Degraded);
         assert!(report.detail.contains("socket closed"));
         assert!(report.detail.contains("retrying"));
+
+        Ok(())
     }
 
     #[test]
-    fn action_labels_include_the_action_identity() {
+    fn test_services_diagnostics_action_label_includes_action_identity() -> Result<()> {
+        // -- Setup & Fixtures
         let workspace = WorkspaceId::new(3);
+
+        // -- Exec & Check
         assert_eq!(
             action_label(&Action::FocusWorkspace(workspace)),
             "Focus workspace 3"
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

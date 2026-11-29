@@ -218,8 +218,11 @@ pub struct StatusNotifier {
 }
 
 impl StatusNotifier {
-    /// Register the watcher service and start tracking items.
-    pub fn register() -> zbus::Result<Self> {
+    /// Register the watcher service under `bus_name` and start tracking items.
+    ///
+    /// The shell passes [`WATCHER_BUS_NAME`]. Session-bus tests pass a name of
+    /// their own, so tests that run in parallel never compete for one name.
+    pub fn register(bus_name: &str) -> zbus::Result<Self> {
         let conn = zbus::blocking::connection::Builder::session()?
             .method_timeout(std::time::Duration::from_millis(750))
             .build()?;
@@ -228,7 +231,7 @@ impl StatusNotifier {
             registry: registry.clone(),
         };
         conn.object_server().at(WATCHER_PATH, interface)?;
-        let owns_service = conn.request_name(WATCHER_BUS_NAME).is_ok();
+        let owns_service = conn.request_name(bus_name).is_ok();
         let notifier = Self {
             conn,
             registry,
@@ -434,12 +437,17 @@ pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::T
     entry
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn item_visibility_follows_status_and_title() {
+    fn test_services_status_notifier_is_visible_follows_status_and_title() -> Result<()> {
+        // -- Setup & Fixtures
         let item = NotifierItem {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
             object_path: "/StatusNotifierItem".to_owned(),
@@ -451,6 +459,8 @@ mod tests {
             pixmap: None,
             menu_only: false,
         };
+
+        // -- Exec & Check
         assert!(item.is_visible());
 
         let passive = NotifierItem {
@@ -464,10 +474,13 @@ mod tests {
             ..item
         };
         assert!(untitled.is_visible());
+
+        Ok(())
     }
 
     #[test]
-    fn item_maps_to_tray_entry() {
+    fn test_services_status_notifier_to_tray_entry_maps_item() -> Result<()> {
+        // -- Setup & Fixtures
         let item = NotifierItem {
             bus_name: "org.kde.StatusNotifierItem-1-1".to_owned(),
             object_path: "/StatusNotifierItem".to_owned(),
@@ -479,19 +492,240 @@ mod tests {
             pixmap: None,
             menu_only: false,
         };
+
+        // -- Exec
         let entry = to_tray_entry(&item);
+
+        // -- Check
         assert_eq!(entry.app_id, "org.kde.StatusNotifierItem-1-1");
         assert_eq!(entry.title.as_deref(), Some("Fixture"));
         assert!(entry.visible);
+
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod dbus_tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::tray_worker::{TrayCommand, TrayResult, TrayWorker};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_menu_loads_and_dispatches_to_item() -> Result<()> {
+        // -- Setup & Fixtures
+        let name = format!("org.kde.StatusNotifierItem-{}-7", std::process::id());
+        let events = Arc::new(AtomicUsize::new(0));
+        let _item = zbus::blocking::connection::Builder::session()?
+            .name(name.clone())?
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "menu-fixture".into(),
+                    category: "ApplicationStatus".into(),
+                    title: "Menu fixture".into(),
+                    status: "Active".into(),
+                    icon_name: String::new(),
+                    activate_calls: Arc::new(AtomicUsize::new(0)),
+                },
+            )?
+            .serve_at("/MenuBar", FixtureMenu(events.clone()))?
+            .build()?;
+        let notifier = StatusNotifier::register(&unique_watcher_name("menu"))?;
+        let identity = TrayItemIdentity::new(name, ITEM_PATH);
+
+        // -- Exec & Check
+        let menu = notifier.menu(&identity, 0)?;
+        assert_eq!(menu.len(), 1);
+        assert_eq!(menu[0].label, "Record");
+        notifier.choose_menu(&identity, menu[0].id)?;
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_register_private_bus_watcher_finds_item() -> Result<()> {
+        // -- Setup & Fixtures
+        let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let watcher_name = unique_watcher_name("finds_item");
+        let activate_calls = Arc::new(AtomicUsize::new(0));
+        let item_conn = zbus::blocking::connection::Builder::session()?
+            .name(item_name.clone())?
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "fixture".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "Fixture Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: "fixture-icon".to_owned(),
+                    activate_calls: activate_calls.clone(),
+                },
+            )?
+            .build()?;
+
+        // -- Exec
+        let watcher = StatusNotifier::register(&watcher_name)?;
+
+        // -- Check
+        assert!(watcher.owns_service(), "watcher should own its bus name");
+
+        // The item registered after the watcher started, so scan again.
+        watcher.scan_items();
+        let items = watcher.items();
+        let found = items
+            .iter()
+            .find(|item| item.bus_name == item_name)
+            .ok_or("Should find the fixture item")?;
+        assert_eq!(found.id, "fixture");
+        assert_eq!(found.title, "Fixture Tray");
+        assert_eq!(found.status, "Active");
+        assert_eq!(found.menu_path.as_deref(), Some("/MenuBar"));
+        assert!(found.is_visible());
+
+        // The activation reaches the item service.
+        watcher.activate(&found.identity())?;
+        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+
+        // The watcher service must be visible on the bus.
+        let client = zbus::blocking::Connection::session()?;
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        let names: Vec<String> = bus.call("ListNames", &())?;
+        assert!(
+            names.contains(&watcher_name),
+            "watcher name missing: {names:?}"
+        );
+
+        // The watcher must publish its registered item list.
+        let proxy = zbus::blocking::Proxy::new(
+            &client,
+            watcher_name.as_str(),
+            WATCHER_PATH,
+            "org.freedesktop.DBus.Properties",
+        )?;
+        let value: zbus::zvariant::OwnedValue = proxy.call(
+            "Get",
+            &(
+                "org.kde.StatusNotifierWatcher",
+                "RegisteredStatusNotifierItems",
+            ),
+        )?;
+        let listed: Vec<String> = match &*value {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| item.downcast_ref::<String>().ok())
+                .collect(),
+            _ => Vec::new(),
+        };
+        assert!(listed.contains(&item_name), "watcher list: {listed:?}");
+
+        drop(item_conn);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_register_custom_item_path_and_activates_on_private_bus()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let watcher_name = unique_watcher_name("custom_item_path");
+        let worker = TrayWorker::spawn_with(watcher_name.clone())?;
+        assert!(matches!(
+            worker.result_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(TrayResult::Registered { owns_service: true })
+        ));
+        let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
+        let activate_calls = Arc::new(AtomicUsize::new(0));
+        let item_conn = zbus::blocking::connection::Builder::session()?
+            .name(item_name.clone())?
+            .serve_at(
+                "/CustomItem",
+                FixtureItem {
+                    id: "custom".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "Custom Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: "custom-icon".to_owned(),
+                    activate_calls: activate_calls.clone(),
+                },
+            )?
+            .build()?;
+        let sender = item_conn
+            .unique_name()
+            .ok_or("Should have the item unique name")?
+            .as_str()
+            .to_owned();
+
+        let watcher_proxy = zbus::blocking::Proxy::new(
+            &item_conn,
+            watcher_name.as_str(),
+            WATCHER_PATH,
+            "org.kde.StatusNotifierWatcher",
+        )?;
+
+        // -- Exec & Check
+        watcher_proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &("/CustomItem",))?;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let identity = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for tray items");
+            match worker.result_rx.recv_timeout(remaining) {
+                Ok(TrayResult::Items(items)) => {
+                    if let Some(item) = items
+                        .iter()
+                        .find(|item| item.entry.object_path == "/CustomItem")
+                    {
+                        break item.entry.identity();
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => panic!("waiting for tray items: {error}"),
+            }
+        };
+        assert_eq!(identity.bus_name, sender);
+        assert_eq!(identity.object_path, "/CustomItem");
+
+        worker
+            .cmd_tx
+            .send(TrayCommand::Activate(identity.clone()))?;
+        loop {
+            match worker.result_rx.recv_timeout(Duration::from_secs(2))? {
+                TrayResult::Activated => break,
+                TrayResult::ActivateFailed(error) => {
+                    panic!("activate {identity:?}: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+
+        drop(item_conn);
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    /// A watcher bus name that no other test or process on the bus uses.
+    ///
+    /// Tests run in parallel, so each one registers its watcher under its own
+    /// name instead of [`WATCHER_BUS_NAME`].
+    fn unique_watcher_name(test: &str) -> String {
+        format!("{WATCHER_BUS_NAME}.test_{}_{test}", std::process::id())
+    }
 
     /// A minimal StatusNotifierItem used as a private-bus fixture.
     struct FixtureItem {
@@ -549,24 +783,16 @@ mod dbus_tests {
             parent: i32,
             depth: i32,
             _properties: Vec<String>,
-        ) -> (u32, MenuLayout) {
+        ) -> zbus::fdo::Result<(u32, MenuLayout)> {
             assert_eq!(depth, 1);
+            let label = OwnedValue::try_from(Value::new("_Record")).map_err(zbus::Error::from)?;
             let row = zbus::zvariant::Structure::from((
                 9_i32,
-                HashMap::from([(
-                    "label".to_owned(),
-                    OwnedValue::try_from(Value::new("_Record")).unwrap(),
-                )]),
+                HashMap::from([("label".to_owned(), label)]),
                 Vec::<OwnedValue>::new(),
             ));
-            (
-                1,
-                (
-                    parent,
-                    HashMap::new(),
-                    vec![OwnedValue::try_from(Value::from(row)).unwrap()],
-                ),
-            )
+            let row = OwnedValue::try_from(Value::from(row)).map_err(zbus::Error::from)?;
+            Ok((1, (parent, HashMap::new(), vec![row])))
         }
 
         fn event(&self, id: i32, action: &str, _data: Value<'_>, _timestamp: u32) {
@@ -575,215 +801,6 @@ mod dbus_tests {
             }
         }
     }
-
-    #[test]
-    #[ignore = "requires dbus-run-session"]
-    fn tray_menu_loads_and_dispatches_to_the_item() {
-        let name = format!("org.kde.StatusNotifierItem-{}-7", std::process::id());
-        let events = Arc::new(AtomicUsize::new(0));
-        let _item = zbus::blocking::connection::Builder::session()
-            .unwrap()
-            .name(name.clone())
-            .unwrap()
-            .serve_at(
-                ITEM_PATH,
-                FixtureItem {
-                    id: "menu-fixture".into(),
-                    category: "ApplicationStatus".into(),
-                    title: "Menu fixture".into(),
-                    status: "Active".into(),
-                    icon_name: String::new(),
-                    activate_calls: Arc::new(AtomicUsize::new(0)),
-                },
-            )
-            .unwrap()
-            .serve_at("/MenuBar", FixtureMenu(events.clone()))
-            .unwrap()
-            .build()
-            .unwrap();
-        let notifier = StatusNotifier::register().unwrap();
-        let identity = TrayItemIdentity::new(name, ITEM_PATH);
-        let menu = notifier.menu(&identity, 0).unwrap();
-        assert_eq!(menu.len(), 1);
-        assert_eq!(menu[0].label, "Record");
-        notifier.choose_menu(&identity, menu[0].id).unwrap();
-        assert_eq!(events.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    #[ignore = "requires dbus-run-session"]
-    fn private_bus_registers_watcher_and_finds_item() {
-        let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-        let activate_calls = Arc::new(AtomicUsize::new(0));
-        let item_conn = zbus::blocking::connection::Builder::session()
-            .expect("session bus")
-            .name(item_name.clone())
-            .expect("request item name")
-            .serve_at(
-                ITEM_PATH,
-                FixtureItem {
-                    id: "fixture".to_owned(),
-                    category: "ApplicationStatus".to_owned(),
-                    title: "Fixture Tray".to_owned(),
-                    status: "Active".to_owned(),
-                    icon_name: "fixture-icon".to_owned(),
-                    activate_calls: activate_calls.clone(),
-                },
-            )
-            .expect("serve fixture item")
-            .build()
-            .expect("build fixture item connection");
-
-        let watcher = StatusNotifier::register().expect("register watcher");
-        assert!(watcher.owns_service(), "watcher should own its bus name");
-
-        // The item registered after the watcher started, so scan again.
-        watcher.scan_items();
-        let items = watcher.items();
-        let found = items
-            .iter()
-            .find(|item| item.bus_name == item_name)
-            .expect("fixture item");
-        assert_eq!(found.id, "fixture");
-        assert_eq!(found.title, "Fixture Tray");
-        assert_eq!(found.status, "Active");
-        assert_eq!(found.menu_path.as_deref(), Some("/MenuBar"));
-        assert!(found.is_visible());
-
-        // The activation reaches the item service.
-        watcher
-            .activate(&found.identity())
-            .expect("activate the tray item");
-        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
-
-        // The watcher service must be visible on the bus.
-        let client = zbus::blocking::Connection::session().expect("client");
-        let bus = zbus::blocking::Proxy::new(
-            &client,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )
-        .expect("bus proxy");
-        let names: Vec<String> = bus.call("ListNames", &()).expect("list names");
-        assert!(
-            names.contains(&WATCHER_BUS_NAME.to_owned()),
-            "watcher name missing: {names:?}"
-        );
-
-        // The watcher must publish its registered item list.
-        let proxy = zbus::blocking::Proxy::new(
-            &client,
-            WATCHER_BUS_NAME,
-            WATCHER_PATH,
-            "org.freedesktop.DBus.Properties",
-        )
-        .expect("watcher proxy");
-        let value: zbus::zvariant::OwnedValue = proxy
-            .call(
-                "Get",
-                &(
-                    "org.kde.StatusNotifierWatcher",
-                    "RegisteredStatusNotifierItems",
-                ),
-            )
-            .expect("registered items");
-        let listed: Vec<String> = match &*value {
-            Value::Array(items) => items
-                .iter()
-                .filter_map(|item| item.downcast_ref::<String>().ok())
-                .collect(),
-            _ => Vec::new(),
-        };
-        assert!(listed.contains(&item_name), "watcher list: {listed:?}");
-
-        drop(item_conn);
-    }
-
-    #[test]
-    #[ignore = "requires dbus-run-session"]
-    fn private_bus_registers_custom_item_path_and_activates() {
-        let worker = TrayWorker::spawn().expect("spawn tray worker");
-        assert!(matches!(
-            worker.result_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(TrayResult::Registered { owns_service: true })
-        ));
-        let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
-        let activate_calls = Arc::new(AtomicUsize::new(0));
-        let item_conn = zbus::blocking::connection::Builder::session()
-            .expect("session bus")
-            .name(item_name.clone())
-            .expect("request item name")
-            .serve_at(
-                "/CustomItem",
-                FixtureItem {
-                    id: "custom".to_owned(),
-                    category: "ApplicationStatus".to_owned(),
-                    title: "Custom Tray".to_owned(),
-                    status: "Active".to_owned(),
-                    icon_name: "custom-icon".to_owned(),
-                    activate_calls: activate_calls.clone(),
-                },
-            )
-            .expect("serve fixture item")
-            .build()
-            .expect("build fixture item connection");
-        let sender = item_conn
-            .unique_name()
-            .expect("item unique name")
-            .as_str()
-            .to_owned();
-
-        let watcher_proxy = zbus::blocking::Proxy::new(
-            &item_conn,
-            WATCHER_BUS_NAME,
-            WATCHER_PATH,
-            "org.kde.StatusNotifierWatcher",
-        )
-        .expect("watcher proxy");
-        watcher_proxy
-            .call::<_, _, ()>("RegisterStatusNotifierItem", &("/CustomItem",))
-            .expect("register custom item");
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let identity = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "timed out waiting for tray items");
-            match worker.result_rx.recv_timeout(remaining) {
-                Ok(TrayResult::Items(items)) => {
-                    if let Some(item) = items
-                        .iter()
-                        .find(|item| item.entry.object_path == "/CustomItem")
-                    {
-                        break item.entry.identity();
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => panic!("waiting for tray items: {error}"),
-            }
-        };
-        assert_eq!(identity.bus_name, sender);
-        assert_eq!(identity.object_path, "/CustomItem");
-
-        worker
-            .cmd_tx
-            .send(TrayCommand::Activate(identity.clone()))
-            .expect("send tray activation");
-        loop {
-            match worker
-                .result_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("wait for tray activation")
-            {
-                TrayResult::Activated => break,
-                TrayResult::ActivateFailed(error) => {
-                    panic!("activate {identity:?}: {error}");
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
-
-        drop(item_conn);
-    }
 }
+
+// endregion: --- Tests

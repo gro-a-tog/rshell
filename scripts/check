@@ -6,6 +6,14 @@ cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 
+test_list=$(cargo test --locked --offline -q -- --list --format terse)
+misnamed_tests=$(printf '%s\n' "$test_list" | sed -n 's/: test$//p' | grep -v '::test_[a-z0-9_]*$' || true)
+if [ -n "$misnamed_tests" ]; then
+    echo "error: these tests are not named test_<module_path>_<function>_<variant>:" >&2
+    printf '%s\n' "$misnamed_tests" >&2
+    exit 1
+fi
+
 string_result='\bResult<(?:[^<>]|(<(?:[^<>]|(?1))*>))*,\s*(?:\w+::)*String\s*>'
 status=0
 string_results=$(git grep -nP "$string_result" -- src) || status=$?

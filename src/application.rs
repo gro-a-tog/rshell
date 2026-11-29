@@ -199,10 +199,217 @@ impl Coordinator {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::domain::{Output, OutputIdentity, WindowId, Workspace};
+
+    #[test]
+    fn test_application_apply_result_from_old_session_is_ignored() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        let request = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+        assert_eq!(coordinator.pending_len(), 1);
+        let generation = coordinator.reconnect();
+        assert!(request.generation < generation);
+
+        // -- Exec
+        let applied = coordinator.apply_result(ActionResult::Completed {
+            action: request.id,
+            generation: request.generation,
+        });
+
+        // -- Check
+        assert!(!applied);
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(coordinator.last_error(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_apply_result_failed_records_error_and_leaves_state_unchanged() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        let before = coordinator.state().workspace_count();
+        let request = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+        assert_eq!(coordinator.pending_len(), 1);
+
+        // -- Exec
+        let applied = coordinator.apply_result(ActionResult::Failed {
+            action: request.id,
+            generation: request.generation,
+            message: "socket closed".to_owned(),
+        });
+
+        // -- Check
+        assert!(applied);
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(coordinator.last_error(), Some("socket closed"));
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::FocusWorkspace(workspace))
+        );
+        assert_eq!(coordinator.state().workspace_count(), before);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_apply_result_confirmed_clears_previous_error() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        let failed = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+        coordinator.apply_result(ActionResult::Failed {
+            action: failed.id,
+            generation: failed.generation,
+            message: "transient failure".to_owned(),
+        });
+        assert!(coordinator.last_error().is_some());
+        let confirmed = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+
+        // -- Exec & Check
+        assert!(coordinator.apply_result(ActionResult::Completed {
+            action: confirmed.id,
+            generation: confirmed.generation,
+        }));
+        assert_eq!(coordinator.last_error(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_begin_action_removed_window_is_rejected() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (_, window) = seed(&mut coordinator);
+        coordinator.state_mut().remove_window(&window);
+
+        // -- Exec
+        let error = coordinator
+            .begin_action(Action::ActivateWindow(window.clone()))
+            .err()
+            .ok_or("Should reject an action for a removed window")?;
+
+        // -- Check
+        assert_eq!(error, CommandError::Window(window.clone()));
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(coordinator.last_error(), Some("unknown window window-a"));
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::ActivateWindow(window.clone()))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_begin_action_failed_request_keeps_confirmed_workspace() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        coordinator.state_mut().set_active_workspace(workspace);
+
+        // -- Exec
+        let request = coordinator
+            .begin_action(Action::FocusWorkspace(WorkspaceId::new(9)))
+            .err()
+            .ok_or("Should reject an unknown workspace")?;
+
+        // -- Check
+        assert_eq!(request, CommandError::Workspace(WorkspaceId::new(9)));
+        assert_eq!(coordinator.state().active_workspace(), Some(workspace));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_fail_pending_resolves_pending_actions_as_failed() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+
+        // -- Exec
+        let failed = coordinator.fail_pending("the compositor connection ended");
+
+        // -- Check
+        assert_eq!(failed.len(), 1);
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(
+            coordinator.last_error(),
+            Some("the compositor connection ended")
+        );
+        assert_eq!(
+            coordinator.last_failed_action(),
+            Some(&Action::FocusWorkspace(workspace))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_reconnect_clears_obsolete_references_and_pending_actions() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, window) = seed(&mut coordinator);
+        assert!(coordinator.state_mut().focus_window(&window));
+        let request = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+
+        // -- Exec
+        let generation = coordinator.reconnect();
+
+        // -- Check
+        assert!(request.generation < generation);
+        assert_eq!(coordinator.state().output_count(), 0);
+        assert_eq!(coordinator.state().workspace_count(), 0);
+        assert_eq!(coordinator.state().window_count(), 0);
+        assert_eq!(coordinator.state().focused_window(), None);
+        assert_eq!(coordinator.pending_len(), 0);
+        assert_eq!(coordinator.last_error(), None);
+
+        let old = coordinator.apply_result(ActionResult::Completed {
+            action: request.id,
+            generation: request.generation,
+        });
+        assert!(!old);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_application_apply_result_not_pending_is_not_applied() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut coordinator = Coordinator::default();
+        let (workspace, _) = seed(&mut coordinator);
+        let request = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
+        let applied = coordinator.apply_result(ActionResult::Completed {
+            action: request.id,
+            generation: request.generation,
+        });
+        assert!(applied);
+
+        // -- Exec
+        let replayed = coordinator.apply_result(ActionResult::Completed {
+            action: request.id,
+            generation: request.generation,
+        });
+
+        // -- Check
+        assert!(!replayed);
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     fn seed(coordinator: &mut Coordinator) -> (WorkspaceId, WindowId) {
         let output = OutputIdentity::new("output-a");
@@ -225,171 +432,6 @@ mod tests {
             ));
         (workspace, window)
     }
-
-    #[test]
-    fn a_result_from_an_old_session_is_ignored() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        let request = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-        assert_eq!(coordinator.pending_len(), 1);
-
-        let generation = coordinator.reconnect();
-        assert!(request.generation < generation);
-
-        let applied = coordinator.apply_result(ActionResult::Completed {
-            action: request.id,
-            generation: request.generation,
-        });
-        assert!(!applied);
-        assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), None);
-    }
-
-    #[test]
-    fn a_failed_command_records_an_error_and_leaves_state_unchanged() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        let before = coordinator.state().workspace_count();
-        let request = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-        assert_eq!(coordinator.pending_len(), 1);
-
-        let applied = coordinator.apply_result(ActionResult::Failed {
-            action: request.id,
-            generation: request.generation,
-            message: "socket closed".to_owned(),
-        });
-        assert!(applied);
-        assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), Some("socket closed"));
-        assert_eq!(
-            coordinator.last_failed_action(),
-            Some(&Action::FocusWorkspace(workspace))
-        );
-        assert_eq!(coordinator.state().workspace_count(), before);
-    }
-
-    #[test]
-    fn a_confirmed_result_clears_the_previous_error() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        let failed = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-        coordinator.apply_result(ActionResult::Failed {
-            action: failed.id,
-            generation: failed.generation,
-            message: "transient failure".to_owned(),
-        });
-        assert!(coordinator.last_error().is_some());
-
-        let confirmed = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-        assert!(coordinator.apply_result(ActionResult::Completed {
-            action: confirmed.id,
-            generation: confirmed.generation,
-        }));
-        assert_eq!(coordinator.last_error(), None);
-    }
-
-    #[test]
-    fn an_action_for_a_removed_window_is_rejected() {
-        let mut coordinator = Coordinator::default();
-        let (_, window) = seed(&mut coordinator);
-        coordinator.state_mut().remove_window(&window);
-
-        let error = coordinator
-            .begin_action(Action::ActivateWindow(window.clone()))
-            .expect_err("removed window must not be actioned");
-        assert_eq!(error, CommandError::Window(window.clone()));
-        assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), Some("unknown window window-a"));
-        assert_eq!(
-            coordinator.last_failed_action(),
-            Some(&Action::ActivateWindow(window.clone()))
-        );
-    }
-
-    #[test]
-    fn a_failed_request_does_not_move_the_confirmed_workspace() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        coordinator.state_mut().set_active_workspace(workspace);
-
-        let request = coordinator
-            .begin_action(Action::FocusWorkspace(WorkspaceId::new(9)))
-            .expect_err("an unknown workspace must be rejected");
-        assert_eq!(request, CommandError::Workspace(WorkspaceId::new(9)));
-        assert_eq!(coordinator.state().active_workspace(), Some(workspace));
-    }
-
-    #[test]
-    fn a_disconnect_resolves_pending_actions_as_failed() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-
-        let failed = coordinator.fail_pending("the compositor connection ended");
-        assert_eq!(failed.len(), 1);
-        assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(
-            coordinator.last_error(),
-            Some("the compositor connection ended")
-        );
-        assert_eq!(
-            coordinator.last_failed_action(),
-            Some(&Action::FocusWorkspace(workspace))
-        );
-    }
-
-    #[test]
-    fn reconnecting_clears_obsolete_references_and_pending_actions() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, window) = seed(&mut coordinator);
-        assert!(coordinator.state_mut().focus_window(&window));
-        let request = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-
-        let generation = coordinator.reconnect();
-        assert!(request.generation < generation);
-        assert_eq!(coordinator.state().output_count(), 0);
-        assert_eq!(coordinator.state().workspace_count(), 0);
-        assert_eq!(coordinator.state().window_count(), 0);
-        assert_eq!(coordinator.state().focused_window(), None);
-        assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), None);
-
-        let old = coordinator.apply_result(ActionResult::Completed {
-            action: request.id,
-            generation: request.generation,
-        });
-        assert!(!old);
-    }
-
-    #[test]
-    fn an_action_that_is_not_pending_is_not_applied() {
-        let mut coordinator = Coordinator::default();
-        let (workspace, _) = seed(&mut coordinator);
-        let request = coordinator
-            .begin_action(Action::FocusWorkspace(workspace))
-            .expect("action should be accepted");
-        let applied = coordinator.apply_result(ActionResult::Completed {
-            action: request.id,
-            generation: request.generation,
-        });
-        assert!(applied);
-
-        let replayed = coordinator.apply_result(ActionResult::Completed {
-            action: request.id,
-            generation: request.generation,
-        });
-        assert!(!replayed);
-    }
 }
+
+// endregion: --- Tests

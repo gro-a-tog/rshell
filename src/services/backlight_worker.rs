@@ -129,11 +129,137 @@ impl BacklightWorker {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::backlight::BacklightBackend;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_read_reports_current_percentage() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
+        let worker = BacklightWorker::spawn_with(backend);
+
+        // -- Exec
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            BacklightResult::Reading(device) => assert_eq!(device.percentage(), 40),
+            other => panic!("expected reading, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_no_device_reports_unavailable() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Vec::new());
+        let worker = BacklightWorker::spawn_with(backend);
+
+        // -- Exec
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+
+        // -- Check
+        assert!(matches!(
+            recv_result(&worker)?,
+            BacklightResult::Unavailable
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_adjust_writes_level_and_reports_readback()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
+        let worker = BacklightWorker::spawn_with(backend.clone());
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
+
+        // -- Exec
+        worker.cmd_tx.send(BacklightCommand::Adjust(10))?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            BacklightResult::Adjusted(device) => assert_eq!(device.percentage(), 50),
+            other => panic!("expected adjusted, got {other:?}"),
+        }
+        assert_eq!(backend.writes(), vec![("test".to_owned(), 500)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_failed_write_reports_error() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
+        backend.set_fail_write(true);
+        let worker = BacklightWorker::spawn_with(backend);
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
+
+        // -- Exec
+        worker.cmd_tx.send(BacklightCommand::Adjust(10))?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            BacklightResult::Error(message) => assert!(message.contains("permission denied")),
+            other => panic!("expected error, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_adjust_without_reading_discovers_first()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 200)]);
+        let worker = BacklightWorker::spawn_with(backend.clone());
+
+        // -- Exec
+        worker.cmd_tx.send(BacklightCommand::Adjust(10))?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            BacklightResult::Adjusted(device) => assert_eq!(device.percentage(), 30),
+            other => panic!("expected adjusted, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_worker_spawn_with_device_removal_reports_unavailable() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
+        let worker = BacklightWorker::spawn_with(backend.clone());
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
+
+        // -- Exec
+        backend.set_devices(Vec::new());
+        worker.cmd_tx.send(BacklightCommand::Read)?;
+
+        // -- Check
+        assert!(matches!(
+            recv_result(&worker)?,
+            BacklightResult::Unavailable
+        ));
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         state: Mutex<FakeState>,
@@ -157,24 +283,28 @@ mod tests {
         }
 
         fn set_fail_write(&self, fails: bool) {
-            self.state.lock().unwrap().fail_write = fails;
+            self.state().fail_write = fails;
         }
 
         fn set_devices(&self, devices: Vec<(String, u32, u32)>) {
-            self.state.lock().unwrap().devices = devices;
+            self.state().devices = devices;
         }
 
         fn writes(&self) -> Vec<(String, u32)> {
-            self.state.lock().unwrap().writes.clone()
+            self.state().writes.clone()
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
     impl BacklightBackend for FakeBackend {
         fn devices(&self) -> Vec<(String, u32, u32)> {
-            self.state.lock().unwrap().devices.clone()
+            self.state().devices.clone()
         }
         fn write_level(&self, device: &str, level: u32) -> crate::Result<()> {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state();
             if state.fail_write {
                 return Err("permission denied".into());
             }
@@ -186,82 +316,11 @@ mod tests {
         }
     }
 
-    fn recv_result(worker: &BacklightWorker) -> BacklightResult {
-        worker
+    fn recv_result(worker: &BacklightWorker) -> Result<BacklightResult> {
+        Ok(worker
             .result_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("worker result")
-    }
-
-    #[test]
-    fn read_reports_current_percentage() {
-        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend);
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        match recv_result(&worker) {
-            BacklightResult::Reading(device) => assert_eq!(device.percentage(), 40),
-            other => panic!("expected reading, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn no_device_reports_unavailable() {
-        let backend = FakeBackend::new(Vec::new());
-        let worker = BacklightWorker::spawn_with(backend);
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BacklightResult::Unavailable));
-    }
-
-    #[test]
-    fn adjust_writes_level_and_reports_readback() {
-        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BacklightResult::Reading(_)));
-
-        worker.cmd_tx.send(BacklightCommand::Adjust(10)).unwrap();
-        match recv_result(&worker) {
-            BacklightResult::Adjusted(device) => assert_eq!(device.percentage(), 50),
-            other => panic!("expected adjusted, got {other:?}"),
-        }
-        assert_eq!(backend.writes(), vec![("test".to_owned(), 500)]);
-    }
-
-    #[test]
-    fn failed_write_reports_error() {
-        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        backend.set_fail_write(true);
-        let worker = BacklightWorker::spawn_with(backend);
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BacklightResult::Reading(_)));
-
-        worker.cmd_tx.send(BacklightCommand::Adjust(10)).unwrap();
-        match recv_result(&worker) {
-            BacklightResult::Error(message) => assert!(message.contains("permission denied")),
-            other => panic!("expected error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn adjust_without_reading_discovers_first() {
-        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 200)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(BacklightCommand::Adjust(10)).unwrap();
-        match recv_result(&worker) {
-            BacklightResult::Adjusted(device) => assert_eq!(device.percentage(), 30),
-            other => panic!("expected adjusted, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn device_removal_reports_unavailable() {
-        let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BacklightResult::Reading(_)));
-
-        backend.set_devices(Vec::new());
-        worker.cmd_tx.send(BacklightCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BacklightResult::Unavailable));
+            .recv_timeout(std::time::Duration::from_secs(5))?)
     }
 }
+
+// endregion: --- Tests

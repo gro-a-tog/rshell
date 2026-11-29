@@ -1145,9 +1145,459 @@ struct RawClient {
     floating: bool,
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
+
+    #[test]
+    fn test_services_hyprland_from_raw_snapshot_fixture_keeps_titles_with_commas() -> Result<()> {
+        // -- Exec
+        let snapshot = decode_snapshot()?;
+
+        // -- Check
+        assert_eq!(snapshot.clients.len(), 1);
+        assert_eq!(snapshot.clients[0].title, "notes, draft, final");
+        assert_eq!(snapshot.clients[0].workspace, Some(2));
+        assert_eq!(snapshot.clients[0].monitor, Some(0));
+        assert_eq!(snapshot.focused_window.as_deref(), Some("0x55d1c3f0a2a0"));
+        assert_eq!(snapshot.active_workspace, Some(1));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_from_raw_snapshot_fixture_reads_monitors_and_workspaces() -> Result<()>
+    {
+        // -- Exec
+        let snapshot = decode_snapshot()?;
+
+        // -- Check
+        assert_eq!(snapshot.monitors.len(), 1);
+        assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
+        assert!(snapshot.monitors[0].focused);
+        assert_eq!(snapshot.monitors[0].width, 1280);
+        assert_eq!(snapshot.workspaces.len(), 1);
+        assert_eq!(snapshot.workspaces[0].id, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_client_from_raw_empty_active_window_has_no_focused_window()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let raw: RawClient = serde_json::from_str("{}")?;
+
+        // -- Exec & Check
+        assert!(Client::from_raw(raw).is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_client_from_raw_rejects_invalid_addresses() -> Result<()> {
+        // -- Exec & Check
+        for address in ["", "0x", "0xzz", "not-hex"] {
+            let raw = RawClient {
+                address: address.to_owned(),
+                ..Default::default()
+            };
+            assert!(Client::from_raw(raw).is_none(), "address {address:?}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_client_from_raw_event_address_gains_snapshot_prefix() -> Result<()> {
+        // -- Setup & Fixtures
+        // The event stream reports the address without a prefix. Both forms
+        // must name the same window.
+        let raw = RawClient {
+            address: "55d1c3f0a2a0".to_owned(),
+            ..Default::default()
+        };
+
+        // -- Exec
+        let client = Client::from_raw(raw).ok_or("Should accept a bare hex address")?;
+
+        // -- Check
+        assert_eq!(client.address, "0x55d1c3f0a2a0");
+        assert_eq!(
+            valid_address("0x55d1c3f0a2a0").as_deref(),
+            Some("0x55d1c3f0a2a0")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_valid_workspace_id_special_ids_are_not_addressable() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(valid_workspace_id(-99), None);
+        assert_eq!(valid_workspace_id(0), None);
+        assert_eq!(valid_workspace_id(3), Some(3));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_border_gradient_parse_round_trips_to_hyprland_color_syntax()
+    -> Result<()> {
+        // -- Exec
+        let gradient =
+            BorderGradient::parse("b23584e4 aa1d1d20 45deg").ok_or("Should parse the gradient")?;
+
+        // -- Check
+        assert_eq!(
+            gradient.config_value(),
+            "rgba(3584e4b2) rgba(1d1d20aa) 45deg"
+        );
+        assert!(BorderGradient::parse("b23584e4 invalid 0deg").is_none());
+        assert!(BorderGradient::parse("b23584e4").is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_update_wallpaper_borders_disable_preserves_external_border_change()
+    -> Result<()> {
+        use std::os::unix::net::UnixListener;
+
+        // -- Setup & Fixtures
+        let root = std::env::temp_dir().join(format!("rshell-border-test-{}", std::process::id()));
+        let paths = SocketPaths::new(&root, "fixture");
+        std::fs::create_dir_all(
+            paths
+                .command()
+                .parent()
+                .ok_or("Should have a socket directory")?,
+        )?;
+        let server = UnixListener::bind(paths.command())?;
+        let thread = std::thread::spawn(move || -> crate::Result<()> {
+            for (expected, reply) in [
+                (
+                    "getoption general:col.active_border",
+                    r#"{"gradient":"b23584e4 0deg"}"#,
+                ),
+                (
+                    "getoption general:col.inactive_border",
+                    r#"{"gradient":"aa1d1d20 0deg"}"#,
+                ),
+                (
+                    "active_border = \"rgba(c86432b2) 0deg\", inactive_border = \"rgba(28140aaa) 0deg\"",
+                    "ok",
+                ),
+                (
+                    "getoption general:col.active_border",
+                    r#"{"gradient":"b2c86432 0deg"}"#,
+                ),
+                (
+                    "getoption general:col.inactive_border",
+                    r#"{"gradient":"aaffffff 0deg"}"#,
+                ),
+                (
+                    "active_border = \"rgba(3584e4b2) 0deg\", inactive_border = \"rgba(ffffffaa) 0deg\"",
+                    "ok",
+                ),
+            ] {
+                let (mut connection, _) = server.accept()?;
+                let mut command = String::new();
+                connection.read_to_string(&mut command)?;
+                assert!(command.contains(expected), "{command}");
+                connection.write_all(reply.as_bytes())?;
+            }
+            Ok(())
+        });
+        let mut lease = None;
+        let accent = crate::theme::Color::from_rgb(200, 100, 50);
+
+        // -- Exec & Check
+        update_wallpaper_borders(&paths, Some(accent), &mut lease)?;
+        assert!(lease.is_some());
+        update_wallpaper_borders(&paths, None, &mut lease)?;
+        assert!(lease.is_none());
+        thread
+            .join()
+            .map_err(|_| "Should join the compositor fixture thread")??;
+        std::fs::remove_dir_all(root)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_ignores_malformed_workspace_id_changes() -> Result<()> {
+        // -- Exec & Check
+        for line in [
+            "changeworkspaceid>>5",
+            "changeworkspaceid>>5,",
+            "changeworkspaceid>>5,3,1",
+            "changeworkspaceid>>five,3",
+            "changeworkspaceid>>0,3",
+            "changeworkspaceid>>5,-3",
+            "changeworkspaceid>>5,4294967296",
+            "changeworkspaceid>>5,5",
+        ] {
+            assert_eq!(parse_event(line), None, "{line}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_workspace_v2_id_and_name() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("workspacev2>>3,3"),
+            Some(Event::WorkspaceActivated {
+                id: Some(3),
+                name: "3".to_owned()
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_workspace_legacy_numeric_name() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("workspace>>7"),
+            Some(Event::WorkspaceActivated {
+                id: Some(7),
+                name: "7".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_event("workspace>>special:magic"),
+            Some(Event::WorkspaceActivated {
+                id: None,
+                name: "special:magic".to_owned()
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_open_window_preserves_commas_in_title() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("openwindow>>0x1234abcd,2,foot,notes, draft, final"),
+            Some(Event::OpenWindow {
+                address: "0x1234abcd".to_owned(),
+                workspace: "2".to_owned(),
+                class: "foot".to_owned(),
+                title: "notes, draft, final".to_owned(),
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_window_title_preserves_commas() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("windowtitlev2>>0x1234abcd,a, b, c"),
+            Some(Event::WindowTitle {
+                address: "0x1234abcd".to_owned(),
+                title: "a, b, c".to_owned(),
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_rejects_malformed_payloads() -> Result<()> {
+        // -- Exec & Check
+        for line in [
+            "workspacev2>>notanumber,3",
+            "openwindow>>nothex,1,foot,title",
+            "closewindow>>0x",
+            "windowtitlev2>>0xzz,title",
+            "movewindowv2>>0x12",
+            "monitoraddedv2>>0",
+            "no-separator",
+        ] {
+            assert_eq!(parse_event(line), None, "line {line:?}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_ignores_unknown_events() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(parse_event("submap>>resize"), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_active_layout_keyboard_and_layout() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("activelayout>>keyboard,English (US)"),
+            Some(Event::ActiveLayout {
+                keyboard: "keyboard".to_owned(),
+                layout: "English (US)".to_owned(),
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_active_window_v2_address_and_empty_payload() -> Result<()>
+    {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("activewindowv2>>0xabc123"),
+            Some(Event::ActiveWindow {
+                address: Some("0xabc123".to_owned())
+            })
+        );
+        assert_eq!(
+            parse_event("activewindowv2>>"),
+            Some(Event::ActiveWindow { address: None })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_monitor_names() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("monitoraddedv2>>1,DP-2,Some Monitor"),
+            Some(Event::MonitorAdded {
+                name: "DP-2".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_event("monitorremoved>>DP-2"),
+            Some(Event::MonitorRemoved {
+                name: "DP-2".to_owned()
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_focused_monitor_workspace_name() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("focusedmon>>DP-2,4"),
+            Some(Event::FocusedMonitor {
+                monitor: "DP-2".to_owned(),
+                workspace: "4".to_owned(),
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_parse_event_float_and_move() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_event("changefloatingmode>>0x12ab,1"),
+            Some(Event::FloatChanged {
+                address: "0x12ab".to_owned(),
+                floating: true
+            })
+        );
+        assert_eq!(
+            parse_event("movewindowv2>>0x12ab,5,5"),
+            Some(Event::MoveWindow {
+                address: "0x12ab".to_owned(),
+                workspace: Some(5),
+                workspace_name: "5".to_owned()
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_socket_paths_new_follows_instance_signature() -> Result<()> {
+        // -- Exec
+        let paths = SocketPaths::new(Path::new("/run/user/1000"), "abc_123");
+
+        // -- Check
+        assert_eq!(
+            paths.command(),
+            Path::new("/run/user/1000/hypr/abc_123/.socket.sock")
+        );
+        assert_eq!(
+            paths.events(),
+            Path::new("/run/user/1000/hypr/abc_123/.socket2.sock")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_dispatch_syntax_from_version_follows_compositor_version() -> Result<()>
+    {
+        // -- Exec & Check
+        assert_eq!(
+            DispatchSyntax::from_version("0.56.1"),
+            DispatchSyntax::Legacy
+        );
+        assert_eq!(DispatchSyntax::from_version("0.57.2"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::from_version("0.60.0"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::from_version("1.0.0"), DispatchSyntax::Lua);
+        assert_eq!(
+            DispatchSyntax::from_version("not a version"),
+            DispatchSyntax::Legacy
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_workspace_dispatch_request_matches_compositor_syntax() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            workspace_dispatch_request(3, DispatchSyntax::Legacy),
+            "dispatch workspace 3"
+        );
+        assert_eq!(
+            workspace_dispatch_request(3, DispatchSyntax::Lua),
+            "dispatch hl.dsp.focus({ workspace = 3 })"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_activate_window_dispatch_request_matches_compositor_syntax()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let address = "0x55d1c3f0a2a0";
+
+        // -- Exec & Check
+        assert_eq!(
+            activate_window_dispatch_request(address, DispatchSyntax::Legacy),
+            format!("dispatch focuswindow address:{address}")
+        );
+        assert_eq!(
+            activate_window_dispatch_request(address, DispatchSyntax::Lua),
+            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
+        );
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     /// Captured from Hyprland 0.57.2 in a live session.
     const WORKSPACES_JSON: &str = r#"[
@@ -1233,13 +1683,13 @@ mod tests {
         "monitor": 0
     }"#;
 
-    fn decode_snapshot() -> Snapshot {
-        let workspaces: Vec<RawWorkspace> = serde_json::from_str(WORKSPACES_JSON).unwrap();
-        let monitors: Vec<RawMonitor> = serde_json::from_str(MONITORS_JSON).unwrap();
-        let clients: Vec<RawClient> = serde_json::from_str(CLIENTS_JSON).unwrap();
-        let active: RawWorkspace = serde_json::from_str(ACTIVE_WORKSPACE_JSON).unwrap();
-        let focused: RawClient = serde_json::from_str(ACTIVE_WINDOW_JSON).unwrap();
-        Snapshot {
+    fn decode_snapshot() -> Result<Snapshot> {
+        let workspaces: Vec<RawWorkspace> = serde_json::from_str(WORKSPACES_JSON)?;
+        let monitors: Vec<RawMonitor> = serde_json::from_str(MONITORS_JSON)?;
+        let clients: Vec<RawClient> = serde_json::from_str(CLIENTS_JSON)?;
+        let active: RawWorkspace = serde_json::from_str(ACTIVE_WORKSPACE_JSON)?;
+        let focused: RawClient = serde_json::from_str(ACTIVE_WINDOW_JSON)?;
+        Ok(Snapshot {
             monitors: monitors.into_iter().filter_map(Monitor::from_raw).collect(),
             workspaces: workspaces
                 .into_iter()
@@ -1249,344 +1699,8 @@ mod tests {
             active_workspace: valid_workspace_id(active.id),
             focused_window: valid_address(&focused.address),
             keyboard_layout: None,
-        }
-    }
-
-    #[test]
-    fn snapshot_fixture_keeps_titles_with_commas() {
-        let snapshot = decode_snapshot();
-        assert_eq!(snapshot.clients.len(), 1);
-        assert_eq!(snapshot.clients[0].title, "notes, draft, final");
-        assert_eq!(snapshot.clients[0].workspace, Some(2));
-        assert_eq!(snapshot.clients[0].monitor, Some(0));
-        assert_eq!(snapshot.focused_window.as_deref(), Some("0x55d1c3f0a2a0"));
-        assert_eq!(snapshot.active_workspace, Some(1));
-    }
-
-    #[test]
-    fn snapshot_fixture_reads_monitors_and_workspaces() {
-        let snapshot = decode_snapshot();
-        assert_eq!(snapshot.monitors.len(), 1);
-        assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
-        assert!(snapshot.monitors[0].focused);
-        assert_eq!(snapshot.monitors[0].width, 1280);
-        assert_eq!(snapshot.workspaces.len(), 1);
-        assert_eq!(snapshot.workspaces[0].id, 1);
-    }
-
-    #[test]
-    fn empty_active_window_has_no_focused_window() {
-        let raw: RawClient = serde_json::from_str("{}").unwrap();
-        assert!(Client::from_raw(raw).is_none());
-    }
-
-    #[test]
-    fn invalid_client_addresses_are_rejected() {
-        for address in ["", "0x", "0xzz", "not-hex"] {
-            let raw = RawClient {
-                address: address.to_owned(),
-                ..Default::default()
-            };
-            assert!(Client::from_raw(raw).is_none(), "address {address:?}");
-        }
-    }
-
-    #[test]
-    fn event_addresses_gain_the_prefix_that_snapshots_use() {
-        // The event stream reports the address without a prefix. Both forms
-        // must name the same window.
-        let raw = RawClient {
-            address: "55d1c3f0a2a0".to_owned(),
-            ..Default::default()
-        };
-        let client = Client::from_raw(raw).expect("a bare hex address is valid");
-        assert_eq!(client.address, "0x55d1c3f0a2a0");
-        assert_eq!(
-            valid_address("0x55d1c3f0a2a0").as_deref(),
-            Some("0x55d1c3f0a2a0")
-        );
-    }
-
-    #[test]
-    fn special_workspace_ids_are_not_addressable() {
-        assert_eq!(valid_workspace_id(-99), None);
-        assert_eq!(valid_workspace_id(0), None);
-        assert_eq!(valid_workspace_id(3), Some(3));
-    }
-
-    #[test]
-    fn border_gradient_round_trips_from_argb_to_hyprland_color_syntax() {
-        let gradient = BorderGradient::parse("b23584e4 aa1d1d20 45deg").unwrap();
-        assert_eq!(
-            gradient.config_value(),
-            "rgba(3584e4b2) rgba(1d1d20aa) 45deg"
-        );
-        assert!(BorderGradient::parse("b23584e4 invalid 0deg").is_none());
-        assert!(BorderGradient::parse("b23584e4").is_none());
-    }
-
-    #[test]
-    fn disabling_wallpaper_borders_preserves_an_external_border_change() {
-        use std::os::unix::net::UnixListener;
-
-        let root = std::env::temp_dir().join(format!("rshell-border-test-{}", std::process::id()));
-        let paths = SocketPaths::new(&root, "fixture");
-        std::fs::create_dir_all(paths.command().parent().unwrap()).unwrap();
-        let server = UnixListener::bind(paths.command()).unwrap();
-        let thread = std::thread::spawn(move || {
-            for (expected, reply) in [
-                (
-                    "getoption general:col.active_border",
-                    r#"{"gradient":"b23584e4 0deg"}"#,
-                ),
-                (
-                    "getoption general:col.inactive_border",
-                    r#"{"gradient":"aa1d1d20 0deg"}"#,
-                ),
-                (
-                    "active_border = \"rgba(c86432b2) 0deg\", inactive_border = \"rgba(28140aaa) 0deg\"",
-                    "ok",
-                ),
-                (
-                    "getoption general:col.active_border",
-                    r#"{"gradient":"b2c86432 0deg"}"#,
-                ),
-                (
-                    "getoption general:col.inactive_border",
-                    r#"{"gradient":"aaffffff 0deg"}"#,
-                ),
-                (
-                    "active_border = \"rgba(3584e4b2) 0deg\", inactive_border = \"rgba(ffffffaa) 0deg\"",
-                    "ok",
-                ),
-            ] {
-                let (mut connection, _) = server.accept().unwrap();
-                let mut command = String::new();
-                connection.read_to_string(&mut command).unwrap();
-                assert!(command.contains(expected), "{command}");
-                connection.write_all(reply.as_bytes()).unwrap();
-            }
-        });
-        let mut lease = None;
-        let accent = crate::theme::Color::from_rgb(200, 100, 50);
-        update_wallpaper_borders(&paths, Some(accent), &mut lease).unwrap();
-        assert!(lease.is_some());
-        update_wallpaper_borders(&paths, None, &mut lease).unwrap();
-        assert!(lease.is_none());
-        thread.join().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn malformed_workspace_id_changes_are_ignored() {
-        for line in [
-            "changeworkspaceid>>5",
-            "changeworkspaceid>>5,",
-            "changeworkspaceid>>5,3,1",
-            "changeworkspaceid>>five,3",
-            "changeworkspaceid>>0,3",
-            "changeworkspaceid>>5,-3",
-            "changeworkspaceid>>5,4294967296",
-            "changeworkspaceid>>5,5",
-        ] {
-            assert_eq!(parse_event(line), None, "{line}");
-        }
-    }
-
-    #[test]
-    fn workspace_event_v2_parses_id_and_name() {
-        assert_eq!(
-            parse_event("workspacev2>>3,3"),
-            Some(Event::WorkspaceActivated {
-                id: Some(3),
-                name: "3".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn workspace_event_legacy_parses_numeric_name() {
-        assert_eq!(
-            parse_event("workspace>>7"),
-            Some(Event::WorkspaceActivated {
-                id: Some(7),
-                name: "7".to_owned()
-            })
-        );
-        assert_eq!(
-            parse_event("workspace>>special:magic"),
-            Some(Event::WorkspaceActivated {
-                id: None,
-                name: "special:magic".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn open_window_preserves_commas_in_title() {
-        assert_eq!(
-            parse_event("openwindow>>0x1234abcd,2,foot,notes, draft, final"),
-            Some(Event::OpenWindow {
-                address: "0x1234abcd".to_owned(),
-                workspace: "2".to_owned(),
-                class: "foot".to_owned(),
-                title: "notes, draft, final".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn window_title_preserves_commas() {
-        assert_eq!(
-            parse_event("windowtitlev2>>0x1234abcd,a, b, c"),
-            Some(Event::WindowTitle {
-                address: "0x1234abcd".to_owned(),
-                title: "a, b, c".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn malformed_payloads_are_rejected() {
-        for line in [
-            "workspacev2>>notanumber,3",
-            "openwindow>>nothex,1,foot,title",
-            "closewindow>>0x",
-            "windowtitlev2>>0xzz,title",
-            "movewindowv2>>0x12",
-            "monitoraddedv2>>0",
-            "no-separator",
-        ] {
-            assert_eq!(parse_event(line), None, "line {line:?}");
-        }
-    }
-
-    #[test]
-    fn unknown_events_are_ignored() {
-        assert_eq!(parse_event("submap>>resize"), None);
-    }
-
-    #[test]
-    fn active_layout_parses_keyboard_and_layout() {
-        assert_eq!(
-            parse_event("activelayout>>keyboard,English (US)"),
-            Some(Event::ActiveLayout {
-                keyboard: "keyboard".to_owned(),
-                layout: "English (US)".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn active_window_v2_parses_address_and_empty_payload() {
-        assert_eq!(
-            parse_event("activewindowv2>>0xabc123"),
-            Some(Event::ActiveWindow {
-                address: Some("0xabc123".to_owned())
-            })
-        );
-        assert_eq!(
-            parse_event("activewindowv2>>"),
-            Some(Event::ActiveWindow { address: None })
-        );
-    }
-
-    #[test]
-    fn monitor_events_parse_names() {
-        assert_eq!(
-            parse_event("monitoraddedv2>>1,DP-2,Some Monitor"),
-            Some(Event::MonitorAdded {
-                name: "DP-2".to_owned()
-            })
-        );
-        assert_eq!(
-            parse_event("monitorremoved>>DP-2"),
-            Some(Event::MonitorRemoved {
-                name: "DP-2".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn focused_monitor_parses_workspace_name() {
-        assert_eq!(
-            parse_event("focusedmon>>DP-2,4"),
-            Some(Event::FocusedMonitor {
-                monitor: "DP-2".to_owned(),
-                workspace: "4".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn float_and_move_events_parse() {
-        assert_eq!(
-            parse_event("changefloatingmode>>0x12ab,1"),
-            Some(Event::FloatChanged {
-                address: "0x12ab".to_owned(),
-                floating: true
-            })
-        );
-        assert_eq!(
-            parse_event("movewindowv2>>0x12ab,5,5"),
-            Some(Event::MoveWindow {
-                address: "0x12ab".to_owned(),
-                workspace: Some(5),
-                workspace_name: "5".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn socket_paths_follow_the_instance_signature() {
-        let paths = SocketPaths::new(Path::new("/run/user/1000"), "abc_123");
-        assert_eq!(
-            paths.command(),
-            Path::new("/run/user/1000/hypr/abc_123/.socket.sock")
-        );
-        assert_eq!(
-            paths.events(),
-            Path::new("/run/user/1000/hypr/abc_123/.socket2.sock")
-        );
-    }
-
-    #[test]
-    fn dispatch_syntax_follows_the_compositor_version() {
-        assert_eq!(
-            DispatchSyntax::from_version("0.56.1"),
-            DispatchSyntax::Legacy
-        );
-        assert_eq!(DispatchSyntax::from_version("0.57.2"), DispatchSyntax::Lua);
-        assert_eq!(DispatchSyntax::from_version("0.60.0"), DispatchSyntax::Lua);
-        assert_eq!(DispatchSyntax::from_version("1.0.0"), DispatchSyntax::Lua);
-        assert_eq!(
-            DispatchSyntax::from_version("not a version"),
-            DispatchSyntax::Legacy
-        );
-    }
-
-    #[test]
-    fn dispatch_requests_match_the_compositor_syntax() {
-        assert_eq!(
-            workspace_dispatch_request(3, DispatchSyntax::Legacy),
-            "dispatch workspace 3"
-        );
-        assert_eq!(
-            workspace_dispatch_request(3, DispatchSyntax::Lua),
-            "dispatch hl.dsp.focus({ workspace = 3 })"
-        );
-    }
-
-    #[test]
-    fn activate_window_requests_match_the_compositor_syntax() {
-        let address = "0x55d1c3f0a2a0";
-        assert_eq!(
-            activate_window_dispatch_request(address, DispatchSyntax::Legacy),
-            format!("dispatch focuswindow address:{address}")
-        );
-        assert_eq!(
-            activate_window_dispatch_request(address, DispatchSyntax::Lua),
-            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
-        );
+        })
     }
 }
+
+// endregion: --- Tests

@@ -129,67 +129,108 @@ impl Default for ClipboardHistory {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn the_history_is_bounded_and_keeps_newest_entries() {
+    fn test_services_clipboard_history_insert_is_bounded_and_keeps_newest_entries() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = ClipboardHistory::new(2);
+
+        // -- Exec
         assert!(history.insert("one"));
         assert!(history.insert("two"));
         assert!(history.insert("three"));
 
+        // -- Check
         let texts: Vec<_> = history.entries().map(ClipboardEntry::text).collect();
         assert_eq!(texts, vec!["three", "two"]);
+
+        Ok(())
     }
 
     #[test]
-    fn a_repeated_value_moves_to_the_front_without_growing() {
+    fn test_services_clipboard_history_insert_repeated_value_moves_to_front() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = ClipboardHistory::new(3);
         history.insert("one");
         history.insert("two");
         history.insert("three");
+
+        // -- Exec
         assert!(history.insert("one"));
 
+        // -- Check
         let texts: Vec<_> = history.entries().map(ClipboardEntry::text).collect();
         assert_eq!(texts, vec!["one", "three", "two"]);
         assert_eq!(history.len(), 3);
+
+        Ok(())
     }
 
     #[test]
-    fn empty_and_oversized_entries_are_ignored() {
+    fn test_services_clipboard_history_insert_ignores_empty_and_oversized() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = ClipboardHistory::default();
+
+        // -- Exec & Check
         assert!(!history.insert(""));
         assert!(!history.insert("x".repeat(MAX_CLIPBOARD_ENTRY_BYTES + 1)));
         assert_eq!(history.len(), 0);
+
+        Ok(())
     }
 
     #[test]
-    fn windows_line_endings_are_normalized() {
+    fn test_services_clipboard_history_insert_normalizes_windows_line_endings() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = ClipboardHistory::default();
+
+        // -- Exec
         assert!(history.insert("one\r\ntwo"));
+
+        // -- Check
         assert_eq!(
             history.entries().next().map(ClipboardEntry::text),
             Some("one\ntwo")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn entries_can_be_cleared() {
+    fn test_services_clipboard_history_clear_removes_entries() -> Result<()> {
+        // -- Setup & Fixtures
         let mut history = ClipboardHistory::default();
         history.insert("one");
         history.insert("two");
 
+        // -- Exec
         history.clear();
+
+        // -- Check
         assert_eq!(history.len(), 0);
+
+        Ok(())
     }
 
     #[test]
-    fn previews_are_bounded_and_single_line() {
+    fn test_services_clipboard_history_preview_is_bounded_and_single_line() -> Result<()> {
+        // -- Setup & Fixtures
         let entry = ClipboardEntry {
             text: "one\ntwo".to_owned(),
         };
+
+        // -- Exec & Check
         assert_eq!(entry.preview(5), "one t...");
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

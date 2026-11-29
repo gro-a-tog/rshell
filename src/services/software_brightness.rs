@@ -232,14 +232,24 @@ impl Dispatch<HyprlandCtmControlManagerV1, ()> for State {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn software_brightness_stays_between_visible_and_neutral() {
+    fn test_services_software_brightness_adjusted_level_stays_between_visible_and_neutral()
+    -> Result<()> {
+        // -- Exec & Check
         assert_eq!(adjusted_level(100, -10), 90);
         assert_eq!(adjusted_level(90, 20), 100);
         assert_eq!(adjusted_level(10, -20), 10);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

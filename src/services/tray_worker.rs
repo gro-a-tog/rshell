@@ -10,7 +10,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use crate::services::status_notifier::{NotifierItem, StatusNotifier, to_tray_entry};
+use crate::services::status_notifier::{
+    NotifierItem, StatusNotifier, WATCHER_BUS_NAME, to_tray_entry,
+};
 use crate::services::tray_dock_state::{TrayEntry, TrayItemIdentity};
 
 /// How long the worker waits before it scans the bus again.
@@ -76,12 +78,19 @@ pub struct TrayWorker {
 impl TrayWorker {
     /// Spawn the worker and report watcher registration failures.
     pub fn spawn() -> crate::Result<Self> {
+        Self::spawn_with(WATCHER_BUS_NAME)
+    }
+
+    /// Spawn a worker whose watcher service uses an explicit bus name.
+    /// Session-bus tests use this.
+    pub fn spawn_with(watcher_bus_name: impl Into<String>) -> crate::Result<Self> {
+        let watcher_bus_name = watcher_bus_name.into();
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();
         let (result_tx, result_rx) = mpsc::channel::<TrayResult>();
         std::thread::Builder::new()
             .name("rshell-tray".into())
             .spawn(move || {
-                let notifier = match StatusNotifier::register() {
+                let notifier = match StatusNotifier::register(&watcher_bus_name) {
                     Ok(notifier) => notifier,
                     Err(error) => {
                         let _ = result_tx.send(TrayResult::RegistrationFailed(error.to_string()));

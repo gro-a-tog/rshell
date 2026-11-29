@@ -227,104 +227,157 @@ pub fn shuffle_images(images: &[PathBuf], seed: u64) -> Vec<PathBuf> {
     shuffled.into_iter().map(|(_, path)| path).collect()
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use std::fs;
 
     #[test]
-    fn settings_default_is_valid() {
+    fn test_services_wallpaper_validate_default_is_valid() -> Result<()> {
+        // -- Setup & Fixtures
         let s = WallpaperSettings::default();
+
+        // -- Exec & Check
         // Default has no paths, should validate (no paths to check)
         assert!(s.validate().is_ok());
+
+        Ok(())
     }
 
     #[test]
-    fn static_path_empty_is_error() {
+    fn test_services_wallpaper_validate_static_path_empty_is_error() -> Result<()> {
+        // -- Setup & Fixtures
         let s = WallpaperSettings {
             mode: WallpaperMode::Static,
             static_path: Some(String::new()),
             ..WallpaperSettings::default()
         };
+
+        // -- Exec & Check
         assert!(s.validate().is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn slideshow_interval_zero_is_error() {
+    fn test_services_wallpaper_validate_slideshow_interval_zero_is_error() -> Result<()> {
+        // -- Setup & Fixtures
         let s = WallpaperSettings {
             mode: WallpaperMode::Slideshow,
             slideshow_folder: Some("/tmp".to_owned()),
             interval_seconds: 0,
             ..WallpaperSettings::default()
         };
+
+        // -- Exec & Check
         assert!(s.validate().is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn scan_images_returns_sorted_list() {
+    fn test_services_wallpaper_scan_images_returns_sorted_list() -> Result<()> {
+        // -- Setup & Fixtures
         let dir =
             std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("b.png");
         let p2 = dir.join("a.png");
-        fs::write(&p1, b"fake").unwrap();
-        fs::write(&p2, b"fake").unwrap();
+        fs::write(&p1, b"fake")?;
+        fs::write(&p2, b"fake")?;
+
+        // -- Exec
         // scan_images checks is_file but not decode, so fake files pass scan
         let result = scan_images(&dir);
+
+        // -- Check
         assert!(result.is_ok());
-        let imgs = result.unwrap();
+        let imgs = result?;
         assert_eq!(imgs.len(), 2);
         assert!(imgs[0].ends_with("a.png"));
         assert!(imgs[1].ends_with("b.png"));
+
+        Ok(())
     }
 
     #[test]
-    fn scan_images_empty_folder_errors() {
+    fn test_services_wallpaper_scan_images_empty_folder_errors() -> Result<()> {
+        // -- Setup & Fixtures
         let dir =
             std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
         let _ = fs::create_dir_all(&dir);
+
+        // -- Exec
         let result = scan_images(&dir);
+
+        // -- Check
         assert!(result.is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn a_missing_optional_setting_uses_the_default() {
-        let settings: WallpaperSettings = serde_json::from_str(r#"{"mode":"static"}"#).unwrap();
+    fn test_services_wallpaper_settings_deserialize_missing_optional_uses_default() -> Result<()> {
+        // -- Exec
+        let settings: WallpaperSettings = serde_json::from_str(r#"{"mode":"static"}"#)?;
+
+        // -- Check
         assert_eq!(settings.interval_seconds, 30);
         assert_eq!(settings.fit, WallpaperFit::Fill);
         assert!(!settings.shuffle);
+
+        Ok(())
     }
 
     #[test]
-    fn a_shuffled_list_is_deterministic_and_complete() {
+    fn test_services_wallpaper_shuffle_images_is_deterministic_and_complete() -> Result<()> {
+        // -- Setup & Fixtures
         let images = vec![
             PathBuf::from("/images/a.png"),
             PathBuf::from("/images/b.png"),
             PathBuf::from("/images/c.png"),
         ];
+
+        // -- Exec
         let first = shuffle_images(&images, folder_seed(Path::new("/images")));
         let second = shuffle_images(&images, folder_seed(Path::new("/images")));
+
+        // -- Check
         assert_eq!(first, second);
         assert_eq!(first.len(), images.len());
         for image in images {
             assert!(first.contains(&image));
         }
+
+        Ok(())
     }
 
     #[test]
-    fn different_folders_can_have_different_shuffled_orders() {
+    fn test_services_wallpaper_shuffle_images_different_folders_can_differ() -> Result<()> {
+        // -- Setup & Fixtures
         let images = vec![
             PathBuf::from("/one/a.png"),
             PathBuf::from("/one/b.png"),
             PathBuf::from("/one/c.png"),
         ];
+
+        // -- Exec
         let first = shuffle_images(&images, folder_seed(Path::new("/one")));
         let second = shuffle_images(&images, folder_seed(Path::new("/two")));
+
+        // -- Check
         assert_ne!(first, second);
+
+        Ok(())
     }
 
     #[test]
-    fn save_and_load_settings_roundtrip() {
+    fn test_services_wallpaper_settings_serialize_roundtrip() -> Result<()> {
+        // -- Setup & Fixtures
         let dir =
             std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
         let _ = fs::create_dir_all(&dir);
@@ -337,8 +390,16 @@ mod tests {
             fit: WallpaperFit::Cover,
             shuffle: true,
         };
-        let json = serde_json::to_string_pretty(&settings).unwrap();
-        let loaded: WallpaperSettings = serde_json::from_str(&json).unwrap();
+
+        // -- Exec
+        let json = serde_json::to_string_pretty(&settings)?;
+        let loaded: WallpaperSettings = serde_json::from_str(&json)?;
+
+        // -- Check
         assert_eq!(settings, loaded);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

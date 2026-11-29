@@ -274,15 +274,22 @@ impl NotificationCoordinator {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn upsert_inserts_and_replaces_by_identity() {
+    fn test_services_notification_state_upsert_inserts_and_replaces_by_identity() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = NotificationServerState::default();
         let id = NotificationId::new("app", 1);
         let n = Notification::new(id.clone(), "App", "One", "");
+
+        // -- Exec & Check
         state.upsert(id.clone(), n);
         assert_eq!(state.unread_count(), 1);
 
@@ -290,19 +297,38 @@ mod tests {
         state.upsert(id.clone(), n2);
         assert_eq!(state.tracked_count(), 1);
         assert_eq!(state.unread_count(), 1);
-        assert_eq!(state.tracked(&id).unwrap().notification.summary(), "Two");
+        assert_eq!(
+            state
+                .tracked(&id)
+                .ok_or("Should track the notification")?
+                .notification
+                .summary(),
+            "Two"
+        );
+
+        Ok(())
     }
 
     #[test]
-    fn close_records_reason_and_decrements() {
+    fn test_services_notification_state_close_records_reason_and_decrements() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = NotificationServerState::default();
         let id = NotificationId::new("app", 1);
         state.upsert(id.clone(), Notification::new(id.clone(), "App", "One", ""));
+
+        // -- Exec & Check
         assert!(state.close(&id, CloseReason::DismissedByUser));
         assert_eq!(state.unread_count(), 0);
         assert_eq!(
-            state.tracked(&id).unwrap().close_reason,
+            state
+                .tracked(&id)
+                .ok_or("Should keep tracking the closed notification")?
+                .close_reason,
             Some(CloseReason::DismissedByUser)
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

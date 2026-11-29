@@ -304,52 +304,83 @@ pub(crate) fn connect_and_send_at(path: &Path, msg: &CommandMessage) -> io::Resu
     read_message(&mut stream).map(|opt| opt.unwrap_or_else(|| CommandMessage::new(1, b"")))
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use std::thread;
 
     #[test]
-    fn round_trip_message() {
+    fn test_services_command_server_read_message_round_trip() -> Result<()> {
+        // -- Setup & Fixtures
         let mut buf = Vec::new();
         let msg = CommandMessage::new(1, b"ping");
-        write_message(&mut buf, &msg).unwrap();
+        write_message(&mut buf, &msg)?;
         let mut reader = std::io::Cursor::new(buf);
-        let back = read_message(&mut reader).unwrap().unwrap();
+
+        // -- Exec
+        let back = read_message(&mut reader)?.ok_or("Should read the message back")?;
+
+        // -- Check
         assert_eq!(back.version, 1);
         assert_eq!(back.payload, b"ping");
+
+        Ok(())
     }
 
     #[test]
-    fn empty_stream_returns_none() {
+    fn test_services_command_server_read_message_empty_stream_returns_none() -> Result<()> {
+        // -- Setup & Fixtures
         let mut reader = std::io::Cursor::new(Vec::<u8>::new());
-        assert!(read_message(&mut reader).unwrap().is_none());
+
+        // -- Exec & Check
+        assert!(read_message(&mut reader)?.is_none());
+
+        Ok(())
     }
 
     #[test]
-    fn oversized_message_rejected() {
+    fn test_services_command_server_read_message_rejects_oversized() -> Result<()> {
+        // -- Setup & Fixtures
         let mut buf = Vec::new();
         // Write a length prefix exceeding MAX_MESSAGE_SIZE
         let huge_len = (MAX_MESSAGE_SIZE + 1) as u32;
         buf.extend_from_slice(&huge_len.to_le_bytes());
         let mut reader = std::io::Cursor::new(buf);
+
+        // -- Exec
         let result = read_message(&mut reader);
+
+        // -- Check
         assert!(result.is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn malformed_message_rejected() {
+    fn test_services_command_server_read_message_rejects_malformed() -> Result<()> {
+        // -- Setup & Fixtures
         // Truncated: length says 10 bytes but only 3 provided
         let mut buf = Vec::new();
         buf.extend_from_slice(&10u32.to_le_bytes());
         buf.extend_from_slice(b"abc");
         let mut reader = std::io::Cursor::new(buf);
+
+        // -- Exec
         let result = read_message(&mut reader);
+
+        // -- Check
         assert!(result.is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn server_client_round_trip() {
+    fn test_services_command_server_read_message_server_client_round_trip() -> Result<()> {
+        // -- Setup & Fixtures
         // Use a temp socket path by overriding env
         let tmp_dir = std::env::temp_dir().join(format!("rshell-cmd-test-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp_dir);
@@ -357,164 +388,224 @@ mod tests {
         // Clean up
         let _ = std::fs::remove_file(&sock);
 
-        let listener = UnixListener::bind(&sock).unwrap();
-        listener.set_nonblocking(false).unwrap();
+        let listener = UnixListener::bind(&sock)?;
+        listener.set_nonblocking(false)?;
 
-        let server_thread = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
-            stream.set_write_timeout(Some(SOCKET_TIMEOUT)).unwrap();
-            let msg = read_message(&mut stream).unwrap().unwrap();
+        let server_thread = thread::spawn(move || -> crate::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
+            stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
+            let msg = read_message(&mut stream)?.ok_or("Should read the client request")?;
             let cmd = String::from_utf8_lossy(&msg.payload);
             let resp = match cmd.as_ref() {
                 "ping" => CommandMessage::new(1, b"pong"),
                 _ => CommandMessage::new(1, b"error: unknown"),
             };
-            write_message(&mut stream, &resp).unwrap();
+            write_message(&mut stream, &resp)?;
+            Ok(())
         });
 
+        // -- Exec
         // Client
-        let mut stream = UnixStream::connect(&sock).unwrap();
-        stream.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
-        stream.set_write_timeout(Some(SOCKET_TIMEOUT)).unwrap();
+        let mut stream = UnixStream::connect(&sock)?;
+        stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
+        stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
         let msg = CommandMessage::new(1, b"ping");
-        write_message(&mut stream, &msg).unwrap();
-        let resp = read_message(&mut stream).unwrap().unwrap();
+        write_message(&mut stream, &msg)?;
+        let resp = read_message(&mut stream)?.ok_or("Should read the server response")?;
+
+        // -- Check
         assert_eq!(resp.payload, b"pong");
 
-        server_thread.join().unwrap();
+        server_thread
+            .join()
+            .map_err(|_| "Should join the server thread")??;
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir(&tmp_dir);
+
+        Ok(())
     }
 
     #[test]
-    fn duplicate_startup_rejected() {
+    fn test_services_command_server_bind_duplicate_startup_rejected() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp_dir = std::env::temp_dir().join(format!("rshell-dup-test-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp_dir);
         let sock = tmp_dir.join("dup.sock");
         let _ = std::fs::remove_file(&sock);
 
+        // -- Exec
         // Bind first
-        let listener1 = UnixListener::bind(&sock).unwrap();
+        let listener1 = UnixListener::bind(&sock)?;
         // Try to bind second (should fail because socket exists and is live)
         // Simulate by checking if connect succeeds
         let connect_result = UnixStream::connect(&sock);
+
+        // -- Check
         assert!(connect_result.is_ok());
 
         drop(listener1);
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir(&tmp_dir);
+
+        Ok(())
     }
 
     #[test]
-    fn shutdown_cleanup_removes_socket() {
+    fn test_services_command_server_drop_removes_socket() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp_dir = std::env::temp_dir().join(format!("rshell-cleanup-test-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp_dir);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))?;
         }
         let sock = tmp_dir.join("cleanup.sock");
         let _ = std::fs::remove_file(&sock);
 
+        // -- Exec & Check
         {
-            let _server = CommandServer::bind_at(sock.clone()).unwrap();
+            let _server = CommandServer::bind_at(sock.clone())?;
             assert!(sock.exists());
         }
         // After drop, socket should be removed
         assert!(!sock.exists());
 
         let _ = std::fs::remove_dir(&tmp_dir);
+
+        Ok(())
     }
+
     #[test]
-    fn cleanup_preserves_regular_file() {
+    fn test_services_command_server_cleanup_socket_preserves_regular_file() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-cleanup-reg-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp);
         let file_path = tmp.join("not_a_socket.txt");
-        std::fs::write(&file_path, b"preserve me").unwrap();
-        cleanup_socket(&file_path).unwrap();
+        std::fs::write(&file_path, b"preserve me")?;
+
+        // -- Exec
+        cleanup_socket(&file_path)?;
+
+        // -- Check
         assert!(file_path.exists(), "regular file should be preserved");
         let _ = std::fs::remove_file(&file_path);
         let _ = std::fs::remove_dir(&tmp);
+
+        Ok(())
     }
 
     #[test]
-    fn cleanup_preserves_replacement_at_shutdown() {
+    fn test_services_command_server_cleanup_socket_preserves_replacement_at_shutdown() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-cleanup-repl-{}", line!()));
         let _ = std::fs::create_dir_all(&tmp);
         let sock_path = tmp.join("test.sock");
-        std::fs::write(&sock_path, b"not a socket").unwrap();
-        cleanup_socket(&sock_path).unwrap();
+        std::fs::write(&sock_path, b"not a socket")?;
+
+        // -- Exec
+        cleanup_socket(&sock_path)?;
+
+        // -- Check
         assert!(sock_path.exists(), "replacement file should be preserved");
         let _ = std::fs::remove_file(&sock_path);
         let _ = std::fs::remove_dir(&tmp);
+
+        Ok(())
     }
 
     #[test]
-    fn idle_serve_shuts_down_and_removes_socket() {
+    fn test_services_command_server_serve_idle_shuts_down_and_removes_socket() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-serve-idle-{}", line!()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
         }
         let sock = tmp.join("idle.sock");
-        let server = CommandServer::bind_at(sock.clone()).unwrap();
+        let server = CommandServer::bind_at(sock.clone())?;
         let (tx, _) = async_channel::bounded::<DispatchRequest>(1);
         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+
+        // -- Exec
         let handle = std::thread::spawn(move || server.serve(&tx, shutdown_rx));
         std::thread::sleep(std::time::Duration::from_millis(20));
-        shutdown_tx.send(()).unwrap();
-        handle.join().unwrap().unwrap();
+        shutdown_tx.send(())?;
+        handle
+            .join()
+            .map_err(|_| "Should join the serve thread")??;
+
+        // -- Check
         assert!(!sock.exists(), "socket should be removed after serve exits");
         let _ = std::fs::remove_dir_all(&tmp);
+
+        Ok(())
     }
 
     #[test]
-    fn bind_creates_private_dir() {
+    fn test_services_command_server_bind_at_creates_private_dir() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-bind-dir-{}", line!()));
         let _ = std::fs::remove_dir_all(&tmp);
         let sock = tmp.join("test.sock");
-        let server = CommandServer::bind_at(sock.clone()).unwrap();
+
+        // -- Exec
+        let server = CommandServer::bind_at(sock.clone())?;
+
+        // -- Check
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let meta = std::fs::metadata(&tmp).unwrap();
+            let meta = std::fs::metadata(&tmp)?;
             assert_eq!(meta.permissions().mode() & 0o777, 0o700);
         }
         assert!(sock.exists());
         drop(server);
         assert!(!sock.exists());
         let _ = std::fs::remove_dir_all(&tmp);
+
+        Ok(())
     }
+
     #[test]
-    fn drop_preserves_replacement_socket() {
+    fn test_services_command_server_drop_preserves_replacement_socket() -> Result<()> {
+        // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-drop-repl-{}", line!()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
         }
         let sock = tmp.join("test.sock");
         // Bind server
-        let server = CommandServer::bind_at(sock.clone()).unwrap();
+        let server = CommandServer::bind_at(sock.clone())?;
         assert!(sock.exists());
         // Replace the pathname with a different socket
         let replacement = tmp.join("replacement.sock");
         let _ = std::fs::remove_file(&replacement);
-        let _listener = std::os::unix::net::UnixListener::bind(&replacement).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&replacement)?;
         // Remove original and rename replacement to original path
-        std::fs::remove_file(&sock).unwrap();
-        std::fs::rename(&replacement, &sock).unwrap();
+        std::fs::remove_file(&sock)?;
+        std::fs::rename(&replacement, &sock)?;
+
+        // -- Exec
         // Drop original server - should NOT remove the replacement
         drop(server);
+
+        // -- Check
         assert!(sock.exists(), "replacement socket should be preserved");
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir_all(&tmp);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

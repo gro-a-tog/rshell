@@ -402,44 +402,296 @@ fn run_worker(
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
+    use std::sync::PoisonError;
 
     #[test]
-    fn catalog_stamp_changes_when_desktop_files_change() {
+    fn test_services_app_launcher_catalog_stamp_changes_when_desktop_files_change() -> Result<()> {
+        // -- Setup & Fixtures
         let root =
             std::env::temp_dir().join(format!("rshell-catalog-stamp-{}", std::process::id()));
         let path = root.join("new.desktop");
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&root)?;
         let directories = [root.clone()];
         let initial = catalog_stamp(&directories);
-        fs::write(&path, "one").unwrap();
+
+        // -- Exec & Check
+        fs::write(&path, "one")?;
         let installed = catalog_stamp(&directories);
         assert_ne!(installed, initial);
-        fs::write(&path, "updated").unwrap();
+        fs::write(&path, "updated")?;
         assert_ne!(catalog_stamp(&directories), installed);
-        fs::remove_file(path).unwrap();
+        fs::remove_file(path)?;
         assert_eq!(catalog_stamp(&directories), initial);
-        fs::remove_dir(root).unwrap();
+        fs::remove_dir(root)?;
+
+        Ok(())
     }
 
     #[test]
-    fn exited_desktop_process_is_reaped() {
+    fn test_services_app_launcher_reap_exited_desktop_process() -> Result<()> {
+        // -- Setup & Fixtures
         let backend = ProcessLaunchBackend::default();
         let mut app = entry("test-exit", "Exit", None);
         app.exec = "sh -c \"exit 0\"".into();
-        backend.launch(&app, &[]).unwrap();
+        backend.launch(&app, &[])?;
+
+        // -- Exec & Check
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             backend.reap();
-            if backend.children.lock().unwrap().is_empty() {
+            if backend
+                .children
+                .lock()
+                .map_err(|err| err.to_string())?
+                .is_empty()
+            {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "child did not exit");
             std::thread::sleep(Duration::from_millis(5));
         }
+
+        Ok(())
     }
+
+    #[test]
+    fn test_services_app_launcher_search_matches_name_id_and_keywords() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut first = entry("firefox", "Firefox", None);
+        first.keywords = vec!["web".to_owned()];
+        let catalog = AppCatalog::from_entries([
+            first,
+            entry("code", "Visual Studio Code", None),
+            entry("hidden", "Hidden", None),
+        ]);
+
+        // -- Exec & Check
+        assert_eq!(catalog.search("fire").len(), 1);
+        assert_eq!(catalog.search("code").len(), 1);
+        assert_eq!(catalog.search("web").len(), 1);
+        assert_eq!(catalog.search("").len(), 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_search_ranks_exact_and_prefix_matches_first() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries_for_desktop(
+            [
+                entry("tools", "Firefox Tools", None),
+                entry("firefox", "Firefox", None),
+                entry("firefox-nightly", "Firefox Nightly", None),
+            ],
+            Some("Hyprland".to_owned()),
+        );
+
+        // -- Exec
+        let ids: Vec<_> = catalog
+            .search("fire")
+            .into_iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+
+        // -- Check
+        assert_eq!(ids, vec!["firefox", "firefox-nightly", "tools"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_search_applies_desktop_visibility() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut gnome_only = entry("gnome-only", "GNOME Only", None);
+        gnome_only.only_show_in = vec!["GNOME".to_owned()];
+        let mut not_hyprland = entry("not-hyprland", "Not Hyprland", None);
+        not_hyprland.not_show_in = vec!["Hyprland".to_owned()];
+        let catalog = AppCatalog::from_entries_for_desktop(
+            [gnome_only, not_hyprland, entry("shown", "Shown", None)],
+            Some("Hyprland".to_owned()),
+        );
+
+        // -- Exec
+        let ids: Vec<_> = catalog
+            .search("")
+            .into_iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+
+        // -- Check
+        assert_eq!(ids, vec!["shown"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_search_never_shows_hidden_entries() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut hidden = entry("hidden", "Hidden", None);
+        hidden.hidden = true;
+        let mut quiet = entry("quiet", "Quiet", None);
+        quiet.no_display = true;
+        let catalog = AppCatalog::from_entries([hidden, quiet, entry("shown", "Shown", None)]);
+
+        // -- Exec
+        let names: Vec<_> = catalog
+            .search("")
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+
+        // -- Check
+        assert_eq!(names, vec!["shown".to_owned()]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_entry_for_class_uses_startup_wm_class() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
+
+        // -- Exec & Check
+        assert_eq!(
+            catalog.entry_for_class("Firefox").map(|e| e.id.clone()),
+            Some("firefox".to_owned())
+        );
+        assert!(catalog.entry_for_class("").is_none());
+        assert!(catalog.entry_for_class("other").is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_display_name_for_class_resolves_ids_and_unambiguous_executables()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut terminal = entry("com.mitchellh.ghostty", "Ghostty", None);
+        terminal.exec = "/usr/bin/ghostty --gtk-single-instance=true".to_owned();
+        let mut browser = entry("browser", "Browser", None);
+        browser.exec = "/usr/bin/helper --browser".to_owned();
+        let mut mail = entry("mail", "Mail", None);
+        mail.exec = "/usr/bin/helper --mail".to_owned();
+        let catalog = AppCatalog::from_entries([terminal, browser, mail]);
+
+        // -- Exec & Check
+        assert_eq!(
+            catalog.display_name_for_class("com.Mitchellh.ghostty.desktop"),
+            "Ghostty"
+        );
+        assert_eq!(catalog.display_name_for_class("ghostty"), "Ghostty");
+        assert_eq!(
+            catalog.display_name_for_class("org.example.some-app"),
+            "Some App"
+        );
+        assert!(catalog.entry_for_class("helper").is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_spawn_with_launches_known_entry() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
+        let backend = FakeBackend::new();
+        let worker = LauncherWorker::spawn_with(catalog, backend.clone());
+
+        // -- Exec
+        worker.cmd_tx.send(LauncherCommand::Launch {
+            request: 42,
+            id: "firefox".to_owned(),
+            args: vec!["https://example.com".to_owned()],
+        })?;
+
+        // -- Check
+        let result = worker.result_rx.recv()?;
+        assert!(matches!(result, LauncherResult::Catalog(_)));
+        let result = worker.result_rx.recv()?;
+        match result {
+            LauncherResult::Started { id, request } => {
+                assert_eq!(request, 42);
+                assert_eq!(id, "firefox");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        let launched = backend.launched.lock().map_err(|err| err.to_string())?;
+        assert_eq!(launched.len(), 1);
+        assert_eq!(launched[0].0, "firefox");
+        assert_eq!(launched[0].1, vec!["https://example.com".to_owned()]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_spawn_with_reports_unknown_entry() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
+        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::new());
+
+        // -- Exec
+        worker.cmd_tx.send(LauncherCommand::Launch {
+            request: 42,
+            id: "missing".to_owned(),
+            args: Vec::new(),
+        })?;
+
+        // -- Check
+        let _ = worker.result_rx.recv()?;
+        match worker.result_rx.recv()? {
+            LauncherResult::Failed {
+                id,
+                message,
+                request,
+            } => {
+                assert_eq!(request, 42);
+                assert_eq!(id, "missing");
+                assert!(message.contains("unknown desktop entry"));
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_app_launcher_spawn_with_reports_failed_start() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
+        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::failing());
+
+        // -- Exec
+        worker.cmd_tx.send(LauncherCommand::Launch {
+            request: 42,
+            id: "firefox".to_owned(),
+            args: Vec::new(),
+        })?;
+
+        // -- Check
+        let _ = worker.result_rx.recv()?;
+        match worker.result_rx.recv()? {
+            LauncherResult::Failed {
+                id,
+                message,
+                request,
+            } => {
+                assert_eq!(request, 42);
+                assert_eq!(id, "firefox");
+                assert_eq!(message, "spawn failed");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     fn entry(id: &str, name: &str, class: Option<&str>) -> DesktopEntry {
         DesktopEntry {
@@ -482,10 +734,10 @@ mod tests {
     }
 
     impl LaunchBackend for FakeBackend {
-        fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32> {
+        fn launch(&self, entry: &DesktopEntry, args: &[String]) -> crate::Result<u32> {
             self.launched
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .push((entry.id.clone(), args.to_vec()));
             if self.fail {
                 Err("spawn failed".into())
@@ -494,185 +746,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn search_matches_name_id_and_keywords() {
-        let mut first = entry("firefox", "Firefox", None);
-        first.keywords = vec!["web".to_owned()];
-        let catalog = AppCatalog::from_entries([
-            first,
-            entry("code", "Visual Studio Code", None),
-            entry("hidden", "Hidden", None),
-        ]);
-        assert_eq!(catalog.search("fire").len(), 1);
-        assert_eq!(catalog.search("code").len(), 1);
-        assert_eq!(catalog.search("web").len(), 1);
-        assert_eq!(catalog.search("").len(), 3);
-    }
-
-    #[test]
-    fn search_ranks_exact_and_prefix_matches_first() {
-        let catalog = AppCatalog::from_entries_for_desktop(
-            [
-                entry("tools", "Firefox Tools", None),
-                entry("firefox", "Firefox", None),
-                entry("firefox-nightly", "Firefox Nightly", None),
-            ],
-            Some("Hyprland".to_owned()),
-        );
-        let ids: Vec<_> = catalog
-            .search("fire")
-            .into_iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
-        assert_eq!(ids, vec!["firefox", "firefox-nightly", "tools"]);
-    }
-
-    #[test]
-    fn desktop_visibility_is_applied_to_catalog_search() {
-        let mut gnome_only = entry("gnome-only", "GNOME Only", None);
-        gnome_only.only_show_in = vec!["GNOME".to_owned()];
-        let mut not_hyprland = entry("not-hyprland", "Not Hyprland", None);
-        not_hyprland.not_show_in = vec!["Hyprland".to_owned()];
-        let catalog = AppCatalog::from_entries_for_desktop(
-            [gnome_only, not_hyprland, entry("shown", "Shown", None)],
-            Some("Hyprland".to_owned()),
-        );
-        let ids: Vec<_> = catalog
-            .search("")
-            .into_iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
-        assert_eq!(ids, vec!["shown"]);
-    }
-
-    #[test]
-    fn hidden_entries_never_appear_in_search() {
-        let mut hidden = entry("hidden", "Hidden", None);
-        hidden.hidden = true;
-        let mut quiet = entry("quiet", "Quiet", None);
-        quiet.no_display = true;
-        let catalog = AppCatalog::from_entries([hidden, quiet, entry("shown", "Shown", None)]);
-        let names: Vec<_> = catalog
-            .search("")
-            .into_iter()
-            .map(|entry| entry.id.clone())
-            .collect();
-        assert_eq!(names, vec!["shown".to_owned()]);
-    }
-
-    #[test]
-    fn entry_for_class_uses_startup_wm_class() {
-        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
-        assert_eq!(
-            catalog.entry_for_class("Firefox").map(|e| e.id.clone()),
-            Some("firefox".to_owned())
-        );
-        assert!(catalog.entry_for_class("").is_none());
-        assert!(catalog.entry_for_class("other").is_none());
-    }
-
-    #[test]
-    fn display_name_resolves_desktop_ids_and_unambiguous_executables() {
-        let mut terminal = entry("com.mitchellh.ghostty", "Ghostty", None);
-        terminal.exec = "/usr/bin/ghostty --gtk-single-instance=true".to_owned();
-        let mut browser = entry("browser", "Browser", None);
-        browser.exec = "/usr/bin/helper --browser".to_owned();
-        let mut mail = entry("mail", "Mail", None);
-        mail.exec = "/usr/bin/helper --mail".to_owned();
-        let catalog = AppCatalog::from_entries([terminal, browser, mail]);
-        assert_eq!(
-            catalog.display_name_for_class("com.Mitchellh.ghostty.desktop"),
-            "Ghostty"
-        );
-        assert_eq!(catalog.display_name_for_class("ghostty"), "Ghostty");
-        assert_eq!(
-            catalog.display_name_for_class("org.example.some-app"),
-            "Some App"
-        );
-        assert!(catalog.entry_for_class("helper").is_none());
-    }
-
-    #[test]
-    fn worker_launches_a_known_entry() {
-        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let backend = FakeBackend::new();
-        let worker = LauncherWorker::spawn_with(catalog, backend.clone());
-        worker
-            .cmd_tx
-            .send(LauncherCommand::Launch {
-                request: 42,
-                id: "firefox".to_owned(),
-                args: vec!["https://example.com".to_owned()],
-            })
-            .expect("send command");
-        let result = worker.result_rx.recv().expect("catalog result");
-        assert!(matches!(result, LauncherResult::Catalog(_)));
-        let result = worker.result_rx.recv().expect("launch result");
-        match result {
-            LauncherResult::Started { id, request } => {
-                assert_eq!(request, 42);
-                assert_eq!(id, "firefox");
-            }
-            other => panic!("unexpected result: {other:?}"),
-        }
-        let launched = backend.launched.lock().unwrap();
-        assert_eq!(launched.len(), 1);
-        assert_eq!(launched[0].0, "firefox");
-        assert_eq!(launched[0].1, vec!["https://example.com".to_owned()]);
-    }
-
-    #[test]
-    fn worker_reports_an_unknown_entry() {
-        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::new());
-        worker
-            .cmd_tx
-            .send(LauncherCommand::Launch {
-                request: 42,
-                id: "missing".to_owned(),
-                args: Vec::new(),
-            })
-            .expect("send command");
-        let _ = worker.result_rx.recv().expect("catalog result");
-        match worker.result_rx.recv().expect("launch result") {
-            LauncherResult::Failed {
-                id,
-                message,
-                request,
-            } => {
-                assert_eq!(request, 42);
-                assert_eq!(id, "missing");
-                assert!(message.contains("unknown desktop entry"));
-            }
-            other => panic!("unexpected result: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn worker_reports_a_failed_start() {
-        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::failing());
-        worker
-            .cmd_tx
-            .send(LauncherCommand::Launch {
-                request: 42,
-                id: "firefox".to_owned(),
-                args: Vec::new(),
-            })
-            .expect("send command");
-        let _ = worker.result_rx.recv().expect("catalog result");
-        match worker.result_rx.recv().expect("launch result") {
-            LauncherResult::Failed {
-                id,
-                message,
-                request,
-            } => {
-                assert_eq!(request, 42);
-                assert_eq!(id, "firefox");
-                assert_eq!(message, "spawn failed");
-            }
-            other => panic!("unexpected result: {other:?}"),
-        }
-    }
 }
+
+// endregion: --- Tests

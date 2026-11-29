@@ -36,12 +36,17 @@ pub fn labels(active: [bool; 2]) -> impl Iterator<Item = &'static str> {
         .filter_map(|((_, label), on)| on.then_some(label))
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn reads_active_keyboard_leds_and_ignores_other_devices() {
+    fn test_services_lock_keys_read_active_keyboard_leds_and_ignores_other_devices() -> Result<()> {
+        // -- Setup & Fixtures
         let root = std::env::temp_dir().join(format!("rshell-lock-keys-{}", std::process::id()));
         for (name, value) in [
             ("input0::capslock", "0\n"),
@@ -51,11 +56,19 @@ mod tests {
             ("other::numlock", "1\n"),
         ] {
             let led = root.join(name);
-            fs::create_dir_all(&led).unwrap();
-            fs::write(led.join("brightness"), value).unwrap();
+            fs::create_dir_all(&led)?;
+            fs::write(led.join("brightness"), value)?;
         }
+
+        // -- Exec
         let active = read(&root);
-        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&root)?;
+
+        // -- Check
         assert_eq!(labels(active).collect::<Vec<_>>(), ["Caps Lock"]);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

@@ -560,50 +560,71 @@ impl Render for LayerSurfaceView {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
-    use super::{OutputIdentity, SessionGeneration, SurfaceRegistry};
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+    use super::*;
 
     #[test]
-    fn registry_scopes_surfaces_by_output_identity() {
+    fn test_layer_shell_insert_scopes_surfaces_by_output_identity() -> Result<()> {
+        // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let first = OutputIdentity::new("output-a");
         let second = OutputIdentity::new("output-b");
 
+        // -- Exec
         registry.insert(first.clone(), 1);
         registry.insert(second.clone(), 2);
 
+        // -- Check
         assert_eq!(registry.len(), 2);
         assert_eq!(registry.get(&first), Some(&1));
         assert_eq!(registry.get(&second), Some(&2));
         assert!(registry.contains_output(&first));
+
+        Ok(())
     }
 
     #[test]
-    fn removing_one_output_does_not_remove_another() {
+    fn test_layer_shell_remove_output_keeps_other_outputs() -> Result<()> {
+        // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let first = OutputIdentity::new("output-a");
         let second = OutputIdentity::new("output-b");
         registry.insert(first.clone(), 1);
         registry.insert(second.clone(), 2);
 
+        // -- Exec
         let removed = registry.remove_output(&first);
 
+        // -- Check
         assert_eq!(removed, vec![1]);
         assert!(!registry.contains_output(&first));
         assert!(registry.contains_output(&second));
+
+        Ok(())
     }
 
     #[test]
-    fn removing_last_output_does_not_advance_session_generation() {
+    fn test_layer_shell_remove_output_last_keeps_session_generation() -> Result<()> {
+        // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let output = OutputIdentity::new("output-a");
         registry.insert(output.clone(), 1);
 
+        // -- Exec
         let removed = registry.remove_output(&output);
 
+        // -- Check
         assert_eq!(removed, vec![1]);
         assert!(registry.is_empty());
         assert_eq!(registry.generation(), SessionGeneration::INITIAL);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

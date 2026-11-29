@@ -37,12 +37,17 @@ fn parse(response: &str) -> Option<Reading> {
     })
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn parses_weather_and_rejects_error_responses() {
+    fn test_services_weather_parse_reading_and_rejects_error_responses() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(
             parse("Partly cloudy;+21°C\n"),
             Some(Reading {
@@ -50,9 +55,18 @@ mod tests {
                 temperature: 21,
             })
         );
-        assert_eq!(parse("Clear;-12°C").unwrap().temperature, -12);
+        assert_eq!(
+            parse("Clear;-12°C")
+                .ok_or("Should parse a negative temperature")?
+                .temperature,
+            -12
+        );
         assert_eq!(parse("Unknown location"), None);
         assert_eq!(parse("Clear;99°C"), None);
         assert_eq!(parse("Clear;75°F"), None);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

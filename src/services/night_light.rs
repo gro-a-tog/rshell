@@ -158,10 +158,130 @@ fn watch_with(
     Ok((actions, receiver))
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    #[test]
+    fn test_services_night_light_transition_starts_and_stops_with_confirmed_state() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = fake(State::Inactive);
+
+        // -- Exec & Check
+        assert_eq!(transition(&backend, true), (Ok(State::Active), None));
+        assert_eq!(transition(&backend, false), (Ok(State::Inactive), None));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_night_light_transition_missing_unit_has_no_toggle_target() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = fake(State::Unavailable);
+        assert_eq!(backend.read(), Ok(State::Unavailable));
+        assert_eq!(State::Unavailable.toggle_target(), None);
+
+        // -- Exec
+        let (state, error) = transition(&backend, true);
+
+        // -- Check
+        assert_eq!(state, Ok(State::Unavailable));
+        assert!(error.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_night_light_transition_failed_action_keeps_actual_state_and_reports_error()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut backend = fake(State::Active);
+        backend.fail = true;
+
+        // -- Exec & Check
+        assert_eq!(
+            transition(&backend, false),
+            (Ok(State::Active), Some("Service action failed".into()))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_night_light_transition_requires_matching_readback() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut backend = fake(State::Inactive);
+        backend.ignore_change = true;
+
+        // -- Exec
+        let (status, error) = transition(&backend, true);
+
+        // -- Check
+        assert_eq!(status, Ok(State::Inactive));
+        assert!(error.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_night_light_watch_with_reads_state_and_observes_external_changes() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let backend = fake(State::Active);
+        let state = backend.state.clone();
+
+        // -- Exec
+        let (_actions, updates) = watch_with(backend, Duration::from_millis(5))?;
+
+        // -- Check
+        let receive = || {
+            for _ in 0..100 {
+                if let Ok(update) = updates.try_recv() {
+                    return update;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("Night Light update did not arrive");
+        };
+        assert!(matches!(receive(), Update::Status(Ok(State::Active))));
+        *state.lock().map_err(|err| err.to_string())? = State::Inactive;
+        assert!(matches!(receive(), Update::Status(Ok(State::Inactive))));
+        *state.lock().map_err(|err| err.to_string())? = State::Unavailable;
+        assert!(matches!(receive(), Update::Status(Ok(State::Unavailable))));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_night_light_parse_status_user_unit_states() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            parse_status("ActiveState=active\nLoadState=loaded\n"),
+            Ok(State::Active)
+        );
+        assert_eq!(
+            parse_status("LoadState=loaded\nActiveState=inactive\n"),
+            Ok(State::Inactive)
+        );
+        assert_eq!(
+            parse_status("LoadState=loaded\nActiveState=failed\n"),
+            Ok(State::Failed)
+        );
+        assert_eq!(
+            parse_status("LoadState=not-found\nActiveState=inactive\n"),
+            Ok(State::Unavailable)
+        );
+        assert!(parse_status("").is_err());
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeService {
         state: Arc<Mutex<State>>,
@@ -171,11 +291,11 @@ mod tests {
 
     impl Backend for FakeService {
         fn read(&self) -> Reading {
-            Ok(*self.state.lock().unwrap())
+            Ok(*self.state.lock().unwrap_or_else(PoisonError::into_inner))
         }
 
         fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if self.fail || *state == State::Unavailable {
                 return Err("Service action failed".into());
             }
@@ -197,82 +317,6 @@ mod tests {
             ignore_change: false,
         }
     }
-
-    #[test]
-    fn starts_and_stops_with_confirmed_state() {
-        let backend = fake(State::Inactive);
-        assert_eq!(transition(&backend, true), (Ok(State::Active), None));
-        assert_eq!(transition(&backend, false), (Ok(State::Inactive), None));
-    }
-
-    #[test]
-    fn missing_unit_has_no_toggle_target() {
-        let backend = fake(State::Unavailable);
-        assert_eq!(backend.read(), Ok(State::Unavailable));
-        assert_eq!(State::Unavailable.toggle_target(), None);
-        let (state, error) = transition(&backend, true);
-        assert_eq!(state, Ok(State::Unavailable));
-        assert!(error.is_some());
-    }
-
-    #[test]
-    fn failed_action_keeps_actual_state_and_reports_error() {
-        let mut backend = fake(State::Active);
-        backend.fail = true;
-        assert_eq!(
-            transition(&backend, false),
-            (Ok(State::Active), Some("Service action failed".into()))
-        );
-    }
-
-    #[test]
-    fn a_successful_command_requires_matching_readback() {
-        let mut backend = fake(State::Inactive);
-        backend.ignore_change = true;
-        let (status, error) = transition(&backend, true);
-        assert_eq!(status, Ok(State::Inactive));
-        assert!(error.is_some());
-    }
-
-    #[test]
-    fn showing_settings_reads_state_and_observes_external_changes() {
-        let backend = fake(State::Active);
-        let state = backend.state.clone();
-        let (_actions, updates) = watch_with(backend, Duration::from_millis(5)).unwrap();
-        let receive = || {
-            for _ in 0..100 {
-                if let Ok(update) = updates.try_recv() {
-                    return update;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            panic!("Night Light update did not arrive");
-        };
-        assert!(matches!(receive(), Update::Status(Ok(State::Active))));
-        *state.lock().unwrap() = State::Inactive;
-        assert!(matches!(receive(), Update::Status(Ok(State::Inactive))));
-        *state.lock().unwrap() = State::Unavailable;
-        assert!(matches!(receive(), Update::Status(Ok(State::Unavailable))));
-    }
-
-    #[test]
-    fn parses_user_unit_states() {
-        assert_eq!(
-            parse_status("ActiveState=active\nLoadState=loaded\n"),
-            Ok(State::Active)
-        );
-        assert_eq!(
-            parse_status("LoadState=loaded\nActiveState=inactive\n"),
-            Ok(State::Inactive)
-        );
-        assert_eq!(
-            parse_status("LoadState=loaded\nActiveState=failed\n"),
-            Ok(State::Failed)
-        );
-        assert_eq!(
-            parse_status("LoadState=not-found\nActiveState=inactive\n"),
-            Ok(State::Unavailable)
-        );
-        assert!(parse_status("").is_err());
-    }
 }
+
+// endregion: --- Tests

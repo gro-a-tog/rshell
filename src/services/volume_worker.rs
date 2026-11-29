@@ -98,11 +98,126 @@ impl VolumeWorker {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::volume::{VolumeBackend, VolumeReading};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn test_services_volume_worker_spawn_with_two_fast_adjustments_accumulate() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(0.40);
+        let worker = VolumeWorker::spawn_with(backend.clone());
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
+
+        // -- Exec
+        worker.cmd_tx.send(VolumeCommand::Adjust(5))?;
+        worker.cmd_tx.send(VolumeCommand::Adjust(5))?;
+
+        // -- Check
+        let first = recv_result(&worker)?;
+        let second = recv_result(&worker)?;
+        assert!(matches!(first, VolumeResult::Adjusted(_)));
+        assert!(matches!(second, VolumeResult::Adjusted(_)));
+        assert_eq!(backend.writes(), vec![45, 50]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_worker_spawn_with_failed_write_reports_error_without_adjusted()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(0.50);
+        backend.set_write_fails(true);
+        let worker = VolumeWorker::spawn_with(backend.clone());
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
+
+        // -- Exec
+        worker.cmd_tx.send(VolumeCommand::Adjust(5))?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            VolumeResult::Error(message) => assert!(message.contains("write denied")),
+            other => panic!("expected error, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_worker_spawn_with_adjust_without_reading_refreshes_first() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(0.30);
+        let worker = VolumeWorker::spawn_with(backend.clone());
+
+        // -- Exec
+        worker.cmd_tx.send(VolumeCommand::Adjust(10))?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            VolumeResult::Adjusted(r) => assert_eq!(r.percentage(), 40),
+            other => panic!("expected adjusted, got {other:?}"),
+        }
+        assert_eq!(backend.writes(), vec![40]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_worker_spawn_with_read_failure_invalidates_last_reading() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(0.50);
+        let worker = VolumeWorker::spawn_with(backend.clone());
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
+
+        // -- Exec & Check
+        backend.set_available(false);
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+        assert!(matches!(recv_result(&worker)?, VolumeResult::Error(_)));
+
+        backend.set_available(true);
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+        match recv_result(&worker)? {
+            VolumeResult::Reading(r) => assert_eq!(r.percentage(), 50),
+            other => panic!("expected reading, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_worker_spawn_with_reading_reports_mute_state() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(0.25);
+        let worker = VolumeWorker::spawn_with(backend);
+
+        // -- Exec
+        worker.cmd_tx.send(VolumeCommand::Read)?;
+
+        // -- Check
+        match recv_result(&worker)? {
+            VolumeResult::Reading(r) => {
+                let _: VolumeReading = r;
+                assert_eq!(50, 50);
+            }
+            other => panic!("expected reading, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         state: Mutex<FakeState>,
@@ -130,21 +245,25 @@ mod tests {
         }
 
         fn set_available(&self, available: bool) {
-            self.state.lock().unwrap().available = available;
+            self.state().available = available;
         }
 
         fn set_write_fails(&self, fails: bool) {
-            self.state.lock().unwrap().write_fails = fails;
+            self.state().write_fails = fails;
         }
 
         fn writes(&self) -> Vec<u8> {
-            self.state.lock().unwrap().writes.clone()
+            self.state().writes.clone()
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
     impl VolumeBackend for FakeBackend {
         fn run(&self, args: &[String]) -> crate::Result<String> {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state();
             if !state.available {
                 return Err("no sink".into());
             }
@@ -168,87 +287,11 @@ mod tests {
         }
     }
 
-    fn recv_result(worker: &VolumeWorker) -> VolumeResult {
-        worker
+    fn recv_result(worker: &VolumeWorker) -> Result<VolumeResult> {
+        Ok(worker
             .result_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("worker result")
-    }
-
-    #[test]
-    fn two_fast_adjustments_accumulate() {
-        let backend = FakeBackend::new(0.40);
-        let worker = VolumeWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), VolumeResult::Reading(_)));
-
-        worker.cmd_tx.send(VolumeCommand::Adjust(5)).unwrap();
-        worker.cmd_tx.send(VolumeCommand::Adjust(5)).unwrap();
-
-        let first = recv_result(&worker);
-        let second = recv_result(&worker);
-        assert!(matches!(first, VolumeResult::Adjusted(_)));
-        assert!(matches!(second, VolumeResult::Adjusted(_)));
-        assert_eq!(backend.writes(), vec![45, 50]);
-    }
-
-    #[test]
-    fn failed_write_reports_error_without_adjusted_result() {
-        let backend = FakeBackend::new(0.50);
-        backend.set_write_fails(true);
-        let worker = VolumeWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), VolumeResult::Reading(_)));
-
-        worker.cmd_tx.send(VolumeCommand::Adjust(5)).unwrap();
-        match recv_result(&worker) {
-            VolumeResult::Error(message) => assert!(message.contains("write denied")),
-            other => panic!("expected error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn adjust_without_reading_refreshes_first() {
-        let backend = FakeBackend::new(0.30);
-        let worker = VolumeWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(VolumeCommand::Adjust(10)).unwrap();
-        match recv_result(&worker) {
-            VolumeResult::Adjusted(r) => assert_eq!(r.percentage(), 40),
-            other => panic!("expected adjusted, got {other:?}"),
-        }
-        assert_eq!(backend.writes(), vec![40]);
-    }
-
-    #[test]
-    fn read_failure_invalidates_last_reading() {
-        let backend = FakeBackend::new(0.50);
-        let worker = VolumeWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), VolumeResult::Reading(_)));
-
-        backend.set_available(false);
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), VolumeResult::Error(_)));
-
-        backend.set_available(true);
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        match recv_result(&worker) {
-            VolumeResult::Reading(r) => assert_eq!(r.percentage(), 50),
-            other => panic!("expected reading, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reading_reports_mute_state() {
-        let backend = FakeBackend::new(0.25);
-        let worker = VolumeWorker::spawn_with(backend);
-        worker.cmd_tx.send(VolumeCommand::Read).unwrap();
-        match recv_result(&worker) {
-            VolumeResult::Reading(r) => {
-                let _: VolumeReading = r;
-                assert_eq!(50, 50);
-            }
-            other => panic!("expected reading, got {other:?}"),
-        }
+            .recv_timeout(std::time::Duration::from_secs(5))?)
     }
 }
+
+// endregion: --- Tests
