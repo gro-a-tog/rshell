@@ -26,14 +26,13 @@ use std::{
 };
 
 use gpui_kit::QuitMode;
-use log::error;
+use log::{error, warn};
 
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
-static COMMAND_WORKER: Mutex<
-    Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
-> = Mutex::new(None);
+static COMMAND_WORKER: Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>> =
+    Mutex::new(None);
 
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;
 const CAPTURE_TEST_DEFAULT_SECONDS: u64 = 30;
@@ -186,8 +185,13 @@ fn main() {
                         let (cmd_tx, cmd_rx) = async_channel::bounded(1);
                         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
                         let handle = std::thread::spawn(move || {
-                            if let Ok(server) = services::command_server::CommandServer::bind() {
-                                let _ = server.serve(&cmd_tx, shutdown_rx);
+                            match services::command_server::CommandServer::bind() {
+                                Ok(server) => {
+                                    if let Err(error) = server.serve(&cmd_tx, shutdown_rx) {
+                                        warn!("the command socket stopped: {error}");
+                                    }
+                                }
+                                Err(error) => warn!("failed to open the command socket: {error}"),
                             }
                         });
                         if let Ok(mut guard) = COMMAND_WORKER.lock() {
