@@ -5,6 +5,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::Result;
+
 /// Maximum time a wpctl child may run before it is abandoned.
 pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -22,31 +24,30 @@ impl VolumeReading {
 }
 
 /// Parse the output of `wpctl get-volume`.
-pub fn parse_reading(text: &str) -> Result<VolumeReading, String> {
+pub fn parse_reading(text: &str) -> Result<VolumeReading> {
     let text = text.trim();
     let muted = text.contains("[MUTED]");
     let vol_str = text.split_whitespace().nth(1).ok_or("no volume value")?;
-    let volume: f64 = vol_str.parse().map_err(|_| "bad volume".to_string())?;
+    let volume: f64 = vol_str.parse().map_err(|_| "bad volume")?;
     Ok(VolumeReading { volume, muted })
 }
 
 /// Backend for volume commands. Tests use a fake backend.
 pub trait VolumeBackend: Send + Sync {
     /// Run a wpctl argument list and return stdout.
-    fn run(&self, args: &[String]) -> Result<String, String>;
+    fn run(&self, args: &[String]) -> Result<String>;
 }
 
 /// Run a child process with a deadline.
 ///
 /// The child handle is kept. On deadline the child is killed and reaped, so
 /// no process and no reader thread survives the call.
-pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<String> {
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        .spawn()?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -82,7 +83,7 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error.to_string());
+                return Err(error.into());
             }
         }
     };
@@ -94,9 +95,9 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
         }
         Some(_) => {
             let err = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-            Err(String::from_utf8_lossy(&err).to_string())
+            Err(String::from_utf8_lossy(&err).to_string().into())
         }
-        None => Err(format!("{program} timed out")),
+        None => Err(format!("{program} timed out").into()),
     }
 }
 
@@ -104,19 +105,19 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
 pub struct WpctlBackend;
 
 impl VolumeBackend for WpctlBackend {
-    fn run(&self, args: &[String]) -> Result<String, String> {
+    fn run(&self, args: &[String]) -> Result<String> {
         run_bounded("wpctl", args, COMMAND_TIMEOUT)
     }
 }
 
 /// Read default sink volume using the given backend.
-pub fn read_default_with(backend: &dyn VolumeBackend) -> Result<VolumeReading, String> {
+pub fn read_default_with(backend: &dyn VolumeBackend) -> Result<VolumeReading> {
     let text = backend.run(&["get-volume".to_owned(), "@DEFAULT_AUDIO_SINK@".to_owned()])?;
     parse_reading(&text)
 }
 
 /// Set default sink volume to a percentage.
-pub fn set_percentage(backend: &dyn VolumeBackend, pct: u8) -> Result<(), String> {
+pub fn set_percentage(backend: &dyn VolumeBackend, pct: u8) -> Result<()> {
     let pct = pct.min(100);
     backend
         .run(&[
@@ -152,23 +153,23 @@ mod tests {
     }
 
     impl VolumeBackend for FakeBackend {
-        fn run(&self, args: &[String]) -> Result<String, String> {
+        fn run(&self, args: &[String]) -> Result<String> {
             match args.first().map(String::as_str) {
                 Some("get-volume") => self
                     .read_value
                     .lock()
                     .unwrap()
                     .clone()
-                    .ok_or_else(|| "no sink".to_owned()),
+                    .ok_or_else(|| "no sink".into()),
                 Some("set-volume") => {
                     self.write_log.lock().unwrap().push(args.join(" "));
                     if self.fail_write {
-                        Err("write denied".to_owned())
+                        Err("write denied".into())
                     } else {
                         Ok(String::new())
                     }
                 }
-                _ => Err("unknown command".to_owned()),
+                _ => Err("unknown command".into()),
             }
         }
     }

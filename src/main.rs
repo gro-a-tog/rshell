@@ -3,6 +3,7 @@ mod app;
 mod application;
 mod capture;
 mod domain;
+mod error;
 mod greeter;
 mod layer_shell;
 mod logging;
@@ -11,6 +12,8 @@ mod services;
 mod theme;
 // S06 top bar and keyboard behavior. Depends on S01/S03/S04/S05.
 mod top_bar;
+
+pub use error::{Error, Result};
 
 use std::{
     cell::Cell,

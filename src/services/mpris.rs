@@ -7,6 +7,8 @@ use std::sync::Arc;
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
+use crate::Result;
+
 /// Bus name prefix used by MPRIS players.
 pub const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 
@@ -55,31 +57,36 @@ pub trait MprisBackend: Send + Sync {
     /// Read one player.
     fn read(&self, player: &str) -> Option<MediaInfo>;
     /// Run a confirmed action on one player.
-    fn action(&self, player: &str, action: MediaAction) -> Result<(), String>;
+    fn action(&self, player: &str, action: MediaAction) -> Result<()>;
 }
 
 /// Real backend that talks to MPRIS over the session bus.
 pub struct DbusBackend;
 
 impl DbusBackend {
-    fn connection() -> Result<Connection, String> {
-        Connection::session().map_err(|e| e.to_string())
+    fn connection() -> Result<Connection> {
+        Ok(Connection::session()?)
     }
 
-    fn proxy<'a>(
-        conn: &'a Connection,
-        player: &'a str,
-    ) -> Result<zbus::blocking::Proxy<'a>, String> {
-        zbus::blocking::Proxy::new(conn, player, MPRIS_PATH, MPRIS_PLAYER_INTERFACE)
-            .map_err(|e| e.to_string())
+    fn proxy<'a>(conn: &'a Connection, player: &'a str) -> Result<zbus::blocking::Proxy<'a>> {
+        Ok(zbus::blocking::Proxy::new(
+            conn,
+            player,
+            MPRIS_PATH,
+            MPRIS_PLAYER_INTERFACE,
+        )?)
     }
 
     fn properties_proxy<'a>(
         conn: &'a Connection,
         player: &'a str,
-    ) -> Result<zbus::blocking::Proxy<'a>, String> {
-        zbus::blocking::Proxy::new(conn, player, MPRIS_PATH, "org.freedesktop.DBus.Properties")
-            .map_err(|e| e.to_string())
+    ) -> Result<zbus::blocking::Proxy<'a>> {
+        Ok(zbus::blocking::Proxy::new(
+            conn,
+            player,
+            MPRIS_PATH,
+            "org.freedesktop.DBus.Properties",
+        )?)
     }
 }
 
@@ -161,12 +168,11 @@ impl MprisBackend for DbusBackend {
         })
     }
 
-    fn action(&self, player: &str, action: MediaAction) -> Result<(), String> {
+    fn action(&self, player: &str, action: MediaAction) -> Result<()> {
         let conn = Self::connection()?;
         let proxy = Self::proxy(&conn, player)?;
-        proxy
-            .call::<_, _, ()>(action.method_name(), &())
-            .map_err(|e| e.to_string())
+        proxy.call::<_, _, ()>(action.method_name(), &())?;
+        Ok(())
     }
 }
 
@@ -192,7 +198,7 @@ pub fn read(backend: &dyn MprisBackend, player: &str) -> Option<MediaInfo> {
 }
 
 /// Run a confirmed action.
-pub fn action(backend: &dyn MprisBackend, player: &str, action: MediaAction) -> Result<(), String> {
+pub fn action(backend: &dyn MprisBackend, player: &str, action: MediaAction) -> Result<()> {
     backend.action(player, action)
 }
 
@@ -224,7 +230,7 @@ mod tests {
         fn read(&self, _player: &str) -> Option<MediaInfo> {
             self.info.lock().unwrap().clone()
         }
-        fn action(&self, player: &str, action: MediaAction) -> Result<(), String> {
+        fn action(&self, player: &str, action: MediaAction) -> Result<()> {
             self.actions
                 .lock()
                 .unwrap()

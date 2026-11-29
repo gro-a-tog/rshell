@@ -19,6 +19,8 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
 };
 
+use crate::Result;
+
 /// Maximum time that the worker waits for one clipboard transfer.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -79,7 +81,7 @@ impl ClipboardWorker {
         let worker_stop = stop.clone();
         let thread = std::thread::spawn(move || {
             if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
-                let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error));
+                let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.to_string()));
             }
         });
         Self {
@@ -153,7 +155,7 @@ impl ClipboardState {
             Err(error) => {
                 let _ = self
                     .results
-                    .send(ClipboardWorkerResult::TransferFailed(error));
+                    .send(ClipboardWorkerResult::TransferFailed(error.to_string()));
             }
         }
     }
@@ -163,7 +165,7 @@ fn run(
     results: &SyncSender<ClipboardWorkerResult>,
     stop: &Arc<AtomicBool>,
     cmd_rx: &Receiver<ClipboardWorkerCommand>,
-) -> Result<(), String> {
+) -> Result<()> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("failed to connect to the Wayland compositor: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<ClipboardState>(&connection)
@@ -197,13 +199,13 @@ fn event_loop(
     queue: &mut EventQueue<ClipboardState>,
     connection: &Connection,
     cmd_rx: &Receiver<ClipboardWorkerCommand>,
-) -> Result<(), String> {
+) -> Result<()> {
     loop {
         if state.stop.load(Ordering::Acquire) {
             return Ok(());
         }
         if state.finished {
-            return Err("the compositor ended the clipboard data-control session".to_owned());
+            return Err("the compositor ended the clipboard data-control session".into());
         }
 
         queue
@@ -230,12 +232,12 @@ fn event_loop(
         match poll(&mut poll_fds, Some(&timeout)) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(format!("Wayland socket polling failed: {error}")),
+            Err(error) => return Err(format!("Wayland socket polling failed: {error}").into()),
         }
 
         let revents = poll_fds[0].revents();
         if revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
-            return Err("the Wayland connection closed".to_owned());
+            return Err("the Wayland connection closed".into());
         }
         if revents.contains(PollFlags::IN) {
             read_guard
@@ -269,11 +271,7 @@ fn select_text_mime(mime_types: &[String]) -> Option<&str> {
         .find(|preferred| mime_types.iter().any(|mime| mime == preferred))
 }
 
-fn receive_text(
-    offer: &ExtOffer,
-    mime_type: &str,
-    connection: &Connection,
-) -> Result<String, String> {
+fn receive_text(offer: &ExtOffer, mime_type: &str, connection: &Connection) -> Result<String> {
     let (read, write) = rustix::pipe::pipe()
         .map_err(|error| format!("failed to create the clipboard pipe: {error}"))?;
     offer.receive(mime_type.to_owned(), write.as_fd());
@@ -283,10 +281,11 @@ fn receive_text(
         .map_err(|error| format!("failed to request clipboard data: {error}"))?;
 
     let bytes = read_pipe(read)?;
-    String::from_utf8(bytes).map_err(|error| format!("clipboard data was not valid UTF-8: {error}"))
+    String::from_utf8(bytes)
+        .map_err(|error| format!("clipboard data was not valid UTF-8: {error}").into())
 }
 
-fn read_pipe(read: rustix::fd::OwnedFd) -> Result<Vec<u8>, String> {
+fn read_pipe(read: rustix::fd::OwnedFd) -> Result<Vec<u8>> {
     let mut file = File::from(read);
     let flags = fcntl_getfl(&file)
         .map_err(|error| format!("failed to read clipboard pipe flags: {error}"))?;
@@ -303,14 +302,15 @@ fn read_pipe(read: rustix::fd::OwnedFd) -> Result<Vec<u8>, String> {
                 if bytes.len().saturating_add(count) > MAX_TRANSFER_BYTES {
                     return Err(format!(
                         "clipboard entry exceeds the {MAX_TRANSFER_BYTES}-byte limit"
-                    ));
+                    )
+                    .into());
                 }
                 bytes.extend_from_slice(&chunk[..count]);
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err("clipboard transfer timed out".to_owned());
+                    return Err("clipboard transfer timed out".into());
                 }
                 let timeout = Timespec {
                     tv_sec: remaining.as_secs() as i64,
@@ -320,10 +320,12 @@ fn read_pipe(read: rustix::fd::OwnedFd) -> Result<Vec<u8>, String> {
                 match poll(&mut poll_fds, Some(&timeout)) {
                     Ok(_) => {}
                     Err(rustix::io::Errno::INTR) => continue,
-                    Err(error) => return Err(format!("clipboard pipe polling failed: {error}")),
+                    Err(error) => {
+                        return Err(format!("clipboard pipe polling failed: {error}").into());
+                    }
                 }
             }
-            Err(error) => return Err(format!("failed to read clipboard data: {error}")),
+            Err(error) => return Err(format!("failed to read clipboard data: {error}").into()),
         }
     }
     Ok(bytes)

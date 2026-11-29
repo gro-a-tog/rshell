@@ -41,7 +41,7 @@ impl VolumeWorker {
                             }
                             Err(e) => {
                                 last = None;
-                                let _ = res_tx.send(VolumeResult::Error(e));
+                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
                             }
                         }
                     }
@@ -50,7 +50,7 @@ impl VolumeWorker {
                             match crate::services::volume::read_default_with(&*backend) {
                                 Ok(r) => last = Some(r),
                                 Err(e) => {
-                                    let _ = res_tx.send(VolumeResult::Error(e));
+                                    let _ = res_tx.send(VolumeResult::Error(e.to_string()));
                                     continue;
                                 }
                             }
@@ -70,11 +70,11 @@ impl VolumeWorker {
                                 }
                                 Err(e) => {
                                     last = None;
-                                    let _ = res_tx.send(VolumeResult::Error(e));
+                                    let _ = res_tx.send(VolumeResult::Error(e.to_string()));
                                 }
                             },
                             Err(e) => {
-                                let _ = res_tx.send(VolumeResult::Error(e));
+                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
                             }
                         }
                     }
@@ -86,7 +86,7 @@ impl VolumeWorker {
                             }
                             Err(e) => {
                                 last = None;
-                                let _ = res_tx.send(VolumeResult::Error(e));
+                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
                             }
                         }
                     }
@@ -143,10 +143,10 @@ mod tests {
     }
 
     impl VolumeBackend for FakeBackend {
-        fn run(&self, args: &[String]) -> Result<String, String> {
+        fn run(&self, args: &[String]) -> crate::Result<String> {
             let mut state = self.state.lock().unwrap();
             if !state.available {
-                return Err("no sink".to_owned());
+                return Err("no sink".into());
             }
             match args.first().map(String::as_str) {
                 Some("get-volume") => Ok(format!(
@@ -156,14 +156,14 @@ mod tests {
                 )),
                 Some("set-volume") => {
                     if state.write_fails {
-                        return Err("write denied".to_owned());
+                        return Err("write denied".into());
                     }
                     let pct: u8 = args[2].trim_end_matches('%').parse().unwrap_or(0);
                     state.writes.push(pct);
                     state.volume = f64::from(pct) / 100.0;
                     Ok(String::new())
                 }
-                _ => Err("unknown command".to_owned()),
+                _ => Err("unknown command".into()),
             }
         }
     }

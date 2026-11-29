@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use derive_more::{Display, From};
 use log::warn;
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -64,36 +65,21 @@ impl SocketPaths {
 }
 
 /// A failure while speaking the Hyprland IPC protocol.
-#[derive(Debug)]
+#[derive(Debug, Display, From)]
 pub enum IpcError {
-    Io(io::Error),
-    Json(serde_json::Error),
+    #[display("hyprland ipc protocol error: {_0}")]
     Protocol(String),
-}
 
-impl std::fmt::Display for IpcError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "hyprland ipc io error: {error}"),
-            Self::Json(error) => write!(formatter, "hyprland ipc json error: {error}"),
-            Self::Protocol(message) => write!(formatter, "hyprland ipc protocol error: {message}"),
-        }
-    }
+    // -- Externals
+    #[display("hyprland ipc io error: {_0}")]
+    #[from]
+    Io(io::Error),
+    #[display("hyprland ipc json error: {_0}")]
+    #[from]
+    Json(serde_json::Error),
 }
 
 impl std::error::Error for IpcError {}
-
-impl From<io::Error> for IpcError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<serde_json::Error> for IpcError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
-    }
-}
 
 /// Send one request to the command socket and return the raw reply.
 pub fn request(paths: &SocketPaths, request: &str) -> Result<String, IpcError> {

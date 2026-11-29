@@ -46,7 +46,7 @@ impl DisplayBrightness {
         &mut self,
         output: &str,
         backend: &dyn BacklightBackend,
-    ) -> Result<Reading, String> {
+    ) -> crate::Result<Reading> {
         self.operate(output, backend, Operation::Read)
     }
 
@@ -55,11 +55,11 @@ impl DisplayBrightness {
         output: &str,
         backend: &dyn BacklightBackend,
         delta: i8,
-    ) -> Result<Reading, String> {
+    ) -> crate::Result<Reading> {
         self.operate(output, backend, Operation::Adjust(delta))
     }
 
-    fn software(&mut self, output: &str, operation: Operation) -> Result<u8, String> {
+    fn software(&mut self, output: &str, operation: Operation) -> crate::Result<u8> {
         if let Some(software) = &mut self.software
             && !software.disconnected()
         {
@@ -76,7 +76,7 @@ impl DisplayBrightness {
         output: &str,
         backend: &dyn BacklightBackend,
         operation: Operation,
-    ) -> Result<Reading, String> {
+    ) -> crate::Result<Reading> {
         let target = target(output, backend, self.use_ddc);
         let software = matches!(target, Target::Software);
         self.apply(target, output, backend, operation)
@@ -89,7 +89,7 @@ impl DisplayBrightness {
         output: &str,
         backend: &dyn BacklightBackend,
         operation: Operation,
-    ) -> Result<u8, String> {
+    ) -> crate::Result<u8> {
         match target {
             Target::Native(device) => {
                 if let Operation::Adjust(delta) = operation {
@@ -122,19 +122,20 @@ fn run_software(
     software: &mut SoftwareBrightness,
     output: &str,
     operation: Operation,
-) -> Result<u8, String> {
+) -> crate::Result<u8> {
     match operation {
         Operation::Read => software.read(output),
         Operation::Adjust(delta) => software.adjust(output, delta),
     }
 }
 
-fn confirm_ddc_level(requested: u32, reading: &BacklightDevice) -> Result<u8, String> {
+fn confirm_ddc_level(requested: u32, reading: &BacklightDevice) -> crate::Result<u8> {
     if reading.current != requested {
         return Err(format!(
             "Display reported {} instead of the requested brightness {requested}",
             reading.current
-        ));
+        )
+        .into());
     }
     Ok(reading.percentage())
 }
@@ -193,22 +194,23 @@ fn connector(root: &Path, output: &str) -> Option<PathBuf> {
     connectors.next().is_none().then(|| connector.path())
 }
 
-fn ddc(bus: u32, operation: &[&str]) -> Result<String, String> {
+fn ddc(bus: u32, operation: &[&str]) -> crate::Result<String> {
     let args = ["--bus", &bus.to_string(), "--terse"]
         .into_iter()
         .chain(operation.iter().copied())
         .map(str::to_owned)
         .collect::<Vec<_>>();
     super::volume::run_bounded("ddcutil", &args, DDC_TIMEOUT).map_err(|error| {
+        let error = error.to_string();
         let detail = error
             .lines()
             .find(|line| !line.trim().is_empty())
             .unwrap_or("No response");
-        format!("DDC brightness failed: {detail}")
+        format!("DDC brightness failed: {detail}").into()
     })
 }
 
-fn read_ddc(bus: u32) -> Result<BacklightDevice, String> {
+fn read_ddc(bus: u32) -> crate::Result<BacklightDevice> {
     let response = ddc(bus, &["getvcp", "10"])?;
     let (current, max_brightness) =
         parse_ddc(&response).ok_or("Display does not report DDC brightness")?;
@@ -244,7 +246,7 @@ mod tests {
         };
         assert!(confirm_ddc_level(100, &reading).is_err());
         reading.current = 100;
-        assert_eq!(confirm_ddc_level(100, &reading), Ok(100));
+        assert_eq!(confirm_ddc_level(100, &reading).ok(), Some(100));
     }
 
     #[test]

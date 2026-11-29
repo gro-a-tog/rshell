@@ -45,7 +45,9 @@ impl BacklightWorker {
                 match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(BacklightCommand::ReadOutputs(outputs)) => {
                         for name in outputs {
-                            let value = displays.read(&name, &*backend);
+                            let value = displays
+                                .read(&name, &*backend)
+                                .map_err(|error| error.to_string());
                             let _ = res_tx.send(BacklightResult::Output { name, value });
                         }
                     }
@@ -53,7 +55,9 @@ impl BacklightWorker {
                         output: name,
                         delta,
                     }) => {
-                        let value = displays.adjust(&name, &*backend, delta);
+                        let value = displays
+                            .adjust(&name, &*backend, delta)
+                            .map_err(|error| error.to_string());
                         let _ = res_tx.send(BacklightResult::Output { name, value });
                     }
                     Ok(BacklightCommand::Read) => {
@@ -104,7 +108,7 @@ impl BacklightWorker {
                                 }
                             }
                             Err(e) => {
-                                let _ = res_tx.send(BacklightResult::Error(e));
+                                let _ = res_tx.send(BacklightResult::Error(e.to_string()));
                             }
                         }
                     }
@@ -173,10 +177,10 @@ mod tests {
         fn devices(&self) -> Vec<(String, u32, u32)> {
             self.state.lock().unwrap().devices.clone()
         }
-        fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
+        fn write_level(&self, device: &str, level: u32) -> crate::Result<()> {
             let mut state = self.state.lock().unwrap();
             if state.fail_write {
-                return Err("permission denied".to_owned());
+                return Err("permission denied".into());
             }
             state.writes.push((device.to_owned(), level));
             if let Some(entry) = state.devices.iter_mut().find(|(name, _, _)| name == device) {

@@ -8,6 +8,7 @@ use zbus::zvariant::{ObjectPath, OwnedValue};
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
+use crate::Result;
 use crate::services::tray_dock_state::TrayItemIdentity;
 
 /// Bus name prefix used by StatusNotifierItem services.
@@ -283,7 +284,7 @@ impl StatusNotifier {
         self.owns_service
     }
 
-    pub fn menu(&self, identity: &TrayItemIdentity, parent: i32) -> Result<Vec<MenuItem>, String> {
+    pub fn menu(&self, identity: &TrayItemIdentity, parent: i32) -> Result<Vec<MenuItem>> {
         let item = self
             .registry
             .lock()
@@ -297,18 +298,14 @@ impl StatusNotifier {
                 identity.bus_name.as_str(),
                 identity.object_path.as_str(),
                 "org.kde.StatusNotifierItem",
-            )
-            .map_err(|e| e.to_string())?;
-            proxy
-                .call::<_, _, ()>("ContextMenu", &(0_i32, 0_i32))
-                .map_err(|e| e.to_string())?;
+            )?;
+            proxy.call::<_, _, ()>("ContextMenu", &(0_i32, 0_i32))?;
             return Ok(Vec::new());
         };
         let proxy = menu_proxy(&self.conn, identity, &path)?;
         let _ = proxy.call::<_, _, bool>("AboutToShow", &(parent,));
-        let (_, (_, _, children)): (u32, MenuLayout) = proxy
-            .call("GetLayout", &(parent, 1_i32, Vec::<String>::new()))
-            .map_err(|e| e.to_string())?;
+        let (_, (_, _, children)): (u32, MenuLayout) =
+            proxy.call("GetLayout", &(parent, 1_i32, Vec::<String>::new()))?;
         Ok(children
             .into_iter()
             .take(256)
@@ -345,7 +342,7 @@ impl StatusNotifier {
             .collect())
     }
 
-    pub fn choose_menu(&self, identity: &TrayItemIdentity, id: i32) -> Result<(), String> {
+    pub fn choose_menu(&self, identity: &TrayItemIdentity, id: i32) -> Result<()> {
         let path = self
             .registry
             .lock()
@@ -354,14 +351,14 @@ impl StatusNotifier {
             .and_then(|item| item.menu_path.clone())
             .ok_or("Tray menu disappeared")?;
         menu_proxy(&self.conn, identity, &path)?
-            .call("Event", &(id, "clicked", Value::new(0_i32), 0_u32))
-            .map_err(|e| e.to_string())
+            .call::<_, _, ()>("Event", &(id, "clicked", Value::new(0_i32), 0_u32))?;
+        Ok(())
     }
 
     /// Activate one tray item.
     ///
     /// The item owns the activation, so the call goes to the item service.
-    pub fn activate(&self, identity: &TrayItemIdentity) -> Result<(), String> {
+    pub fn activate(&self, identity: &TrayItemIdentity) -> Result<()> {
         activate_item_with_identity(&self.conn, identity)
     }
 }
@@ -382,14 +379,13 @@ fn menu_proxy<'a>(
     conn: &Connection,
     identity: &'a TrayItemIdentity,
     path: &'a str,
-) -> Result<zbus::blocking::Proxy<'a>, String> {
-    zbus::blocking::Proxy::new(
+) -> Result<zbus::blocking::Proxy<'a>> {
+    Ok(zbus::blocking::Proxy::new(
         conn,
         identity.bus_name.as_str(),
         path,
         "com.canonical.dbusmenu",
-    )
-    .map_err(|e| e.to_string())
+    )?)
 }
 
 /// Activate one StatusNotifierItem using an explicit service and object path.
@@ -397,22 +393,18 @@ fn menu_proxy<'a>(
 /// Newer items publish `Activate()` without arguments. Older items publish
 /// `Activate(x, y)`. The call tries the new form first and falls back to the
 /// old form when the item rejects it.
-pub fn activate_item_with_identity(
-    conn: &Connection,
-    identity: &TrayItemIdentity,
-) -> Result<(), String> {
+pub fn activate_item_with_identity(conn: &Connection, identity: &TrayItemIdentity) -> Result<()> {
     let proxy = zbus::blocking::Proxy::new(
         conn,
         identity.bus_name.as_str(),
         identity.object_path.as_str(),
         "org.kde.StatusNotifierItem",
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     match proxy.call::<_, _, ()>("Activate", &()) {
         Ok(()) => Ok(()),
         Err(first) => proxy
             .call::<_, _, ()>("Activate", &(0i32, 0i32))
-            .map_err(|second| format!("{second} (first attempt: {first})")),
+            .map_err(|second| format!("{second} (first attempt: {first})").into()),
     }
 }
 

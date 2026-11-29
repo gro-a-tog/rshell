@@ -51,10 +51,7 @@ struct Backdrop {
     dismiss: async_channel::Sender<()>,
 }
 
-fn run(
-    cancel: UnixStream,
-    dismiss: async_channel::Sender<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run(cancel: UnixStream, dismiss: async_channel::Sender<()>) -> crate::Result<()> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Backdrop>(&connection)?;
     let qh = queue.handle();
@@ -119,7 +116,7 @@ pub(super) fn run_until_closed<State>(
     queue: &mut EventQueue<State>,
     state: &mut State,
     cancel: UnixStream,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> crate::Result<()> {
     run_with_control(queue, state, cancel, |_| false)
 }
 
@@ -128,7 +125,7 @@ pub(super) fn run_with_control<State>(
     state: &mut State,
     mut control: UnixStream,
     mut update: impl FnMut(&mut UnixStream) -> bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> crate::Result<()> {
     loop {
         queue.dispatch_pending(state)?;
         queue.flush()?;

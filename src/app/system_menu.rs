@@ -805,7 +805,7 @@ impl SystemMenu {
                         }
                         view.quick_error = error;
                     }
-                    Err(error) => view.quick_error = Some(error),
+                    Err(error) => view.quick_error = Some(error.to_string()),
                 }
                 cx.notify();
             });

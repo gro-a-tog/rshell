@@ -355,14 +355,11 @@ mod tests {
             .expect("subscribe to notification close signals");
         let (signal_tx, signal_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = (|| -> Result<(u32, u32), String> {
+            let result = (|| -> crate::Result<(u32, u32)> {
                 let message = signals
                     .next()
-                    .ok_or_else(|| "notification close signal stream ended".to_owned())?;
-                message
-                    .body()
-                    .deserialize::<(u32, u32)>()
-                    .map_err(|error| error.to_string())
+                    .ok_or("notification close signal stream ended")?;
+                Ok(message.body().deserialize::<(u32, u32)>()?)
             })();
             let _ = signal_tx.send(result);
         });

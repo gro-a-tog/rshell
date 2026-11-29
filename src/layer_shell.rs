@@ -7,6 +7,8 @@ use gpui_kit::{
     prelude::*, px, rgba, size,
 };
 
+use crate::Result;
+
 const NAMESPACE: &str = "rshell.layer-shell-test";
 const SURFACE_SIZE: (f32, f32) = (800., 120.);
 const CONTROL_REGION_SIZE: (f32, f32) = (360., 72.);
@@ -188,16 +190,16 @@ impl LayerShellTestApp {
         }
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    fn start(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let displays = cx.displays();
         if displays.is_empty() {
-            return Err("the compositor reported no outputs".to_owned());
+            return Err("the compositor reported no outputs".into());
         }
 
         self.open_underlay(displays[0].clone(), cx)?;
         self.reconcile_outputs(cx);
         if self.adapter.surface_count() == 0 {
-            return Err("failed to open a layer-shell surface on any output".to_owned());
+            return Err("failed to open a layer-shell surface on any output".into());
         }
         Ok(())
     }
@@ -206,7 +208,7 @@ impl LayerShellTestApp {
         &mut self,
         display: Rc<dyn PlatformDisplay>,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let bounds = display.bounds();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -278,7 +280,7 @@ impl LayerShellTestApp {
         display: Rc<dyn PlatformDisplay>,
         identity: OutputIdentity,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<()> {
         let display_id = display.id();
         let bounds = display.bounds();
         let underlay = self.underlay;
@@ -357,7 +359,7 @@ impl LayerShellTestApp {
 }
 
 /// Opens the S01 test harness.
-pub fn open(cx: &mut App) -> Result<(), String> {
+pub fn open(cx: &mut App) -> Result<()> {
     let entity = cx.new(LayerShellTestApp::new);
     let subscription = cx.observe_displays({
         let entity = entity.clone();

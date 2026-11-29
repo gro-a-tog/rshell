@@ -8,6 +8,7 @@ use zbus::{
 };
 
 use super::hyprland::{self, DispatchSyntax, SocketPaths};
+use crate::Result;
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const POWER: &str = "org.freedesktop.UPower.PowerProfiles";
@@ -181,37 +182,33 @@ fn apply(bus: &Connection, action: RadioOrPower) -> zbus::Result<()> {
     Ok(())
 }
 
-pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>), String> {
+pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>)> {
     let action = match action {
         Some(Action::Session(action)) => return session_action(action).map(|()| (None, None)),
         Some(Action::RadioOrPower(action)) => Some(action),
         None => None,
     };
     let bus = Builder::system()
-        .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build())
-        .map_err(|error| error.to_string())?;
+        .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build())?;
     let error = action
         .and_then(|action| apply(&bus, action).err())
         .map(|error| error.to_string());
     Ok((Some(read(&bus)), error))
 }
 
-fn session_action(action: SessionAction) -> Result<(), String> {
+fn session_action(action: SessionAction) -> Result<()> {
     let paths = SocketPaths::from_env().ok_or("Hyprland session unavailable")?;
-    let version = hyprland::compositor_version(&paths).map_err(|error| error.to_string())?;
+    let version = hyprland::compositor_version(&paths)?;
     let command = match (action, DispatchSyntax::for_version(&version)) {
         (SessionAction::Lock, DispatchSyntax::Lua) => "dispatch hl.dsp.exec_cmd(\"hyprlock\")",
         (SessionAction::Lock, DispatchSyntax::Legacy) => "dispatch exec hyprlock",
         (SessionAction::LogOut, DispatchSyntax::Lua) => "dispatch hl.dsp.exit()",
         (SessionAction::LogOut, DispatchSyntax::Legacy) => "dispatch exit",
     };
-    let reply = hyprland::request(&paths, command).map_err(|error| error.to_string())?;
+    let reply = hyprland::request(&paths, command)?;
     if reply.trim() == "ok" {
         Ok(())
     } else {
-        Err(format!(
-            "Hyprland rejected the session action: {}",
-            reply.trim()
-        ))
+        Err(format!("Hyprland rejected the session action: {}", reply.trim()).into())
     }
 }

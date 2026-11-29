@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::Result;
+
 /// Wallpaper display mode.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,37 +70,37 @@ impl WallpaperSettings {
     }
 
     /// Validate the settings. Returns an error message if invalid.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<()> {
         match self.mode {
             WallpaperMode::Static => {
                 if let Some(path) = &self.static_path {
                     if path.is_empty() {
-                        return Err("static image path is empty".to_owned());
+                        return Err("static image path is empty".into());
                     }
                     let p = Path::new(path);
                     if !p.exists() {
-                        return Err(format!("static image path does not exist: {path}"));
+                        return Err(format!("static image path does not exist: {path}").into());
                     }
                     if !p.is_file() {
-                        return Err(format!("static image path is not a file: {path}"));
+                        return Err(format!("static image path is not a file: {path}").into());
                     }
                 }
             }
             WallpaperMode::Slideshow => {
                 if let Some(folder) = &self.slideshow_folder {
                     if folder.is_empty() {
-                        return Err("slideshow folder is empty".to_owned());
+                        return Err("slideshow folder is empty".into());
                     }
                     let p = Path::new(folder);
                     if !p.exists() {
-                        return Err(format!("slideshow folder does not exist: {folder}"));
+                        return Err(format!("slideshow folder does not exist: {folder}").into());
                     }
                     if !p.is_dir() {
-                        return Err(format!("slideshow path is not a directory: {folder}"));
+                        return Err(format!("slideshow path is not a directory: {folder}").into());
                     }
                 }
                 if self.interval_seconds == 0 {
-                    return Err("slideshow interval must be positive".to_owned());
+                    return Err("slideshow interval must be positive".into());
                 }
             }
         }
@@ -135,7 +137,7 @@ pub fn load_settings() -> WallpaperSettings {
 }
 
 /// Save settings to disk with atomic write.
-pub fn save_settings(settings: &WallpaperSettings) -> Result<(), String> {
+pub fn save_settings(settings: &WallpaperSettings) -> Result<()> {
     settings.validate()?;
     let dir = config_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create config dir: {e}"))?;
@@ -149,12 +151,12 @@ pub fn save_settings(settings: &WallpaperSettings) -> Result<(), String> {
 }
 
 /// Scan a directory for image files in deterministic (sorted) order.
-pub fn scan_images(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn scan_images(folder: &Path) -> Result<Vec<PathBuf>> {
     if !folder.exists() {
-        return Err(format!("folder does not exist: {}", folder.display()));
+        return Err(format!("folder does not exist: {}", folder.display()).into());
     }
     if !folder.is_dir() {
-        return Err(format!("not a directory: {}", folder.display()));
+        return Err(format!("not a directory: {}", folder.display()).into());
     }
     let mut images = Vec::new();
     let entries = fs::read_dir(folder).map_err(|e| format!("failed to read dir: {e}"))?;
@@ -175,7 +177,7 @@ pub fn scan_images(folder: &Path) -> Result<Vec<PathBuf>, String> {
     }
     images.sort();
     if images.is_empty() {
-        return Err(format!("no images found in: {}", folder.display()));
+        return Err(format!("no images found in: {}", folder.display()).into());
     }
     Ok(images)
 }

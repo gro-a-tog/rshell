@@ -68,7 +68,7 @@ pub struct TrayWorker {
 
 impl TrayWorker {
     /// Spawn the worker and report watcher registration failures.
-    pub fn spawn() -> Result<Self, String> {
+    pub fn spawn() -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();
         let (result_tx, result_rx) = mpsc::channel::<TrayResult>();
         std::thread::Builder::new()
@@ -90,19 +90,22 @@ impl TrayWorker {
                         Ok(TrayCommand::Activate(identity)) => {
                             let result = match notifier.activate(&identity) {
                                 Ok(()) => TrayResult::Activated,
-                                Err(message) => TrayResult::ActivateFailed(message),
+                                Err(message) => TrayResult::ActivateFailed(message.to_string()),
                             };
                             if result_tx.send(result).is_err() {
                                 break;
                             }
                         }
                         Ok(TrayCommand::Menu(request, item, parent)) => {
-                            let _ = result_tx
-                                .send(TrayResult::Menu(request, notifier.menu(&item, parent)));
+                            let menu = notifier
+                                .menu(&item, parent)
+                                .map_err(|error| error.to_string());
+                            let _ = result_tx.send(TrayResult::Menu(request, menu));
                         }
                         Ok(TrayCommand::Choose(item, id)) => {
                             if let Err(error) = notifier.choose_menu(&item, id) {
-                                let _ = result_tx.send(TrayResult::ActivateFailed(error));
+                                let _ =
+                                    result_tx.send(TrayResult::ActivateFailed(error.to_string()));
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -119,8 +122,7 @@ impl TrayWorker {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-            })
-            .map_err(|error| error.to_string())?;
+            })?;
         Ok(Self { cmd_tx, result_rx })
     }
 }

@@ -18,6 +18,8 @@ use gpui_kit::{
 };
 use image::{Frame, RgbaImage};
 
+use crate::Result;
+
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const FRAME_QUEUE_CAPACITY: usize = 1;
 const CAPTURE_WINDOW_SIZE: (f32, f32) = (800., 520.);
@@ -109,7 +111,7 @@ pub struct CaptureController {
 impl CaptureController {
     pub(crate) fn start(
         options: CaptureOptions,
-    ) -> Result<(Self, Receiver<CapturedFrame>, Receiver<CaptureStatus>), String> {
+    ) -> Result<(Self, Receiver<CapturedFrame>, Receiver<CaptureStatus>)> {
         let (frame_sender, frame_receiver) = sync_channel(FRAME_QUEUE_CAPACITY);
         let (status_sender, status_receiver) = channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -127,7 +129,7 @@ impl CaptureController {
                     worker_visible,
                     worker_stop,
                 ) {
-                    let _ = status_sender.send(CaptureStatus::Error(error));
+                    let _ = status_sender.send(CaptureStatus::Error(error.to_string()));
                 }
             })
             .map_err(|error| format!("failed to start the capture worker: {error}"))?;
@@ -240,7 +242,7 @@ impl CaptureTestApp {
     fn accept_frame(
         &mut self,
         (dropped, width, height): (u64, u32, u32),
-        image: Result<Arc<gpui_kit::RenderImage>, String>,
+        image: Result<Arc<gpui_kit::RenderImage>>,
         cx: &mut Context<Self>,
     ) {
         self.dropped_frames += dropped;
@@ -260,7 +262,7 @@ impl CaptureTestApp {
                 cx.notify();
             }
             Err(error) => {
-                self.fail(error, cx);
+                self.fail(error.to_string(), cx);
             }
         }
     }
@@ -407,7 +409,7 @@ pub fn open(
     options: CaptureOptions,
     failed: Arc<AtomicBool>,
     received_frame: Arc<AtomicBool>,
-) -> Result<AnyWindowHandle, String> {
+) -> Result<AnyWindowHandle> {
     let (controller, frames, statuses) = CaptureController::start(options)?;
     let visible = Arc::clone(&controller.visible);
     let window_options = WindowOptions {
@@ -449,18 +451,14 @@ pub fn open(
     Ok(handle.into())
 }
 
-pub(crate) fn frame_to_render_image(
-    frame: &CapturedFrame,
-) -> Result<Arc<gpui_kit::RenderImage>, String> {
+pub(crate) fn frame_to_render_image(frame: &CapturedFrame) -> Result<Arc<gpui_kit::RenderImage>> {
     let image = captured_pixels(frame)?;
     Ok(Arc::new(gpui_kit::RenderImage::new(vec![Frame::new(
         image,
     )])))
 }
 
-pub(crate) fn frame_to_thumbnail(
-    frame: &CapturedFrame,
-) -> Result<Arc<gpui_kit::RenderImage>, String> {
+pub(crate) fn frame_to_thumbnail(frame: &CapturedFrame) -> Result<Arc<gpui_kit::RenderImage>> {
     let image = captured_pixels(frame)?;
     let image = image::DynamicImage::ImageRgba8(image)
         .thumbnail(256, 160)
@@ -470,7 +468,7 @@ pub(crate) fn frame_to_thumbnail(
     )])))
 }
 
-fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage, String> {
+fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage> {
     let width = usize::try_from(frame.width).map_err(|_| "frame width does not fit usize")?;
     let height = usize::try_from(frame.height).map_err(|_| "frame height does not fit usize")?;
     let stride = usize::try_from(frame.stride).map_err(|_| "frame stride does not fit usize")?;
@@ -480,7 +478,8 @@ fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage, String> {
     if stride < row_bytes {
         return Err(format!(
             "frame stride {stride} is smaller than the required row size {row_bytes}"
-        ));
+        )
+        .into());
     }
 
     let expected = stride
@@ -490,7 +489,8 @@ fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage, String> {
         return Err(format!(
             "frame contains {} bytes, but {expected} bytes are required",
             frame.bytes.len()
-        ));
+        )
+        .into());
     }
 
     let mut pixels = Vec::with_capacity(row_bytes * height);
@@ -508,7 +508,7 @@ fn captured_pixels(frame: &CapturedFrame) -> Result<RgbaImage, String> {
     // GPUI render images use BGRA byte order. Wayland ARGB8888 and XRGB8888
     // shared-memory buffers already use that byte order on little-endian hosts.
     RgbaImage::from_raw(width as u32, height as u32, pixels)
-        .ok_or_else(|| "failed to construct the GPUI render image".to_owned())
+        .ok_or_else(|| "failed to construct the GPUI render image".into())
 }
 
 #[cfg(test)]
@@ -559,7 +559,7 @@ mod tests {
         };
 
         let error = frame_to_render_image(&frame).expect_err("the frame should be rejected");
-        assert!(error.contains("smaller than"));
+        assert!(error.to_string().contains("smaller than"));
     }
 
     #[test]

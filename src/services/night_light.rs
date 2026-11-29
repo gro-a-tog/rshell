@@ -39,26 +39,25 @@ pub enum Update {
 
 trait Backend: Send + 'static {
     fn read(&self) -> Reading;
-    fn set_enabled(&self, enabled: bool) -> Result<(), String>;
+    fn set_enabled(&self, enabled: bool) -> crate::Result<()>;
 }
 
 struct Systemctl;
 
 impl Backend for Systemctl {
     fn read(&self) -> Reading {
-        parse_status(&systemctl(&[
-            "show",
-            "--property=LoadState",
-            "--property=ActiveState",
-        ])?)
+        parse_status(
+            &systemctl(&["show", "--property=LoadState", "--property=ActiveState"])
+                .map_err(|error| error.to_string())?,
+        )
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+    fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
         systemctl(&[if enabled { "start" } else { "stop" }]).map(|_| ())
     }
 }
 
-fn systemctl(args: &[&str]) -> Result<String, String> {
+fn systemctl(args: &[&str]) -> crate::Result<String> {
     let args = ["--user", "--no-ask-password"]
         .into_iter()
         .chain(args.iter().copied())
@@ -66,7 +65,7 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     super::volume::run_bounded("systemctl", &args, Duration::from_secs(15))
-        .map_err(|error| error.trim().to_owned())
+        .map_err(|error| error.to_string().trim().into())
 }
 
 fn parse_status(output: &str) -> Reading {
@@ -100,7 +99,7 @@ fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<String>
         State::Inactive
     };
     let error = match action {
-        Err(error) => Some(error),
+        Err(error) => Some(error.to_string()),
         Ok(()) if status.as_ref() == Ok(&expected) => None,
         Ok(()) => Some(if enabled {
             "Could not confirm that Gammastep started".to_owned()
@@ -172,7 +171,7 @@ mod tests {
             Ok(*self.state.lock().unwrap())
         }
 
-        fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
             let mut state = self.state.lock().unwrap();
             if self.fail || *state == State::Unavailable {
                 return Err("Service action failed".into());

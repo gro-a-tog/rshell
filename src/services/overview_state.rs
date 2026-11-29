@@ -132,7 +132,7 @@ impl OverviewCoordinator {
     }
 
     /// Validate and register an action as pending.
-    pub fn begin_action(&mut self, action: OverviewAction) -> Result<OverviewActionId, String> {
+    pub fn begin_action(&mut self, action: OverviewAction) -> crate::Result<OverviewActionId> {
         let id = OverviewActionId::new(self.next_action_id);
         self.next_action_id = self.next_action_id.saturating_add(1);
         self.pending.insert(id, action.clone());
