@@ -5,6 +5,8 @@ use std::{
     time::Duration,
 };
 
+use crate::{Error, Failure};
+
 const UNIT: &str = "gammastep.service";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -27,7 +29,7 @@ impl State {
     }
 }
 
-type Reading = Result<State, String>;
+type Reading = Result<State, Failure>;
 
 pub enum Update {
     Status(Reading),
@@ -46,10 +48,11 @@ struct Systemctl;
 
 impl Backend for Systemctl {
     fn read(&self) -> Reading {
-        parse_status(
-            &systemctl(&["show", "--property=LoadState", "--property=ActiveState"])
-                .map_err(|error| error.to_string())?,
-        )
+        parse_status(&systemctl(&[
+            "show",
+            "--property=LoadState",
+            "--property=ActiveState",
+        ])?)
     }
 
     fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
@@ -78,15 +81,15 @@ fn parse_status(output: &str) -> Reading {
     match property("LoadState") {
         Some("not-found" | "masked") => return Ok(State::Unavailable),
         Some("loaded") => {}
-        Some(load) => return Err(format!("Could not load {UNIT} ({load})")),
-        None => return Err(format!("No load state received for {UNIT}")),
+        Some(load) => return Err(Error::custom(format!("Could not load {UNIT} ({load})")).into()),
+        None => return Err(Error::custom(format!("No load state received for {UNIT}")).into()),
     }
     match property("ActiveState") {
         Some("active" | "reloading" | "refreshing") => Ok(State::Active),
         Some("inactive") => Ok(State::Inactive),
         Some("failed") => Ok(State::Failed),
         Some("activating" | "deactivating" | "maintenance") => Ok(State::Changing),
-        _ => Err(format!("No recognized active state received for {UNIT}")),
+        _ => Err(Error::custom(format!("No recognized active state received for {UNIT}")).into()),
     }
 }
 

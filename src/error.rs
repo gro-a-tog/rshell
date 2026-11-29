@@ -37,6 +37,14 @@ pub enum Error {
     Zbus(zbus::Error),
 }
 
+/// A cloneable copy of an [`Error`] for channel and state payloads.
+///
+/// `Error` cannot be `Clone` or `PartialEq`, because it wraps external errors
+/// such as `std::io::Error`. A payload that must be either holds a `Failure`,
+/// which keeps the error's readable message. `Display` prints that message.
+#[derive(Clone, Debug, Display, Eq, PartialEq)]
+pub struct Failure(String);
+
 // region:    --- Custom
 
 impl Error {
@@ -54,5 +62,13 @@ impl Error {
 // region:    --- Error Boilerplate
 
 impl std::error::Error for Error {}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+impl std::error::Error for Failure {}
 
 // endregion: --- Error Boilerplate

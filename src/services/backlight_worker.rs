@@ -18,7 +18,7 @@ pub enum BacklightResult {
     Error(String),
     Output {
         name: String,
-        value: Result<super::display_brightness::Reading, String>,
+        value: crate::Result<super::display_brightness::Reading>,
     },
 }
 
@@ -45,9 +45,7 @@ impl BacklightWorker {
                 match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(BacklightCommand::ReadOutputs(outputs)) => {
                         for name in outputs {
-                            let value = displays
-                                .read(&name, &*backend)
-                                .map_err(|error| error.to_string());
+                            let value = displays.read(&name, &*backend);
                             let _ = res_tx.send(BacklightResult::Output { name, value });
                         }
                     }
@@ -55,9 +53,7 @@ impl BacklightWorker {
                         output: name,
                         delta,
                     }) => {
-                        let value = displays
-                            .adjust(&name, &*backend, delta)
-                            .map_err(|error| error.to_string());
+                        let value = displays.adjust(&name, &*backend, delta);
                         let _ = res_tx.send(BacklightResult::Output { name, value });
                     }
                     Ok(BacklightCommand::Read) => {

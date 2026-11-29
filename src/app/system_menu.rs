@@ -569,7 +569,7 @@ use crate::services::{
 pub(super) struct TrayMenu {
     identity: TrayItemIdentity,
     parents: Vec<i32>,
-    pub(super) items: Option<Result<Vec<MenuItem>, String>>,
+    pub(super) items: Option<Result<Vec<MenuItem>, crate::Failure>>,
 }
 
 impl ShellApp {
@@ -589,7 +589,7 @@ impl ShellApp {
         self.tray_menu = Some(TrayMenu {
             identity,
             parents,
-            items: (!sent).then(|| Err("Tray worker unavailable".into())),
+            items: (!sent).then(|| Err(crate::Error::custom("Tray worker unavailable").into())),
         });
     }
 }
@@ -1285,7 +1285,7 @@ impl SystemMenu {
             );
         match &menu.items {
             None => list = list.child("Loading menu…"),
-            Some(Err(message)) => list = list.child(message.clone()),
+            Some(Err(message)) => list = list.child(message.to_string()),
             Some(Ok(items)) if items.is_empty() => list = list.child("No menu entries"),
             Some(Ok(items)) => {
                 for item in items {
@@ -1421,7 +1421,9 @@ impl SystemMenu {
                     software = reading.software;
                     reading.percent
                 });
-            unavailable = reading.and_then(|reading| reading.as_ref().err()).cloned();
+            unavailable = reading
+                .and_then(|reading| reading.as_ref().err())
+                .map(ToString::to_string);
         }
         let (_, ink, secondary) = materials::frost_palette(tokens);
         let label = match (value, muted) {

@@ -185,7 +185,7 @@ pub struct ShellApp {
     brightness_level: Option<u8>,
     display_brightness: std::collections::BTreeMap<
         String,
-        Result<crate::services::display_brightness::Reading, String>,
+        crate::Result<crate::services::display_brightness::Reading>,
     >,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
@@ -2187,7 +2187,7 @@ impl ShellApp {
                                 format!("{}%", reading.percent)
                             },
                         ),
-                        Some(Err(error)) => (Availability::Unavailable, error.clone()),
+                        Some(Err(error)) => (Availability::Unavailable, error.to_string()),
                         None => (Availability::Pending, "Checking display brightness".into()),
                     };
                     features.push(FeatureReport::new(
@@ -3103,10 +3103,10 @@ impl ShellApp {
                 let failed = result.is_err();
                 let outcome = match result {
                     Ok(()) => ActionResult::Completed { action, generation },
-                    Err(message) => ActionResult::Failed {
+                    Err(failure) => ActionResult::Failed {
                         action,
                         generation,
-                        message,
+                        message: failure.to_string(),
                     },
                 };
                 let applied = self.coordinator.apply_result(outcome);
@@ -3126,7 +3126,7 @@ impl ShellApp {
                         self.keyboard_name = Some(layout.name);
                         self.keyboard_layout = Some(layout.layout);
                     }
-                    Err(error) => self.osd.set(error),
+                    Err(error) => self.osd.set(error.to_string()),
                 }
                 cx.notify();
             }
@@ -3152,7 +3152,7 @@ impl ShellApp {
                         }
                         Err(error) => {
                             self.failure_history
-                                .record("Refresh compositor outputs", error.clone());
+                                .record("Refresh compositor outputs", error.to_string());
                             warn!("failed to refresh compositor monitors: {error}");
                         }
                     }

@@ -35,7 +35,7 @@ pub(super) struct SettingsPanel {
     pub(super) status: Option<String>,
     pub(super) pending: bool,
     night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
-    night_light_status: Option<Result<night_light::State, String>>,
+    night_light_status: Option<Result<night_light::State, crate::Failure>>,
     night_light_pending: Option<bool>,
     night_light_error: Option<String>,
     pending_browse_path: Option<String>,
@@ -99,15 +99,17 @@ impl SettingsPanel {
                         let _ = view.update(cx, |panel, cx| {
                             panel.night_light_actions = None;
                             panel.night_light_pending = None;
-                            panel.night_light_status =
-                                Some(Err("Night Light worker stopped".into()));
+                            panel.night_light_status = Some(Err(crate::Error::custom(
+                                "Night Light worker stopped",
+                            )
+                            .into()));
                             cx.notify();
                         });
                     })
                     .detach();
                     (Some(actions), None)
                 }
-                Err(error) => (None, Some(Err(error.to_string()))),
+                Err(error) => (None, Some(Err(crate::Error::from(error).into()))),
             }
         };
         Self {
@@ -159,10 +161,11 @@ impl SettingsPanel {
         let target = state
             .and_then(State::toggle_target)
             .filter(|_| self.night_light_pending.is_none() && self.night_light_actions.is_some());
-        let error = self.night_light_error.as_ref().or_else(|| {
+        let error = self.night_light_error.clone().or_else(|| {
             self.night_light_status
                 .as_ref()
                 .and_then(|status| status.as_ref().err())
+                .map(ToString::to_string)
         });
         let (_, _, secondary) = materials::frost_palette(tokens);
         div().flex().flex_col().gap_1().child(
@@ -198,7 +201,7 @@ impl SettingsPanel {
         )
         .child(div().text_size(px(12.)).text_color(secondary)
             .child("Enable scheduled color adjustment for this session. Daytime can use a neutral temperature."))
-        .children(error.map(|error| div().text_size(px(12.)).text_color(secondary).child(error.clone())))
+        .children(error.map(|error| div().text_size(px(12.)).text_color(secondary).child(error)))
     }
 
     /// The pending configuration that the panel would apply.
