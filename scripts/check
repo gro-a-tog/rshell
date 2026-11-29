@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+cargo fmt --all -- --check
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo test --locked --offline
+
+string_result_limit=6
+string_results=$(git grep -hcE 'Result<[^>]*, ?String>' -- src | awk '{ total += $1 } END { print total + 0 }')
+if [ "$string_results" -gt "$string_result_limit" ]; then
+    echo "error: src/ has $string_results Result<_, String>, and the limit is $string_result_limit." >&2
+    echo "Return crate::Result<T> and build the error with crate::Error from src/error.rs:" >&2
+    git grep -nE 'Result<[^>]*, ?String>' -- src >&2
+    exit 1
+elif [ "$string_results" -lt "$string_result_limit" ]; then
+    echo "error: src/ has $string_results Result<_, String>, below the limit of $string_result_limit." >&2
+    echo "Set string_result_limit=$string_results in scripts/check so the count cannot grow back." >&2
+    exit 1
+fi
+
+if command -v nix >/dev/null 2>&1; then
+    nix flake check --no-build --no-write-lock-file
+else
+    echo "note: nix is not installed, so the flake check was skipped." >&2
+fi

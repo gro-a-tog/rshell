@@ -33,7 +33,10 @@ impl NotificationInterface {
     }
 
     #[zbus(out_args("id"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "org.freedesktop.Notifications defines Notify with eight arguments"
+    )]
     fn notify(
         &self,
         app_name: &str,

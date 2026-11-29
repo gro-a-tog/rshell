@@ -179,6 +179,10 @@ pub struct CaptureTestApp {
     received_frame: Arc<AtomicBool>,
 }
 
+#[expect(
+    clippy::disallowed_macros,
+    reason = "the --capture-test window prints its status lines for the person running it"
+)]
 impl CaptureTestApp {
     fn new(
         controller: CaptureController,
@@ -714,6 +718,10 @@ mod tests {
 
     #[test]
     #[ignore = "requires a mapped Hyprland window and its address"]
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "tells the person running this ignored live test which variable to set"
+    )]
     fn mapped_window_produces_a_live_frame() {
         let Ok(address) = std::env::var("RSHELL_CAPTURE_TEST_ADDRESS") else {
             eprintln!("Set RSHELL_CAPTURE_TEST_ADDRESS to run the live mapping check");

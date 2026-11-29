@@ -31,7 +31,6 @@ use log::error;
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
 use std::sync::Mutex;
-#[allow(clippy::type_complexity)]
 pub static COMMAND_WORKER: Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 > = Mutex::new(None);
@@ -58,6 +57,10 @@ fn system_font(alias: &str) -> Option<String> {
     (output.status.success() && !family.is_empty()).then_some(family)
 }
 
+#[expect(
+    clippy::disallowed_macros,
+    reason = "main prints command-line usage errors, command replies, and test-mode results"
+)]
 fn main() {
     logging::init();
 

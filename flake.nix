@@ -23,6 +23,7 @@
           wayland
         ];
       intelVulkanManifest = pkgs: "${pkgs.mesa}/share/vulkan/icd.d/intel_icd.x86_64.json";
+      cargoPackage = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
     in
     {
       packages = forAllSystems (
@@ -33,7 +34,7 @@
         {
           default = pkgs.rustPlatform.buildRustPackage {
             pname = "rshell";
-            version = "0.2.1";
+            version = cargoPackage.version;
             src = pkgs.lib.cleanSourceWith {
               src = ./.;
               filter =

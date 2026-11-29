@@ -1,0 +1,6 @@
+disallowed-macros = [
+    { path = "std::eprintln", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+    { path = "std::eprint", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+    { path = "std::println", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+    { path = "std::print", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+]

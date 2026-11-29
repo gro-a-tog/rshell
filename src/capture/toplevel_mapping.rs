@@ -1,7 +1,10 @@
 //! Client bindings for Hyprland's explicit toplevel-to-window mapping.
 
 // The generated bindings import this crate from the parent module.
-#[allow(clippy::single_component_path_imports)]
+#[expect(
+    clippy::single_component_path_imports,
+    reason = "the generated protocol bindings refer to wayland_client through this module"
+)]
 use wayland_client;
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::*;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::*;
