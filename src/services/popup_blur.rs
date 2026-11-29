@@ -8,6 +8,7 @@ use std::{
 };
 
 use gpui_kit::{Pixels, Point};
+use log::warn;
 use uuid::Uuid;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
@@ -84,7 +85,7 @@ impl PopupBlur {
             .name("rshell-popup-blur".to_owned())
             .spawn(move || {
                 if let Err(error) = run(worker, placement, worker_pending) {
-                    eprintln!("rshell: popup blur unavailable: {error}");
+                    warn!("popup blur unavailable: {error}");
                 }
             })?;
         Ok(Self { control, pending })

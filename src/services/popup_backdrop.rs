@@ -4,6 +4,7 @@ use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
+use log::warn;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
@@ -27,7 +28,7 @@ impl PopupBackdrop {
             .name("rshell-popup-backdrop".to_owned())
             .spawn(move || {
                 if let Err(error) = run(wait, dismiss) {
-                    eprintln!("rshell: popup backdrop unavailable: {error}");
+                    warn!("popup backdrop unavailable: {error}");
                 }
             })?;
         Ok((Self(cancel), events))

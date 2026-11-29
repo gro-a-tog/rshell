@@ -22,6 +22,7 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
+use log::warn;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::domain::{ActionId, WorkspaceId};
@@ -756,7 +757,7 @@ fn command_worker(
                         .and_then(|paths| match hyprland::DragResize::start(paths, &address) {
                             Ok(resize) => resize,
                             Err(error) => {
-                                eprintln!("rshell: could not prepare drag window resize: {error}");
+                                warn!("could not prepare drag window resize: {error}");
                                 None
                             }
                         });
@@ -766,7 +767,7 @@ fn command_worker(
                     && let Some(active) = resize.as_mut()
                     && let Err(error) = active.set_progress(progress)
                 {
-                    eprintln!("rshell: could not shrink drag window: {error}");
+                    warn!("could not shrink drag window: {error}");
                     *resize = None;
                 }
             }

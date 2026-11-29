@@ -24,6 +24,7 @@ use gpui_kit::{
     Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell,
     prelude::*, px, size,
 };
+use log::{error, info, warn};
 use uuid::Uuid;
 
 use crate::application::Coordinator;
@@ -134,7 +135,7 @@ fn defer_window_open<V: Render + 'static>(
                 });
             }
             Err(error) => {
-                eprintln!("rshell: failed to open {label} window: {error:#}");
+                error!("failed to open {label} window: {error:#}");
                 shell.update(cx, |shell, cx| {
                     on_error(shell);
                     cx.notify();
@@ -486,7 +487,7 @@ impl ShellApp {
                     executor
                         .spawn(async move {
                             if worker.join().is_err() {
-                                eprintln!("rshell: notification worker panicked");
+                                error!("notification worker panicked");
                             }
                         })
                         .await;
@@ -562,13 +563,13 @@ impl ShellApp {
                             *status.lock().unwrap() =
                                 crate::services::diagnostics::RuntimeStatus::Ready;
                             if let Err(error) = server.run_scheduler(rx) {
-                                eprintln!("rshell: notification scheduler failed: {error}");
+                                error!("notification scheduler failed: {error}");
                             }
                         }
                         Err(e) => {
                             *status.lock().unwrap() =
                                 crate::services::diagnostics::RuntimeStatus::Unavailable(e.to_string());
-                            eprintln!("rshell: notification server failed: {e}");
+                            error!("notification server failed: {e}");
                         }
                     }
                 });
@@ -1029,7 +1030,7 @@ impl ShellApp {
                         }
                     }
                     Ok(Some(crate::services::wallpaper_runtime::ApplyResult::Failure(msg))) => {
-                        eprintln!("rshell: wallpaper apply failed: {msg}");
+                        warn!("wallpaper apply failed: {msg}");
                         let _ = weak.update(cx, |shell, cx| {
                             shell.failure_history
                                 .record("Apply wallpaper", msg.clone());
@@ -1427,7 +1428,7 @@ impl ShellApp {
                 })
                 .detach();
             }
-            Err(error) => eprintln!("rshell: failed to start popup backdrop: {error:#}"),
+            Err(error) => warn!("failed to start popup backdrop: {error:#}"),
         }
     }
 
@@ -2601,7 +2602,7 @@ impl ShellApp {
     ) -> Option<crate::services::wallpaper_runtime::ApplyResult> {
         if let Some(result) = self.wallpaper_runtime.poll_results() {
             if let crate::services::wallpaper_runtime::ApplyResult::Failure(msg) = &result {
-                eprintln!("rshell: wallpaper apply failed: {msg}");
+                warn!("wallpaper apply failed: {msg}");
             }
             Some(result)
         } else {
@@ -3148,7 +3149,7 @@ impl ShellApp {
                         Err(error) => {
                             self.failure_history
                                 .record("Refresh compositor outputs", error.clone());
-                            eprintln!("rshell: failed to refresh compositor monitors: {error}");
+                            warn!("failed to refresh compositor monitors: {error}");
                         }
                     }
                 }
@@ -3180,7 +3181,7 @@ impl ShellApp {
             self.monitor_refresh_in_flight = false;
             self.failure_history
                 .record("Refresh compositor outputs", error.to_string());
-            eprintln!("rshell: failed to queue a compositor monitor refresh: {error}");
+            warn!("failed to queue a compositor monitor refresh: {error}");
         }
     }
 
@@ -3232,7 +3233,7 @@ impl ShellApp {
         if let Some(window) = self.bar_window.take()
             && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
         {
-            eprintln!("rshell: failed to close the bar surface: {error:#}");
+            warn!("failed to close the bar surface: {error:#}");
         }
     }
 
@@ -3334,7 +3335,7 @@ impl ShellApp {
                         .insert(output_name.clone(), (handle.into(), entity, *target));
                 }
                 Err(error) => {
-                    eprintln!("rshell: failed to open background surface: {error:#}");
+                    error!("failed to open background surface: {error:#}");
                 }
             }
         }
@@ -3846,7 +3847,7 @@ fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
     }
 
     let Some((options, display_id)) = entity.read(cx).bar_window_options(cx) else {
-        eprintln!("rshell: the compositor reported no outputs; the bar stays closed");
+        warn!("the compositor reported no outputs; the bar stays closed");
         return;
     };
     let monitor_name = entity
@@ -3861,13 +3862,13 @@ fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
             entity.update(cx, |shell, _cx| {
                 shell.bar_window = Some(handle);
             });
-            eprintln!(
-                "rshell: bar opened on display_id={display_id:?} monitor={monitor_name:?} namespace={BAR_NAMESPACE} exclusive_zone={}",
+            info!(
+                "bar opened on display_id={display_id:?} monitor={monitor_name:?} namespace={BAR_NAMESPACE} exclusive_zone={}",
                 top_bar::BAR_HEIGHT
             );
         }
         Err(error) => {
-            eprintln!("rshell: failed to open the bar surface: {error:#}");
+            error!("failed to open the bar surface: {error:#}");
         }
     }
 }
