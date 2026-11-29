@@ -384,6 +384,8 @@ pub struct DragResize {
     paths: SocketPaths,
     address: String,
     original: [i64; 2],
+    target: [i64; 2],
+    current: [i64; 2],
 }
 
 impl DragResize {
@@ -405,16 +407,37 @@ impl DragResize {
         if scale >= 1. {
             return Ok(None);
         }
-        let resize = Self {
+        Ok(Some(Self {
             paths: paths.clone(),
             address,
             original: client.size,
-        };
-        resize.apply([
-            (width as f64 * scale).round().max(1.) as i64,
-            (height as f64 * scale).round().max(1.) as i64,
-        ])?;
-        Ok(Some(resize))
+            target: [
+                (width as f64 * scale).round().max(1.) as i64,
+                (height as f64 * scale).round().max(1.) as i64,
+            ],
+            current: client.size,
+        }))
+    }
+
+    pub fn set_progress(&mut self, progress: f32) -> Result<(), IpcError> {
+        let size = std::array::from_fn(|axis| {
+            let start = self.original[axis] as f64;
+            let target = self.target[axis] as f64;
+            // Scale the bounce to the preview size so large windows do not
+            // collapse to a point when the spring passes its target.
+            let progress = f64::from(progress);
+            let size = if progress <= 1. {
+                start + (target - start) * progress
+            } else {
+                target * (2. - progress)
+            };
+            size.round().max(1.) as i64
+        });
+        if size != self.current {
+            self.apply(size)?;
+            self.current = size;
+        }
+        Ok(())
     }
 
     fn apply(&self, [width, height]: [i64; 2]) -> Result<(), IpcError> {
@@ -430,6 +453,9 @@ impl DragResize {
 
 impl Drop for DragResize {
     fn drop(&mut self) {
+        if self.current == self.original {
+            return;
+        }
         // A native drag can put a temporarily floating tile back in its layout.
         if let Ok(clients) = query_json::<Vec<RawClient>>(&self.paths, "clients")
             && !clients

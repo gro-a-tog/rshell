@@ -182,6 +182,7 @@ enum Command {
         session: u64,
         drag: u64,
         address: String,
+        progress: f32,
     },
     RestoreDragWindow {
         drag: u64,
@@ -321,16 +322,19 @@ impl Session {
         &self,
         session: u64,
         drag: u64,
-        address: Option<String>,
+        address: &str,
+        progress: f32,
     ) -> Result<(), CommandQueueError> {
-        self.try_send(match address {
-            Some(address) => Command::ShrinkDragWindow {
-                session,
-                drag,
-                address,
-            },
-            None => Command::RestoreDragWindow { drag },
+        self.try_send(Command::ShrinkDragWindow {
+            session,
+            drag,
+            address: address.to_owned(),
+            progress,
         })
+    }
+
+    pub fn try_restore_drag_window(&self, drag: u64) -> Result<(), CommandQueueError> {
+        self.try_send(Command::RestoreDragWindow { drag })
     }
 
     pub fn restore_drag_window(&self, drag: u64) -> impl Future<Output = ()> + use<> {
@@ -644,7 +648,7 @@ fn command_worker(
     current_session: Arc<AtomicU64>,
     dispatch_syntax: Arc<AtomicU8>,
 ) {
-    let mut drag_resize = None;
+    let mut drag_resize: Option<(u64, Option<hyprland::DragResize>)> = None;
     let mut border = None;
     loop {
         let Ok(command) = commands.recv_blocking() else {
@@ -734,16 +738,37 @@ fn command_worker(
                 session,
                 drag,
                 address,
+                progress,
             } => {
-                if live == session
-                    && drag_resize.is_none()
-                    && let Some(paths) = config.paths.as_ref()
-                    && resolve_dispatch_syntax(paths, &dispatch_syntax) == DispatchSyntax::Lua
+                if live != session {
+                    continue;
+                }
+                if drag_resize
+                    .as_ref()
+                    .is_none_or(|(active, _)| *active != drag)
                 {
-                    match hyprland::DragResize::start(paths, &address) {
-                        Ok(resize) => drag_resize = resize.map(|resize| (drag, resize)),
-                        Err(error) => eprintln!("rshell: could not shrink drag window: {error}"),
-                    }
+                    drop(drag_resize.take());
+                    let resize = config
+                        .paths
+                        .as_ref()
+                        .filter(|paths| {
+                            resolve_dispatch_syntax(paths, &dispatch_syntax) == DispatchSyntax::Lua
+                        })
+                        .and_then(|paths| match hyprland::DragResize::start(paths, &address) {
+                            Ok(resize) => resize,
+                            Err(error) => {
+                                eprintln!("rshell: could not prepare drag window resize: {error}");
+                                None
+                            }
+                        });
+                    drag_resize = Some((drag, resize));
+                }
+                if let Some((_, resize)) = &mut drag_resize
+                    && let Some(active) = resize.as_mut()
+                    && let Err(error) = active.set_progress(progress)
+                {
+                    eprintln!("rshell: could not shrink drag window: {error}");
+                    *resize = None;
                 }
             }
             Command::RestoreDragWindow { drag } => {
@@ -1434,10 +1459,21 @@ mod tests {
     fn drag_resize_restores_size_before_the_window_moves() {
         let fixture = Fixture::start_with_options("0.57.1", false, true);
         let paths = fixture.paths();
-        let resized = hyprland::DragResize::start(&paths, "0xabc")
+        let mut resized = hyprland::DragResize::start(&paths, "0xabc")
             .unwrap()
             .unwrap();
         assert_eq!(fixture.next_request(), "j/clients");
+        resized.set_progress(0.5).unwrap();
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.resize({ x = 610, y = 366, window = "address:0xabc" })"#
+        );
+        resized.set_progress(1.05).unwrap();
+        assert_eq!(
+            fixture.next_request(),
+            r#"dispatch hl.dsp.window.resize({ x = 209, y = 125, window = "address:0xabc" })"#
+        );
+        resized.set_progress(1.0).unwrap();
         assert_eq!(
             fixture.next_request(),
             r#"dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" })"#

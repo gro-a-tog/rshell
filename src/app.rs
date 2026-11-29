@@ -158,19 +158,12 @@ pub struct ShellApp {
     overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
     overview_window_request: Option<DeferredWindowRequest>,
-    settings_window: Option<AnyWindowHandle>,
     settings_entity: Option<Entity<SettingsPanel>>,
-    /// The pending Settings window request, if any.
-    settings_window_request: Option<DeferredWindowRequest>,
     popup_backdrops: HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
     system_menu_window: Option<AnyWindowHandle>,
+    system_menu_entry: Option<system_menu::MenuEntry>,
     system_menu_request: Option<DeferredWindowRequest>,
     system_scroll: system_menu::SystemScroll,
-    /// The diagnostics window, when it is open.
-    diagnostics_window: Option<AnyWindowHandle>,
-    diagnostics_entity: Option<Entity<DiagnosticsView>>,
-    /// The pending diagnostics window request, if any.
-    diagnostics_window_request: Option<DeferredWindowRequest>,
     /// The optional Wayland clipboard selection worker.
     clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
     /// Bounded clipboard entries kept only in memory.
@@ -198,6 +191,7 @@ pub struct ShellApp {
     device_state: crate::services::device_state::DeviceServiceState,
     network_status: crate::services::network::NetworkStatus,
     weather: Option<crate::services::weather::Reading>,
+    sensors: crate::services::sensors::Sample,
     lock_keys: [bool; 2],
     keep_awake: Option<zbus::zvariant::OwnedFd>,
     keep_awake_pending: bool,
@@ -270,6 +264,7 @@ pub struct ShellApp {
     bar_window: Option<AnyWindowHandle>,
     bar_tooltip: bar_tooltip::BarTooltip,
     workspace_drag: workspace_drag::WorkspaceDrag,
+    drag_elasticity: u8,
     bar_target: Option<BarTarget>,
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces: std::collections::BTreeMap<
@@ -347,6 +342,24 @@ impl ShellApp {
                         shell.time =
                             top_bar::current_time_with(shell.shell_config.shell.clock_format);
                         cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let sensor_updates = crate::services::sensors::watch();
+        cx.spawn(async move |weak, cx| {
+            while let Ok(sample) = sensor_updates.recv().await {
+                if weak
+                    .update(cx, |shell, cx| {
+                        if shell.sensors != sample {
+                            shell.sensors = sample;
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -1055,16 +1068,12 @@ impl ShellApp {
             overview_panel: None,
             overview_panel_entity: None,
             overview_window_request: None,
-            settings_window: None,
             settings_entity: None,
-            settings_window_request: None,
             popup_backdrops: HashMap::new(),
             system_menu_window: None,
+            system_menu_entry: None,
             system_menu_request: None,
             system_scroll: system_menu::SystemScroll::default(),
-            diagnostics_window: None,
-            diagnostics_entity: None,
-            diagnostics_window_request: None,
             clipboard_worker: None,
             clipboard_history: crate::services::clipboard_history::ClipboardHistory::default(),
             clipboard_status: if shell_config.shell.clipboard_history {
@@ -1087,6 +1096,7 @@ impl ShellApp {
             device_state: crate::services::device_state::DeviceServiceState::new(),
             network_status: crate::services::network::NetworkStatus::default(),
             weather: None,
+            sensors: Default::default(),
             lock_keys: [false; 2],
             keep_awake: None,
             keep_awake_pending: false,
@@ -1139,6 +1149,7 @@ impl ShellApp {
             bar_window: None,
             bar_tooltip: Default::default(),
             workspace_drag: workspace_drag::WorkspaceDrag::default(),
+            drag_elasticity: workspace_drag::DEFAULT_ELASTICITY,
             bar_target: None,
             background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
@@ -1262,24 +1273,11 @@ impl ShellApp {
 
     /// Toggle the overview panel. Showing starts the per-window capture stream;
     /// hiding stops it and returns focus.
-    pub(crate) fn toggle_overview(
-        &mut self,
-        anchor: Option<emerge::OverlayAnchor>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
         if self.overview.state().is_visible() || self.overview_window_request.is_some() {
-            if anchor.is_none()
-                || !emerge::retract::<OverviewPanel>(
-                    self.overview_panel,
-                    true,
-                    self.tokens.preferences.reduced_motion,
-                    cx,
-                )
-            {
-                self.hide_overview(cx);
-            }
+            self.hide_overview(cx);
         } else {
-            self.open_overview_panel(cx, anchor);
+            self.open_overview_panel(cx);
         }
     }
 
@@ -1292,10 +1290,6 @@ impl ShellApp {
             self.close_launcher(cx);
         } else if self.overview_panel == Some(popup) {
             self.hide_overview(cx);
-        } else if self.settings_window == Some(popup) {
-            self.close_settings(cx);
-        } else if self.diagnostics_window == Some(popup) {
-            self.close_diagnostics(cx);
         }
     }
 
@@ -1312,8 +1306,6 @@ impl ShellApp {
                         shell.launcher_window,
                         shell.clipboard_window,
                         shell.overview_panel,
-                        shell.settings_window,
-                        shell.diagnostics_window,
                     ]
                     .into_iter()
                     .flatten()
@@ -1344,10 +1336,6 @@ impl ShellApp {
                 emerge::retract::<ClipboardHistoryView>(Some(popup), false, reduced, cx)
             } else if self.overview_panel == Some(popup) {
                 emerge::retract::<OverviewPanel>(Some(popup), false, reduced, cx)
-            } else if self.settings_window == Some(popup) {
-                emerge::retract::<SettingsPanel>(Some(popup), false, reduced, cx)
-            } else if self.diagnostics_window == Some(popup) {
-                emerge::retract::<DiagnosticsView>(Some(popup), false, reduced, cx)
             } else {
                 false
             };
@@ -2480,164 +2468,6 @@ impl ShellApp {
         self.launcher_entity = None;
     }
 
-    /// Toggle the diagnostics window.
-    pub fn toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.diagnostics_window.is_some() || self.diagnostics_window_request.is_some() {
-            self.close_diagnostics(cx);
-        } else {
-            self.show_diagnostics(cx);
-        }
-    }
-
-    /// Show the diagnostics window.
-    fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
-        self.close_system_menu(cx);
-        self.close_diagnostics(cx);
-        if self.availability.command_session().is_some() {
-            self.close_settings(cx);
-            self.refresh_display_brightness();
-        }
-        let request = DeferredWindowRequest::new();
-        self.diagnostics_window_request = Some(request.clone());
-        let shell_entity = cx.entity();
-        let mut options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                gpui_kit::point(px(240.), px(160.)),
-                size(px(640.), px(520.)),
-            ))),
-            titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some("rshell Diagnostics".into()),
-                ..Default::default()
-            }),
-            focus: true,
-            ..Default::default()
-        };
-        let display = self
-            .bar_target
-            .as_ref()
-            .map(|target| target.display_id)
-            .or_else(|| self.focused_display_id(cx));
-        let motion = self.centered_overlay_motion(&mut options, "rshell-diagnostics", display, cx);
-        let captured: Rc<RefCell<Option<Entity<DiagnosticsView>>>> = Rc::new(RefCell::new(None));
-        let captured_for_open = captured.clone();
-        let captured_for_result = captured.clone();
-        defer_window_open(
-            cx,
-            request,
-            "diagnostics",
-            options,
-            move |window, cx| {
-                let entity =
-                    cx.new(|cx| DiagnosticsView::new(shell_entity.clone(), window, cx, motion));
-                *captured_for_open.borrow_mut() = Some(entity.clone());
-                entity
-            },
-            move |shell, handle| {
-                shell.diagnostics_window = Some(handle);
-                shell.diagnostics_entity = captured_for_result.borrow().clone();
-                shell.diagnostics_window_request = None;
-            },
-            |shell| {
-                shell.diagnostics_window_request = None;
-                shell.osd.set("Failed to open diagnostics");
-            },
-        );
-    }
-
-    /// Close the diagnostics window.
-    fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.diagnostics_window_request.take() {
-            request.cancel();
-        }
-        if let Some(window) = self.diagnostics_window.take() {
-            self.remove_popup(window, cx);
-        }
-        self.diagnostics_entity = None;
-        cx.notify();
-    }
-
-    /// Toggle the settings window. Returns the result.
-    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
-        if self.settings_window.is_some() || self.settings_window_request.is_some() {
-            self.close_settings(cx)
-        } else {
-            self.show_settings(cx);
-            "opened".to_owned()
-        }
-    }
-
-    /// Show the settings window.
-    fn show_settings(&mut self, cx: &mut Context<Self>) {
-        self.close_system_menu(cx);
-        self.close_settings(cx);
-        if self.availability.command_session().is_some() {
-            self.close_diagnostics(cx);
-        }
-        let request = DeferredWindowRequest::new();
-        self.settings_window_request = Some(request.clone());
-        let shell_entity = cx.entity();
-        let mut options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                gpui_kit::point(px(200.), px(200.)),
-                size(px(480.), px(360.)),
-            ))),
-            titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some("rshell Settings".into()),
-                ..Default::default()
-            }),
-            focus: true,
-            ..Default::default()
-        };
-        let display = self
-            .bar_target
-            .as_ref()
-            .map(|target| target.display_id)
-            .or_else(|| self.focused_display_id(cx));
-        let motion = self.centered_overlay_motion(&mut options, "rshell-settings", display, cx);
-        let captured: Rc<RefCell<Option<Entity<SettingsPanel>>>> = Rc::new(RefCell::new(None));
-        let captured_for_open = captured.clone();
-        let captured_for_result = captured.clone();
-        // Snapshot settings before opening to avoid reading ShellApp during update.
-        let settings_snapshot = self.wallpaper_runtime.settings().clone();
-        let config_snapshot = self.shell_config.clone();
-        defer_window_open(
-            cx,
-            request,
-            "settings",
-            options,
-            move |window, cx| {
-                let entity = cx.new(|cx| {
-                    SettingsPanel::new(
-                        shell_entity.clone(),
-                        window,
-                        cx,
-                        settings_snapshot.clone(),
-                        config_snapshot,
-                        motion,
-                    )
-                });
-                *captured_for_open.borrow_mut() = Some(entity.clone());
-                entity
-            },
-            move |shell, handle| {
-                shell.settings_window = Some(handle);
-                shell.settings_entity = captured_for_result.borrow().clone();
-                shell.settings_window_request = None;
-            },
-            |shell| {
-                shell.settings_window_request = None;
-                shell.osd.set("Failed to open settings");
-            },
-        );
-    }
-
-    /// Hide the settings window.
-    #[allow(dead_code)]
-    fn hide_settings(&mut self, cx: &mut Context<Self>) {
-        self.close_settings(cx);
-        cx.notify();
-    }
-
     /// Apply a static wallpaper image path (internal, no user flag).
     pub fn apply_wallpaper_static(&mut self, path: String) -> u64 {
         self.wallpaper_runtime.apply_static(path)
@@ -2764,19 +2594,6 @@ impl ShellApp {
         self.wallpaper_runtime.slideshow_active
     }
 
-    /// Close the settings window.
-    fn close_settings(&mut self, cx: &mut Context<Self>) -> String {
-        if let Some(request) = self.settings_window_request.take() {
-            request.cancel();
-        }
-        if let Some(window) = self.settings_window.take() {
-            self.remove_popup(window, cx);
-        }
-        self.settings_entity = None;
-        cx.notify();
-        "closed".to_owned()
-    }
-
     /// Close the overview panel window and drop its entity handle.
     fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.overview_window_request.take() {
@@ -2796,11 +2613,7 @@ impl ShellApp {
 
     /// Open the overview panel surface on the focused output.
     ///
-    fn open_overview_panel(
-        &mut self,
-        cx: &mut Context<Self>,
-        anchor: Option<emerge::OverlayAnchor>,
-    ) {
+    fn open_overview_panel(&mut self, cx: &mut Context<Self>) {
         if self.availability.command_session().is_some() {
             self.close_launcher(cx);
             self.close_clipboard_history(cx);
@@ -2826,8 +2639,12 @@ impl ShellApp {
             ..Default::default()
         };
 
-        let motion =
-            self.overlay_motion(&mut options, "rshell-overview", display_id, false, anchor);
+        // Overview draws a solid surface. Skip the compositor blur surface and
+        // the opening morph so the workspace controls are ready immediately.
+        let motion = self
+            .centered_overlay_motion(&mut options, "rshell-overview", display_id, cx)
+            .without_blur();
+        options.window_background = WindowBackgroundAppearance::Transparent;
 
         let preview = self.state().focused_window().cloned();
         let preview_status = match preview.as_ref() {
@@ -2904,10 +2721,13 @@ impl ShellApp {
                     CaptureStatus::SourceClosed => Some("The window closed".into()),
                     _ => None,
                 });
-                let frame = frames
-                    .try_iter()
-                    .last()
-                    .and_then(|frame| frame_to_render_image(&frame).ok());
+                let frame = if let Some(frame) = frames.try_iter().last() {
+                    cx.background_executor()
+                        .spawn(async move { frame_to_render_image(&frame).ok() })
+                        .await
+                } else {
+                    None
+                };
                 let result = weak.update(cx, |shell, cx| {
                     if shell.capture_instance != instance {
                         return false;
@@ -3128,7 +2948,7 @@ impl ShellApp {
                 }
                 self.refresh_dock();
                 if monitor_change {
-                    if self.system_menu_window.is_some() || self.diagnostics_window.is_some() {
+                    if self.system_menu_window.is_some() {
                         self.refresh_display_brightness();
                     }
                     self.request_monitor_refresh();
@@ -3202,8 +3022,6 @@ impl ShellApp {
                 // Teardown the overview panel and capture on disconnect.
                 self.hide_overview(cx);
                 self.close_workspace_drag(cx);
-                self.close_settings(cx);
-                self.close_diagnostics(cx);
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
@@ -3862,11 +3680,13 @@ impl OverviewPanel {
 
 impl Render for OverviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
+        let mut tokens = self.shell.read(cx).tokens().clone();
+        tokens.preferences.reduced_transparency = true;
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let content = div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .font_features(materials::tabular_numbers())
             .child(self.content(&tokens, cx));
         self.motion.panel(window, &tokens, content)
     }
@@ -4109,96 +3929,63 @@ impl OsdState {
     }
 }
 
-/// Runtime diagnostics window.
-///
-/// The view reads the shell's confirmed state on a short timer. It does not
-/// probe the compositor or start any service. This keeps the report honest
-/// and avoids extra I/O from a diagnostic window.
-pub struct DiagnosticsView {
+/// Runtime information displayed inside the system menu.
+struct DiagnosticsView {
     shell: Entity<ShellApp>,
-    focus_handle: FocusHandle,
-    motion: emerge::Emerge,
-    /// Keeps the keyboard interception alive while the window is open.
-    _key_subscription: Subscription,
 }
 
 impl DiagnosticsView {
-    fn new(
-        shell: Entity<ShellApp>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        motion: emerge::Emerge,
-    ) -> Self {
-        let focus_handle = cx.focus_handle();
-        focus_handle.focus(window, cx);
-        let weak_view = cx.weak_entity();
-        let focused = focus_handle.clone();
-        let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
-            if !focused.is_focused(window) {
-                return;
-            }
-            if !event.keystroke.key.eq_ignore_ascii_case("escape")
-                && !event.keystroke.key.eq_ignore_ascii_case("esc")
-            {
-                return;
-            }
-            let closed = weak_view
-                .update(cx, |view, cx| {
-                    view.request_close(window.window_handle(), cx)
-                })
-                .unwrap_or(false);
-            if closed {
-                cx.stop_propagation();
-            }
-        });
-
-        let weak_view = cx.weak_entity();
-        cx.spawn(async move |_weak, cx| {
+    fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                if weak_view.update(cx, |_view, cx| cx.notify()).is_err() {
+                if view.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
         })
         .detach();
-
-        Self {
-            shell,
-            focus_handle,
-            motion,
-            _key_subscription: key_subscription,
-        }
-    }
-
-    fn request_close(&self, popup: AnyWindowHandle, cx: &mut Context<Self>) -> bool {
-        let shell = self.shell.clone();
-        cx.defer(move |cx| {
-            shell.update(cx, |shell, cx| shell.retract_popup(popup, cx));
-        });
-        true
-    }
-}
-
-impl Focusable for DiagnosticsView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl emerge::EmergeView for DiagnosticsView {
-    fn motion(&mut self) -> &mut emerge::Emerge {
-        &mut self.motion
+        Self { shell }
     }
 }
 
 impl Render for DiagnosticsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.shell.read(cx).tokens().clone();
-        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
+        let elasticity = self.shell.read(cx).drag_elasticity;
+        let elasticity_button = |id, text, delta: i8| {
+            materials::control(id, &tokens, ControlState::Resting)
+                .aria_label(if delta < 0 {
+                    "Decrease drag elasticity"
+                } else {
+                    "Increase drag elasticity"
+                })
+                .child(text)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.shell.update(cx, |shell, cx| {
+                        shell.drag_elasticity =
+                            shell.drag_elasticity.saturating_add_signed(delta).min(100);
+                        cx.notify();
+                    });
+                    cx.notify();
+                }))
+        };
+        let drag_motion = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().child("Window shrink elasticity"))
+            .child(elasticity_button("drag-elasticity-down", "−", -10))
+            .child(
+                div()
+                    .min_w(px(32.))
+                    .text_center()
+                    .child(format!("{elasticity}%")),
+            )
+            .child(elasticity_button("drag-elasticity-up", "+", 10));
         let report = self.shell.read(cx).diagnostics_report();
         let accent = materials::to_rgba(tokens.accent_ink);
         let row = || {
@@ -4211,6 +3998,28 @@ impl Render for DiagnosticsView {
                     materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens)
                         .0,
                 )
+        };
+
+        let status_row = |name: String, color, status: &'static str, detail: String| {
+            row()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(div().text_color(ink).text_size(px(12.)).child(name))
+                        .child(
+                            div()
+                                .text_color(color)
+                                .text_size(px(11.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(status),
+                        ),
+                )
+                .child(div().text_color(secondary).text_size(px(11.)).child(detail))
         };
 
         let connection_color = match report.connection.availability {
@@ -4278,38 +4087,12 @@ impl Render for DiagnosticsView {
                 crate::services::diagnostics::Availability::Pending
                 | crate::services::diagnostics::Availability::Disabled => secondary,
             };
-            features = features.child(
-                row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .child(feature.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_color(status_color)
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(feature.availability.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(secondary)
-                                    .text_size(px(11.0))
-                                    .child(feature.detail.clone()),
-                            ),
-                    ),
-            );
+            features = features.child(status_row(
+                feature.name.clone(),
+                status_color,
+                feature.availability.label(),
+                feature.detail.clone(),
+            ));
         }
 
         let mut failures = div().flex().flex_col().gap_1();
@@ -4343,45 +4126,17 @@ impl Render for DiagnosticsView {
             }
         }
 
-        let content = emerge::frost_content(&tokens, cx)
-            .track_focus(&self.focus_handle)
-            .child(emerge::panel_header(
-                "Diagnostics",
-                gpui_kit::assets::IconName::Info,
-                &self.shell,
-                &tokens,
-                cx,
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(status_row(
+                "Compositor connection".into(),
+                connection_color,
+                report.connection.availability.label(),
+                report.connection.detail,
             ))
-            .child(
-                row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(ink)
-                            .text_size(px(12.0))
-                            .child("Compositor connection"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_color(connection_color)
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(report.connection.availability.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(secondary)
-                                    .text_size(px(11.0))
-                                    .child(report.connection.detail.clone()),
-                            ),
-                    ),
-            )
             .child(
                 div()
                     .id("diagnostics-body")
@@ -4391,6 +4146,7 @@ impl Render for DiagnosticsView {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .child(drag_motion)
                     .child(
                         div()
                             .flex()
@@ -4438,9 +4194,8 @@ impl Render for DiagnosticsView {
                 div()
                     .text_color(secondary)
                     .text_size(px(11.0))
-                    .child("The report refreshes from confirmed runtime state • Escape closes"),
-            );
-        self.motion.panel(window, &tokens, content)
+                    .child("The report refreshes from confirmed runtime state"),
+            )
     }
 }
 
@@ -5005,6 +4760,7 @@ impl gpui_kit::Render for LauncherView {
         let content = div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .font_features(materials::tabular_numbers())
             .bg(tint)
             .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
             .border_1()

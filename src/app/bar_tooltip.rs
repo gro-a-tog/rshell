@@ -142,6 +142,7 @@ impl Render for Tooltip {
             .items_center()
             .justify_center()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .font_features(materials::tabular_numbers())
             .bg(tint)
             .text_color(ink)
             .text_size(px(13.))

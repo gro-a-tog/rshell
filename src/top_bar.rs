@@ -87,6 +87,7 @@ pub fn render(
     div()
         .size_full()
         .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+        .font_features(materials::tabular_numbers())
         .child(
             div()
                 .h(px(BAR_HEIGHT))
@@ -100,7 +101,6 @@ pub fn render(
                 .border_color(materials::bar_edge(&tokens))
                 .child(render_workspaces(&chips, &tokens, cx))
                 .child(render_title(title, app_name, &tokens))
-                .child(render_overview_toggle(shell, cx))
                 .children(
                     settings
                         .show_launcher
@@ -115,6 +115,7 @@ pub fn render(
                     window,
                     cx,
                 ))
+                .child(system_menu::render_sensor_trigger(shell, cx))
                 .child(system_menu::render_trigger(shell, cx)),
         )
 }
@@ -283,36 +284,10 @@ fn render_title(
     cluster
 }
 
-/// Render the overview toggle button.
-fn render_overview_toggle(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let state = if shell.overview_visible() {
-        ControlState::Focused
-    } else {
-        ControlState::Resting
-    };
-    emerge::trigger(
-        materials::control("overview-toggle", shell.tokens(), state)
-            .aria_label("Overview")
-            .when(!shell.overview_visible(), |button| {
-                crate::app::bar_tooltip::attach(button, "overview", "Overview".into(), cx)
-            })
-            .child(icon(
-                IconName::LayoutDashboard,
-                materials::bar_inks(shell.tokens()).0,
-            )),
-        cx,
-        |shell, bounds, window, cx| {
-            shell.toggle_overview(
-                emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
-                cx,
-            )
-        },
-    )
-}
-
 /// Render the application launcher button.
 fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    emerge::trigger(
+    emerge::bar_trigger(
+        "launcher-button-fade",
         materials::control("launcher-button", shell.tokens(), ControlState::Resting)
             .aria_label("Apps")
             .when(!shell.launcher_visible(), |button| {
@@ -322,6 +297,8 @@ fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
                 IconName::Grid2x2,
                 materials::bar_inks(shell.tokens()).0,
             )),
+        shell.launcher_visible(),
+        shell.tokens(),
         cx,
         |shell, bounds, window, cx| {
             shell.toggle_launcher(
@@ -359,7 +336,8 @@ fn render_media_label(
         return viewport.child(label[..prefix_end].to_owned());
     }
 
-    let font = font(gpui_kit::component::Theme::global(cx).font_family.clone());
+    let mut font = font(gpui_kit::component::Theme::global(cx).font_family.clone());
+    font.features = materials::tabular_numbers();
     let measure = |text: SharedString| {
         let len = text.len();
         window

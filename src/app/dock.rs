@@ -238,6 +238,7 @@ impl Render for Dock {
         let (tint, ink, _) = materials::frost_palette(&tokens);
         let mut dock = div()
             .id("dock")
+            .font_features(materials::tabular_numbers())
             .size_full()
             .px_2()
             .flex()

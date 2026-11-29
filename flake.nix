@@ -33,7 +33,7 @@
         {
           default = pkgs.rustPlatform.buildRustPackage {
             pname = "rshell";
-            version = "0.1.2";
+            version = "0.1.3";
             src = pkgs.lib.cleanSourceWith {
               src = ./.;
               filter =

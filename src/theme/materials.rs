@@ -13,6 +13,13 @@ use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, p
 
 use crate::theme::{Color, ControlState, MaterialType, Preferences, Shape, Tokens};
 
+pub fn tabular_numbers() -> gpui_kit::FontFeatures {
+    static FEATURES: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+    });
+    FEATURES.clone()
+}
+
 /// Convert a theme `Color` into a GPUI `Rgba` (0..1 components).
 pub fn to_rgba(color: Color) -> Rgba {
     Rgba {
@@ -34,7 +41,7 @@ pub fn to_color(rgba: Rgba) -> Color {
 }
 
 /// Linearly blend `base` toward `target` by `factor` (0..1).
-fn blend_toward(base: Rgba, target: Rgba, factor: f32) -> Rgba {
+pub(crate) fn blend_toward(base: Rgba, target: Rgba, factor: f32) -> Rgba {
     Rgba {
         r: base.r + (target.r - base.r) * factor,
         g: base.g + (target.g - base.g) * factor,

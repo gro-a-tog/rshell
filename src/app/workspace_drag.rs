@@ -11,6 +11,25 @@ const CARD_ASPECT_RATIO: f32 = 1.6;
 const GAP: f32 = 10.;
 const PADDING: f32 = 12.;
 const MOTION_SECONDS: f32 = 0.18;
+const SHRINK_SETTLE_SECONDS: f32 = 0.55;
+pub(super) const DEFAULT_ELASTICITY: u8 = 50;
+
+fn shrink_progress(elapsed: f32, elasticity: u8) -> f32 {
+    if elapsed >= SHRINK_SETTLE_SECONDS {
+        return 1.;
+    }
+    let damping_ratio = 1. - (f32::from(elasticity) / 100.) * 0.6;
+    gpui_kit::SpringConfig::new(484., 44. * damping_ratio, 1.)
+        .step(
+            gpui_kit::SpringState {
+                position: 0.,
+                velocity: 0.,
+            },
+            1.,
+            elapsed,
+        )
+        .position
+}
 
 #[derive(Default)]
 pub(super) struct WorkspaceDrag {
@@ -24,6 +43,7 @@ pub(super) struct WorkspaceDrag {
     pointer: Option<[f32; 2]>,
     pane_size: [f32; 2],
     requested_shrink: bool,
+    shrink_started: Option<Instant>,
     started: Option<Instant>,
     cards: Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)>,
 }
@@ -144,20 +164,35 @@ impl ShellApp {
                         }
                         let pointer = shell.workspace_drag.local_point(pointer);
                         let drag = &mut shell.workspace_drag;
-                        let shrink = drag.address.is_some()
-                            && pointer.is_some_and(|[x, y]| {
-                                (0. ..drag.pane_size[0]).contains(&x)
-                                    && (0. ..drag.pane_size[1]).contains(&y)
-                            });
-                        if drag.requested_shrink != shrink {
-                            let address = if shrink { drag.address.clone() } else { None };
-                            if shell
-                                .session
-                                .set_drag_shrunk(session, generation, address)
-                                .is_ok()
-                            {
-                                drag.requested_shrink = shrink;
+                        let inside = pointer.is_some_and(|[x, y]| {
+                            (0. ..drag.pane_size[0]).contains(&x)
+                                && (0. ..drag.pane_size[1]).contains(&y)
+                        });
+                        if let Some(address) = drag.address.as_deref().filter(|_| inside) {
+                            if !drag.requested_shrink || drag.shrink_started.is_some() {
+                                let started = drag.shrink_started.unwrap_or_else(Instant::now);
+                                let elapsed = started.elapsed().as_secs_f32();
+                                let finished = shell.tokens.preferences.reduced_motion
+                                    || elapsed >= SHRINK_SETTLE_SECONDS;
+                                let progress = if finished {
+                                    1.
+                                } else {
+                                    shrink_progress(elapsed, shell.drag_elasticity)
+                                };
+                                if shell
+                                    .session
+                                    .set_drag_shrunk(session, generation, address, progress)
+                                    .is_ok()
+                                {
+                                    drag.requested_shrink = true;
+                                    drag.shrink_started = (!finished).then_some(started);
+                                }
                             }
+                        } else if drag.requested_shrink
+                            && shell.session.try_restore_drag_window(generation).is_ok()
+                        {
+                            drag.requested_shrink = false;
+                            drag.shrink_started = None;
                         }
                         if shell.workspace_drag.pointer != pointer {
                             shell.workspace_drag.pointer = pointer;
@@ -183,7 +218,7 @@ impl ShellApp {
         }
         if self.workspace_drag.requested_shrink {
             let generation = self.workspace_drag.generation;
-            if self.session.set_drag_shrunk(0, generation, None)
+            if self.session.try_restore_drag_window(generation)
                 == Err(crate::services::session::CommandQueueError::Full)
             {
                 cx.background_executor()
@@ -192,6 +227,7 @@ impl ShellApp {
             }
             self.workspace_drag.requested_shrink = false;
         }
+        self.workspace_drag.shrink_started = None;
         self.workspace_drag.rectangles.clear();
         self.workspace_drag.cards.clear();
         self.workspace_drag.address = None;
@@ -542,6 +578,7 @@ impl Render for DragStrip {
         div()
             .size_full()
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .font_features(materials::tabular_numbers())
             .relative()
             .overflow_hidden()
             .child(pane)
@@ -551,6 +588,14 @@ impl Render for DragStrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrink_overshoots_with_elasticity_and_settles_at_the_target() {
+        assert_eq!(shrink_progress(0., DEFAULT_ELASTICITY), 0.);
+        assert!(shrink_progress(0.2, DEFAULT_ELASTICITY) > 1.);
+        assert!(shrink_progress(0.2, 0) < 1.);
+        assert_eq!(shrink_progress(SHRINK_SETTLE_SECONDS, 100), 1.);
+    }
 
     #[test]
     fn drop_uses_the_cards_on_the_bar_output_and_excludes_gaps() {

@@ -187,6 +187,7 @@ impl Render for Greeter {
         }
         div()
             .id("greeter")
+            .font_features(materials::tabular_numbers())
             .size_full()
             .flex()
             .items_center()

@@ -1,14 +1,14 @@
-//! Settings window views and form state.
+//! Settings pages and form state.
 
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
 
-use super::{ShellApp, emerge};
+use super::ShellApp;
 use crate::services::night_light;
 use crate::theme::materials;
 
 /// Settings panel surface.
 ///
-/// Renders a Meniscus-styled settings window with a Wallpaper page.
+/// Settings pages displayed inside the system menu.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsPage {
     Wallpaper,
@@ -40,8 +40,6 @@ pub(super) struct SettingsPanel {
     night_light_error: Option<String>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
-    motion: emerge::Emerge,
-    _key_subscription: gpui_kit::Subscription,
 }
 
 impl SettingsPanel {
@@ -51,7 +49,6 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         settings: crate::services::wallpaper::WallpaperSettings,
         config: crate::services::shell_config::ShellConfig,
-        motion: emerge::Emerge,
     ) -> Self {
         let static_path_state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
@@ -72,16 +69,6 @@ impl SettingsPanel {
         let bar_output_state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(config.shell.bar_output.clone().unwrap_or_default())
-        });
-        let popup = window.window_handle();
-        let key_shell = shell.clone();
-        let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() == popup && event.keystroke.key.eq_ignore_ascii_case("escape")
-            {
-                let shell = key_shell.clone();
-                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_popup(popup, cx)));
-                cx.stop_propagation();
-            }
         });
         let (night_light_actions, night_light_status) = if shell.read(cx).offline_mode {
             (None, Some(Ok(night_light::State::Unavailable)))
@@ -125,8 +112,6 @@ impl SettingsPanel {
         };
         Self {
             shell,
-            motion,
-            _key_subscription: key_subscription,
             static_path_state,
             slideshow_folder_state,
             interval_state,
@@ -241,12 +226,6 @@ impl SettingsPanel {
     }
 }
 
-impl emerge::EmergeView for SettingsPanel {
-    fn motion(&mut self) -> &mut emerge::Emerge {
-        &mut self.motion
-    }
-}
-
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(path) = self.pending_browse_path.take() {
@@ -260,7 +239,6 @@ impl Render for SettingsPanel {
             });
         }
         let tokens = self.shell.read(cx).tokens().clone();
-        self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
@@ -285,14 +263,11 @@ impl Render for SettingsPanel {
             SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
         };
 
-        let content = emerge::frost_content(&tokens, cx)
-            .child(emerge::panel_header(
-                "Settings",
-                gpui_kit::assets::IconName::Settings,
-                &self.shell,
-                &tokens,
-                cx,
-            ))
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -339,8 +314,7 @@ impl Render for SettingsPanel {
                     } else {
                         self.status.clone().unwrap_or_else(|| "Ready".to_owned())
                     }),
-            );
-        self.motion.panel(window, &tokens, content)
+            )
     }
 }
 

@@ -153,7 +153,8 @@ impl Render for ToastView {
             .bg(tint)
             .text_color(ink)
             .text_size(px(13.))
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone());
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .font_features(materials::tabular_numbers());
         let Some(toast) = shell.notification_toast.as_ref() else {
             return card;
         };

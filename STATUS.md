@@ -45,6 +45,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 ## Follow-up
 
 - Evaluate whether rshell should expose Night Light schedule and temperature settings. Decide how changes would persist and who would own the configuration before adding controls.
+- Audit synchronous work across rshell. Identify what can run asynchronously or on a worker, starting with UI-thread I/O and expensive processing. Keep synchronous work where ordering, thread ownership, or measured cost requires it.
 
 ## Offline verification
 

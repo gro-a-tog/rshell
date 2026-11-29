@@ -204,14 +204,41 @@ impl ShellApp {
         cx: &mut Context<Self>,
     ) {
         if self.system_menu_window.is_some() || self.system_menu_request.is_some() {
-            if anchor.is_some() {
+            if self.system_menu_entry == Some(MenuEntry::Sensors) {
+                self.close_system_menu(cx);
+                self.show_system_menu(MenuEntry::Controls, anchor, cx);
+            } else if anchor.is_some() {
                 self.retract_system_menu(true, cx);
             } else {
                 self.close_system_menu(cx);
             }
             return;
         }
-        self.show_system_menu(false, anchor, cx);
+        self.show_system_menu(MenuEntry::Controls, anchor, cx);
+    }
+
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) -> String {
+        if self.settings_entity.is_some() || self.system_menu_entry == Some(MenuEntry::Settings) {
+            self.close_system_menu(cx);
+            "closed".to_owned()
+        } else {
+            self.close_system_menu(cx);
+            self.show_system_menu(MenuEntry::Settings, None, cx);
+            "opened".to_owned()
+        }
+    }
+
+    fn toggle_sensor_menu(
+        &mut self,
+        anchor: Option<emerge::OverlayAnchor>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.system_menu_entry == Some(MenuEntry::Sensors) {
+            self.retract_system_menu(true, cx);
+        } else {
+            self.close_system_menu(cx);
+            self.show_system_menu(MenuEntry::Sensors, anchor, cx);
+        }
     }
 
     pub(super) fn open_notification_history(
@@ -220,12 +247,12 @@ impl ShellApp {
         cx: &mut Context<Self>,
     ) {
         self.close_system_menu(cx);
-        self.show_system_menu(true, anchor, cx);
+        self.show_system_menu(MenuEntry::Notifications, anchor, cx);
     }
 
     fn show_system_menu(
         &mut self,
-        notifications: bool,
+        entry: MenuEntry,
         anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
     ) {
@@ -240,6 +267,7 @@ impl ShellApp {
 
         let request = DeferredWindowRequest::new();
         self.system_menu_request = Some(request.clone());
+        self.system_menu_entry = Some(entry);
         let shell = cx.entity();
         let show_keyboard = self.shell_config.shell.show_keyboard_layout;
         let show_battery = self.shell_config.shell.show_battery;
@@ -259,7 +287,14 @@ impl ShellApp {
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(0.), px(0.)),
-                size(px(352.), px(height.max(306.))),
+                size(
+                    px(384.),
+                    px(height.max(if entry == MenuEntry::Sensors {
+                        306.
+                    } else {
+                        400.
+                    })),
+                ),
             ))),
             focus: true,
             ..Default::default()
@@ -276,15 +311,14 @@ impl ShellApp {
             request,
             "system menu",
             options,
-            move |window, cx| {
-                cx.new(|cx| SystemMenu::new(shell, notifications, motion, window, cx))
-            },
+            move |window, cx| cx.new(|cx| SystemMenu::new(shell, entry, motion, window, cx)),
             |shell, handle| {
                 shell.system_menu_request = None;
                 shell.system_menu_window = Some(handle);
             },
             |shell| {
                 shell.system_menu_request = None;
+                shell.system_menu_entry = None;
                 shell.osd.set("Failed to open the system menu");
             },
         );
@@ -303,6 +337,8 @@ impl ShellApp {
 
     pub(super) fn close_system_menu(&mut self, cx: &mut Context<Self>) {
         self.tray_menu = None;
+        self.system_menu_entry = None;
+        self.settings_entity = None;
         if let Some(request) = self.system_menu_request.take() {
             request.cancel();
         }
@@ -333,15 +369,63 @@ fn tray_icon(
     }
 }
 
+fn sensor_indicators(sample: &crate::services::sensors::Sample) -> impl Iterator<Item = String> {
+    let processor = |label, usage: Option<u8>, heat: Option<f32>| match (usage, heat) {
+        (Some(usage), Some(heat)) => Some(format!("{label} {usage}% · {heat:.0}°")),
+        (Some(usage), None) => Some(format!("{label} {usage}%")),
+        (None, Some(heat)) => Some(format!("{label} {heat:.0}°")),
+        (None, None) => None,
+    };
+    let memory = sample
+        .memory
+        .filter(|(_, total)| *total > 0)
+        .map(|(used, total)| {
+            let percent = (used.min(total) as f64 / total as f64 * 100.).round() as u8;
+            format!("RAM {percent}%")
+        });
+    [
+        processor("CPU", sample.cpu, sample.cpu_temperature),
+        memory,
+        processor("GPU", sample.gpu_busy, sample.gpu_temperature),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub(crate) fn render_sensor_trigger(
+    shell: &ShellApp,
+    cx: &mut Context<ShellApp>,
+) -> impl IntoElement {
+    let tokens = shell.tokens();
+    let open = shell.system_menu_entry == Some(MenuEntry::Sensors);
+    let control = materials::control("sensor-menu", tokens, ControlState::Resting)
+        .aria_label("System sensors")
+        .gap_2()
+        .when(!open, |control| {
+            super::bar_tooltip::attach(control, "sensors", "System sensors".into(), cx)
+        })
+        .child(icon(IconName::Activity, materials::bar_inks(tokens).0))
+        .children(sensor_indicators(&shell.sensors));
+    emerge::bar_trigger(
+        "sensor-menu-fade",
+        control,
+        open,
+        tokens,
+        cx,
+        |shell, bounds, window, cx| {
+            shell.toggle_sensor_menu(
+                emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+                cx,
+            );
+        },
+    )
+}
+
 pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
     let tokens = shell.tokens();
     let (ink, _) = materials::bar_inks(tokens);
-    let open = shell.system_menu_window.is_some();
-    let state = if open {
-        ControlState::Focused
-    } else {
-        ControlState::Resting
-    };
+    let open = shell.system_menu_entry != Some(MenuEntry::Sensors)
+        && (shell.system_menu_window.is_some() || shell.system_menu_request.is_some());
     let indicators = [Control::Volume, Control::Brightness]
         .into_iter()
         .filter(|control| control.enabled(shell))
@@ -377,7 +461,7 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
         .collect::<Vec<_>>();
     let date = top_bar::current_date(shell.shell_config.shell.date_display);
     let (network_symbol, network_label) = network_indicator(&shell.network_status);
-    let control = materials::control("system-menu", tokens, state)
+    let control = materials::control("system-menu", tokens, ControlState::Resting)
         .gap_2()
         .aria_label("System menu")
         .child(super::bar_tooltip::attach(
@@ -460,20 +544,22 @@ pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> im
                 .flex()
                 .items_center()
                 .gap_1()
-                .font_family(
-                    gpui_kit::component::Theme::global(cx)
-                        .mono_font_family
-                        .clone(),
-                )
                 .child(shell.time().to_owned())
                 .children(date),
         );
-    emerge::trigger(control, cx, |shell, bounds, window, cx| {
-        shell.toggle_system_menu(
-            emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
-            cx,
-        );
-    })
+    emerge::bar_trigger(
+        "system-menu-fade",
+        control,
+        open,
+        tokens,
+        cx,
+        |shell, bounds, window, cx| {
+            shell.toggle_system_menu(
+                emerge::OverlayAnchor::from_bar(bounds, window, cx, shell),
+                cx,
+            );
+        },
+    )
 }
 
 use crate::services::{
@@ -508,12 +594,21 @@ impl ShellApp {
     }
 }
 
-struct SystemMenu {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuEntry {
+    Controls,
+    Settings,
+    Notifications,
+    Sensors,
+}
+
+pub(super) struct SystemMenu {
     shell: Entity<ShellApp>,
     focus: FocusHandle,
     showing_notifications: bool,
-    sensors: crate::services::sensors::Sample,
-    sensor_task: Option<gpui_kit::Task<()>>,
+    settings: Option<Entity<super::SettingsPanel>>,
+    information: Option<Entity<super::DiagnosticsView>>,
+    showing_sensors: bool,
     quick_controls: Option<quick_controls::State>,
     quick_request: u64,
     quick_pending: bool,
@@ -533,7 +628,7 @@ impl emerge::EmergeView for SystemMenu {
 impl SystemMenu {
     fn new(
         shell: Entity<ShellApp>,
-        notifications: bool,
+        entry: MenuEntry,
         motion: emerge::Emerge,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -541,12 +636,13 @@ impl SystemMenu {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let observe_shell = cx.observe(&shell, |_, _, cx| cx.notify());
-        Self {
+        let mut menu = Self {
             shell,
             focus,
-            showing_notifications: notifications,
-            sensors: Default::default(),
-            sensor_task: None,
+            showing_notifications: entry == MenuEntry::Notifications,
+            settings: None,
+            information: None,
+            showing_sensors: entry == MenuEntry::Sensors,
             quick_controls: None,
             quick_request: 0,
             quick_pending: false,
@@ -555,7 +651,11 @@ impl SystemMenu {
             motion,
             page_motion: emerge::Emerge::settled(),
             _observe_shell: observe_shell,
+        };
+        if entry == MenuEntry::Settings {
+            menu.open_settings(window, cx);
         }
+        menu
     }
 
     fn close(&self, cx: &mut Context<Self>) {
@@ -564,26 +664,58 @@ impl SystemMenu {
     }
 
     fn open_sensors(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
-        self.sensors = Default::default();
-        let updates = crate::services::sensors::watch();
-        self.sensor_task = Some(cx.spawn(async move |view, cx| {
-            while let Ok(sample) = updates.recv().await {
-                if view
-                    .update(cx, |view, cx| {
-                        view.sensors = sample;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
+        self.showing_sensors = true;
         self.page_motion = emerge::Emerge::new(Some(self.motion.local_origin(bounds.center())));
         cx.notify();
     }
 
-    fn sensor_readings(&self, tokens: &Tokens) -> impl IntoElement + use<> {
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = self.shell.read(cx);
+        let wallpaper = shell.wallpaper_runtime.settings().clone();
+        let config = shell.shell_config.clone();
+        let settings = cx
+            .new(|cx| super::SettingsPanel::new(self.shell.clone(), window, cx, wallpaper, config));
+        self.shell.update(cx, |shell, cx| {
+            shell.settings_entity = Some(settings.clone());
+            cx.notify();
+        });
+        self.settings = Some(settings);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn showing_information(&self) -> bool {
+        self.information.is_some()
+    }
+
+    pub(super) fn open_information(&mut self, cx: &mut Context<Self>) {
+        self.information = Some(cx.new(|cx| super::DiagnosticsView::new(self.shell.clone(), cx)));
+        cx.notify();
+    }
+
+    pub(super) fn back_to_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            self.shell.update(cx, |shell, cx| {
+                shell.settings_entity = None;
+                if shell.system_menu_entry == Some(MenuEntry::Settings) {
+                    shell.system_menu_entry = Some(MenuEntry::Controls);
+                }
+                cx.notify();
+            });
+        }
+        self.information = None;
+        self.quick_controls = None;
+        self.quick_pending = false;
+        self.showing_sensors = false;
+        self.showing_notifications = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn sensor_readings(
+        sensors: &crate::services::sensors::Sample,
+        tokens: &Tokens,
+    ) -> impl IntoElement + use<> {
         let (_, ink, secondary) = materials::frost_palette(tokens);
         let percent = |value: Option<u8>| value.map(|value| format!("{value}%"));
         let temperature = |value: Option<f32>| value.map(|value| format!("{value:.0} °C"));
@@ -606,14 +738,14 @@ impl SystemMenu {
             .flex_col()
             .gap_1();
         for (label, value) in [
-            ("CPU usage", percent(self.sensors.cpu)),
-            ("CPU temperature", temperature(self.sensors.cpu_temperature)),
-            ("Memory", usage(self.sensors.memory)),
-            ("Swap", usage(self.sensors.swap)),
-            ("Download", speed(self.sensors.receive)),
-            ("Upload", speed(self.sensors.transmit)),
-            ("GPU usage", percent(self.sensors.gpu_busy)),
-            ("GPU temperature", temperature(self.sensors.gpu_temperature)),
+            ("CPU usage", percent(sensors.cpu)),
+            ("CPU temperature", temperature(sensors.cpu_temperature)),
+            ("Memory", usage(sensors.memory)),
+            ("Swap", usage(sensors.swap)),
+            ("Download", speed(sensors.receive)),
+            ("Upload", speed(sensors.transmit)),
+            ("GPU usage", percent(sensors.gpu_busy)),
+            ("GPU temperature", temperature(sensors.gpu_temperature)),
         ] {
             let row = div()
                 .flex()
@@ -1028,33 +1160,45 @@ impl SystemMenu {
         );
         for (id, label, symbol) in [
             ("settings", "Settings", IconName::Settings),
-            ("diagnostics", "Diagnostics", IconName::Info),
+            ("information", "Information", IconName::Info),
+            ("overview", "Overview", IconName::LayoutDashboard),
             ("clipboard", "Clipboard history", IconName::Clipboard),
         ] {
             if id == "clipboard" && !shell.clipboard_history_enabled() {
                 continue;
             }
-            row = row.child(
+            row = row.child(emerge::trigger(
                 materials::control(id, tokens, ControlState::Resting)
                     .aria_label(label)
                     .tooltip({
                         let tokens = tokens.clone();
                         move |_, cx| super::bar_tooltip::inline(label.into(), &tokens, cx)
                     })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let shell = view.shell.clone();
-                        cx.defer(move |cx| {
-                            shell.update(cx, |shell, cx| match id {
-                                "settings" => {
-                                    shell.toggle_settings(cx);
-                                }
-                                "diagnostics" => shell.toggle_diagnostics(cx),
-                                _ => shell.toggle_clipboard_history(None, cx),
-                            })
-                        });
-                    }))
                     .child(icon(symbol, ink)),
-            );
+                cx,
+                move |view, bounds, window, cx| {
+                    match id {
+                        "settings" => view.open_settings(window, cx),
+                        "information" => view.open_information(cx),
+                        _ => {
+                            let shell = view.shell.clone();
+                            cx.defer(move |cx| {
+                                shell.update(cx, |shell, cx| {
+                                    if id == "overview" {
+                                        shell.toggle_overview(cx);
+                                    } else {
+                                        shell.toggle_clipboard_history(None, cx);
+                                    }
+                                })
+                            });
+                            return;
+                        }
+                    }
+                    view.page_motion =
+                        emerge::Emerge::new(Some(view.motion.local_origin(bounds.center())));
+                    cx.notify();
+                },
+            ));
         }
         if shell.shell_config.shell.show_tray {
             for entry in shell.tray_dock.trays().filter(|entry| entry.visible) {
@@ -1402,9 +1546,15 @@ impl Render for SystemMenu {
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
         let showing_notifications = self.showing_notifications;
-        let showing_sensors = self.sensor_task.is_some();
+        let showing_sensors = self.showing_sensors;
         let showing_quick_controls = self.quick_controls.is_some();
-        let showing_subpage = showing_notifications || showing_sensors || showing_quick_controls;
+        let showing_settings = self.settings.is_some();
+        let showing_information = self.information.is_some();
+        let showing_subpage = showing_notifications
+            || showing_sensors
+            || showing_quick_controls
+            || showing_settings
+            || showing_information;
         let shell = self.shell.read(cx);
         let show_volume = Control::Volume.enabled(shell);
         let outputs: Vec<_> = if Control::Brightness.enabled(shell) {
@@ -1416,6 +1566,7 @@ impl Render for SystemMenu {
         } else {
             Vec::new()
         };
+        let sensor_panel = showing_sensors.then(|| Self::sensor_readings(&shell.sensors, &tokens));
         let content = emerge::frost_content(&tokens, cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
@@ -1431,6 +1582,12 @@ impl Render for SystemMenu {
                     .child(icon(
                         if showing_notifications {
                             IconName::Bell
+                        } else if showing_settings {
+                            IconName::Settings
+                        } else if showing_information {
+                            IconName::Info
+                        } else if showing_sensors {
+                            IconName::Activity
                         } else {
                             IconName::Clock
                         },
@@ -1441,7 +1598,11 @@ impl Render for SystemMenu {
                             .flex_1()
                             .text_size(px(if showing_subpage { 17. } else { 22. }))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(if showing_quick_controls {
+                            .child(if showing_settings {
+                                "Settings".to_owned()
+                            } else if showing_information {
+                                "Information".to_owned()
+                            } else if showing_quick_controls {
                                 "Connections & power".to_owned()
                             } else if showing_sensors {
                                 "System sensors".to_owned()
@@ -1473,12 +1634,12 @@ impl Render for SystemMenu {
                         ))
                         .children((!showing_subpage && unread > 0).then(|| unread.to_string())),
                         cx,
-                        |view, bounds, _, cx| {
+                        move |view, bounds, window, cx| {
                             let origin = view.motion.local_origin(bounds.center());
-                            if view.quick_controls.take().is_some() {
-                                view.quick_pending = false;
-                            } else if view.sensor_task.take().is_none() {
-                                view.showing_notifications = !view.showing_notifications;
+                            if showing_subpage {
+                                view.back_to_controls(window, cx);
+                            } else {
+                                view.showing_notifications = true;
                             }
                             view.page_motion = emerge::Emerge::new(Some(origin));
                             cx.notify();
@@ -1491,12 +1652,28 @@ impl Render for SystemMenu {
                             .child(icon(IconName::X, ink)),
                     ),
             )
+            .when_some(self.settings.clone(), |menu, settings| {
+                menu.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .child(settings),
+                )
+            })
+            .when_some(self.information.clone(), |menu, information| {
+                menu.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .child(information),
+                )
+            })
             .when(showing_quick_controls, |menu| {
                 menu.child(self.quick_controls(&tokens, cx))
             })
-            .when(showing_sensors, |menu| {
-                menu.child(self.sensor_readings(&tokens))
-            })
+            .children(sensor_panel)
             .when(showing_notifications, |menu| {
                 menu.child(self.notifications(&tokens, cx))
             })
@@ -1551,6 +1728,21 @@ impl Render for SystemMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_sensor_indicators_omit_missing_readings() {
+        let sample = crate::services::sensors::Sample {
+            cpu: Some(5),
+            cpu_temperature: Some(65.),
+            memory: Some((1, 4)),
+            ..Default::default()
+        };
+        assert_eq!(
+            sensor_indicators(&sample).collect::<Vec<_>>(),
+            ["CPU 5% · 65°", "RAM 25%"]
+        );
+        assert_eq!(sensor_indicators(&Default::default()).count(), 0);
+    }
 
     #[test]
     fn adjustment_feedback_expires_independently_and_restarts_on_change() {

@@ -107,7 +107,7 @@ fn settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
     assert_eq!(opened, "opened");
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_some());
+        assert!(shell.system_menu_window.is_some());
         assert!(shell.settings_entity.is_some());
     });
 
@@ -148,7 +148,7 @@ fn settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
     assert_eq!(closed, "closed");
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_none());
+        assert!(shell.system_menu_window.is_none());
         assert!(shell.settings_entity.is_none());
     });
 
@@ -156,39 +156,42 @@ fn settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn externally_closed_settings_and_diagnostics_can_reopen(cx: &mut TestAppContext) {
+fn settings_and_information_share_the_system_menu_and_survive_reopening(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let config_path = scenario_path("external-popup-close");
     let shell = create_shell(cx, &config_path);
     cx.update(|cx| shell.update(cx, |_, cx| ShellApp::observe_popup_closes(cx)));
 
     for _ in 0..2 {
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
         cx.update(|cx| {
-            shell.update(cx, |shell, cx| {
-                assert_eq!(shell.toggle_settings(cx), "opened");
-                shell.toggle_diagnostics(cx);
+            let handle = shell.read(cx).system_menu_window.unwrap();
+            let menu = handle.downcast::<super::system_menu::SystemMenu>().unwrap();
+            menu.update(cx, |menu, window, cx| menu.open_settings(window, cx))
+                .unwrap();
+            assert_eq!(shell.read(cx).system_menu_window, Some(handle));
+            assert!(shell.read(cx).settings_entity.is_some());
+
+            menu.update(cx, |menu, window, cx| {
+                menu.back_to_controls(window, cx);
+                menu.open_information(cx);
+                assert!(menu.showing_information());
             })
-        });
-        cx.update(|cx| {
-            let state = shell.read(cx);
-            let windows = [
-                state.settings_window.unwrap(),
-                state.diagnostics_window.unwrap(),
-            ];
-            for window in windows {
-                window
-                    .update(cx, |_, window, _| window.remove_window())
-                    .unwrap();
-            }
+            .unwrap();
+            assert_eq!(shell.read(cx).system_menu_window, Some(handle));
+            assert!(shell.read(cx).settings_entity.is_none());
+
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
         });
         cx.read(|cx| {
             let state = shell.read(cx);
-            assert!(state.settings_window.is_none());
-            assert!(state.diagnostics_window.is_none());
+            assert!(state.system_menu_window.is_none());
             assert!(state.settings_entity.is_none());
-            assert!(state.diagnostics_entity.is_none());
         });
     }
+    remove_scenario_files(&config_path);
 }
 
 #[gpui_kit::test]
@@ -297,7 +300,7 @@ fn cli_dispatches_ping_and_settings_through_the_local_socket(cx: &mut TestAppCon
     assert!(!settings_path.exists());
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_some());
+        assert!(shell.system_menu_window.is_some());
         assert!(shell.settings_entity.is_some());
     });
 
@@ -386,9 +389,9 @@ fn a_stale_child_window_request_is_cancelled(cx: &mut TestAppContext) {
     assert_eq!(second, "closed");
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_none());
+        assert!(shell.system_menu_window.is_none());
         assert!(shell.settings_entity.is_none());
-        assert!(shell.settings_window_request.is_none());
+        assert!(shell.system_menu_request.is_none());
     });
 
     remove_scenario_files(&config_path);
@@ -404,20 +407,14 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
             shell.shell_config.shell.clipboard_history = true;
-            shell.toggle_settings(cx);
-            shell.toggle_diagnostics(cx);
             shell.dispatch_command_request("launcher", launcher_reply, cx);
             shell.toggle_clipboard_history(None, cx);
-            shell.open_overview_panel(cx, None);
+            shell.open_overview_panel(cx);
         });
     });
     assert_eq!(launcher_result.try_recv().unwrap(), "opened");
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_some());
-        assert!(shell.settings_entity.is_some());
-        assert!(shell.diagnostics_window.is_some());
-        assert!(shell.diagnostics_entity.is_some());
         assert!(shell.launcher_window.is_some());
         assert!(shell.launcher_entity.is_some());
         assert!(shell.clipboard_window.is_some());
@@ -428,19 +425,13 @@ fn shell_child_windows_open_and_close_without_nested_reads(cx: &mut TestAppConte
 
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
-            shell.dismiss_popup(shell.settings_window.unwrap(), cx);
-            shell.dismiss_popup(shell.diagnostics_window.unwrap(), cx);
             shell.toggle_launcher(None, cx);
             shell.toggle_clipboard_history(None, cx);
-            shell.toggle_overview(None, cx);
+            shell.toggle_overview(cx);
         });
     });
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_none());
-        assert!(shell.settings_entity.is_none());
-        assert!(shell.diagnostics_window.is_none());
-        assert!(shell.diagnostics_entity.is_none());
         assert!(shell.launcher_window.is_none());
         assert!(shell.launcher_entity.is_none());
         assert!(shell.clipboard_window.is_none());
@@ -459,20 +450,17 @@ fn teardown_closes_windows_and_releases_the_command_socket(cx: &mut TestAppConte
     let shell = create_shell(cx, &config_path);
 
     cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_some());
         assert!(shell.system_menu_window.is_some());
+        assert!(shell.settings_entity.is_some());
     });
 
     cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
-    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
     cx.update(|cx| {
         let shell = shell.read(cx);
-        assert!(shell.settings_window.is_none());
-        assert!(shell.settings_entity.is_none());
         assert!(shell.system_menu_window.is_none());
+        assert!(shell.settings_entity.is_none());
     });
 
     let socket_dir =

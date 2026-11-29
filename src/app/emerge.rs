@@ -1,9 +1,10 @@
 //! Meniscus Emerge for frost panels.
 
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, DisplayId, Div, IntoElement,
-    PathBuilder, Pixels, Point, Render, Size, Stateful, Window, WindowBounds, WindowKind,
-    WindowOptions, canvas, div, layer_shell::Anchor, point, prelude::*, px, size,
+    AnimationExt, AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, DisplayId, Div,
+    IntoElement, PathBuilder, Pixels, Point, Render, Size, SpringAnimation, SpringConfig, Stateful,
+    Window, WindowBounds, WindowKind, WindowOptions, canvas, div, layer_shell::Anchor, point,
+    prelude::*, px, size,
 };
 use std::{
     cell::Cell,
@@ -26,6 +27,7 @@ pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
     div()
         .size_full()
         .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+        .font_features(materials::tabular_numbers())
         .bg(tint)
         .text_color(ink)
         .text_size(px(13.))
@@ -38,62 +40,81 @@ pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
         .gap_3()
 }
 
-pub(super) fn panel_header<V: 'static>(
-    title: &'static str,
-    symbol: gpui_kit::assets::IconName,
-    shell: &gpui_kit::Entity<super::ShellApp>,
-    tokens: &Tokens,
-    cx: &Context<V>,
-) -> Div {
-    use gpui_kit::assets::IconName;
-    let (_, ink, _) = materials::frost_palette(tokens);
-    let shell = shell.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(super::system_menu::icon(symbol, ink))
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(17.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            materials::control(
-                format!("close-{title}"),
-                tokens,
-                crate::theme::ControlState::Resting,
-            )
-            .aria_label(format!("Close {title}"))
-            .child(super::system_menu::icon(IconName::X, ink))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                let popup = window.window_handle();
-                let shell = shell.clone();
-                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_popup(popup, cx)));
-            })),
-        )
-}
-
 /// Use the laid-out control bounds for mouse and keyboard activation.
 pub(crate) fn trigger<V: 'static>(
     control: Stateful<Div>,
     cx: &Context<V>,
-    activate: impl Fn(&mut V, Bounds<Pixels>, &Window, &mut Context<V>) + 'static,
+    activate: impl Fn(&mut V, Bounds<Pixels>, &mut Window, &mut Context<V>) + 'static,
+) -> Div {
+    trigger_with(control, cx, activate, |control| control)
+}
+
+pub(crate) fn bar_trigger(
+    id: &'static str,
+    control: Stateful<Div>,
+    open: bool,
+    tokens: &Tokens,
+    cx: &Context<super::ShellApp>,
+    activate: impl Fn(&mut super::ShellApp, Bounds<Pixels>, &mut Window, &mut Context<super::ShellApp>)
+    + 'static,
+) -> Div {
+    use crate::theme::ControlState;
+    let (fill, edge, _) =
+        materials::resolve_style(ControlState::Focused, MaterialType::Utility, tokens);
+    let edge = edge.unwrap_or(fill);
+    let reduced = tokens.preferences.reduced_motion;
+    let (rest_fill, rest_edge) = if tokens.preferences.high_contrast {
+        let (fill, edge, _) =
+            materials::resolve_style(ControlState::Resting, MaterialType::Utility, tokens);
+        (fill, edge.unwrap_or(fill))
+    } else {
+        (
+            gpui_kit::Rgba { a: 0., ..fill },
+            gpui_kit::Rgba { a: 0., ..edge },
+        )
+    };
+    let colors = move |control: Stateful<Div>, progress: f32| {
+        let progress = progress.clamp(0.0, 1.0);
+        control
+            .bg(materials::blend_toward(rest_fill, fill, progress))
+            .border_color(materials::blend_toward(rest_edge, edge, progress))
+    };
+    let target = if open { 1.0 } else { 0.0 };
+    trigger_with(control, cx, activate, move |control| {
+        if reduced {
+            colors(control, target).into_any_element()
+        } else {
+            control
+                .with_spring(
+                    id,
+                    SpringAnimation::new(SpringConfig::new(1600.0, 80.0, 1.0))
+                        .to(target)
+                        .from(0.0),
+                    colors,
+                )
+                .into_any_element()
+        }
+    })
+}
+
+fn trigger_with<V: 'static, E: IntoElement>(
+    control: Stateful<Div>,
+    cx: &Context<V>,
+    activate: impl Fn(&mut V, Bounds<Pixels>, &mut Window, &mut Context<V>) + 'static,
+    decorate: impl FnOnce(Stateful<Div>) -> E,
 ) -> Div {
     let bounds = Rc::new(Cell::new(None));
     let click_bounds = bounds.clone();
     div()
         .flex_shrink_0()
         .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
-        .child(
-            control.on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+        .child(decorate(control.on_click(cx.listener(
+            move |view, _: &ClickEvent, window, cx| {
                 if let Some(bounds) = click_bounds.get() {
                     activate(view, bounds, window, cx);
                 }
-            })),
-        )
+            },
+        ))))
 }
 
 /// Trigger bounds in logical pixels relative to a specific output.
@@ -326,6 +347,11 @@ impl Emerge {
             blur_origin: display.uuid().ok().map(|output| (output, top_left)),
             ..Self::settled()
         }
+    }
+
+    pub(super) fn without_blur(mut self) -> Self {
+        self.blur_origin = None;
+        self
     }
 
     pub fn anchored(&self) -> bool {
