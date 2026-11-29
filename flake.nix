@@ -70,7 +70,7 @@
             runtimeDependencies = runtimeLibraryPaths pkgs;
             postInstall = ''
               wrapProgram $out/bin/rshell \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl ]} \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl pkgs.ddcutil ]} \
                 --set VK_DRIVER_FILES "${intelVulkanManifest pkgs}"
             '';
             meta = {

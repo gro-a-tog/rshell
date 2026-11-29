@@ -114,7 +114,7 @@ pub fn percentage_to_level(device: &BacklightDevice, pct: u8) -> u32 {
     if device.max_brightness == 0 {
         return 0;
     }
-    ((pct as u32 * device.max_brightness) / 100).min(device.max_brightness)
+    ((u64::from(pct.min(100)) * u64::from(device.max_brightness)) / 100) as u32
 }
 
 fn read_u32(path: &Path) -> Option<u32> {

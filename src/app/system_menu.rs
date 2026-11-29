@@ -150,6 +150,7 @@ impl ControlFeedback {
 pub(super) struct SystemScroll {
     volume: ScrollSteps,
     brightness: ScrollSteps,
+    display_brightness: std::collections::BTreeMap<String, ScrollSteps>,
 }
 
 #[derive(Default)]
@@ -231,6 +232,8 @@ impl ShellApp {
         self.close_notification_toast(cx);
         self.close_clipboard_history(cx);
         self.close_launcher(cx);
+        self.refresh_display_brightness();
+        self.system_scroll.display_brightness.clear();
         if self.overview_visible() || self.overview_window_request.is_some() {
             self.hide_overview(cx);
         }
@@ -242,10 +245,12 @@ impl ShellApp {
         let show_battery = self.shell_config.shell.show_battery;
         let height = 214_f32
             + 66.
-                * [Control::Volume, Control::Brightness]
-                    .into_iter()
-                    .filter(|control| control.enabled(self))
-                    .count() as f32
+                * (usize::from(Control::Volume.enabled(self))
+                    + if Control::Brightness.enabled(self) {
+                        self.output_router.outputs().count()
+                    } else {
+                        0
+                    }) as f32
             + if show_keyboard || show_battery {
                 48.
             } else {
@@ -1294,36 +1299,43 @@ impl SystemMenu {
     fn row(
         &self,
         control: Control,
+        output: Option<&str>,
         tokens: &Tokens,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let (symbol, value, muted) = control.reading(self.shell.read(cx));
+        let shell_state = self.shell.read(cx);
+        let (symbol, mut value, muted) = control.reading(shell_state);
+        let mut name = control.label().to_owned();
+        let mut unavailable = None;
+        if let Some(output) = output {
+            name = format!("Brightness · {output}");
+            let reading = shell_state.display_brightness.get(output);
+            value = reading.and_then(|reading| reading.as_ref().ok().copied());
+            unavailable = reading.and_then(|reading| reading.as_ref().err()).cloned();
+        }
         let (_, ink, secondary) = materials::frost_palette(tokens);
         let label = match (value, muted) {
             (_, true) => "Muted".to_owned(),
             (Some(value), false) => format!("{value}%"),
+            (None, false) if output.is_some() && unavailable.is_none() => "Checking…".to_owned(),
             (None, false) => "Unavailable".to_owned(),
         };
-        let accessible_label = match control {
-            Control::Brightness => self.shell.read(cx).brightness_error(),
-            Control::Volume => None,
-        }
-        .map_or_else(
-            || format!("{}: {label}", control.label()),
-            |error| format!("{}: {label}. {error}", control.label()),
-        );
+        let accessible_label = format!("{name}: {label}");
         let button = |direction: i8, symbol, word, cx: &mut Context<Self>| {
             let shell = self.shell.clone();
-            materials::control(
-                format!("{}-{word}", control.label()),
-                tokens,
-                ControlState::Resting,
-            )
-            .aria_label(format!("{word} {}", control.label().to_lowercase()))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                shell.update(cx, |shell, _| control.adjust(shell, direction));
-            }))
-            .child(icon(symbol, ink))
+            let output = output.map(str::to_owned);
+            materials::control(format!("{name}-{word}"), tokens, ControlState::Resting)
+                .aria_label(format!("{word} {name}"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    shell.update(cx, |shell, _| {
+                        if let Some(output) = &output {
+                            shell.adjust_display_brightness(output, direction);
+                        } else {
+                            control.adjust(shell, direction);
+                        }
+                    });
+                }))
+                .child(icon(symbol, ink))
         };
         let buttons = value.map(|_| {
             [
@@ -1332,14 +1344,27 @@ impl SystemMenu {
             ]
         });
         let shell = self.shell.clone();
+        let output = output.map(str::to_owned);
         div()
-            .id(control.label())
+            .id(name.clone())
             .aria_label(accessible_label)
             .p_2()
             .rounded(px(materials::radius(MaterialType::Utility, tokens)))
             .bg(materials::resolve_style(ControlState::Resting, MaterialType::Utility, tokens).0)
             .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
-                shell.update(cx, |shell, _| shell.scroll_system_control(control, event));
+                shell.update(cx, |shell, _| {
+                    if let Some(output) = &output {
+                        let scroll = shell
+                            .system_scroll
+                            .display_brightness
+                            .entry(output.clone())
+                            .or_default();
+                        let steps = scroll.push(event.delta, Instant::now());
+                        shell.adjust_display_brightness(output, steps);
+                    } else {
+                        shell.scroll_system_control(control, event);
+                    }
+                });
             }))
             .child(
                 div()
@@ -1347,10 +1372,17 @@ impl SystemMenu {
                     .items_center()
                     .gap_2()
                     .child(icon(symbol, ink))
-                    .child(div().flex_1().child(control.label()))
+                    .child(div().flex_1().child(name))
                     .child(div().text_color(secondary).child(label))
                     .children(buttons.into_iter().flatten()),
             )
+            .children(unavailable.map(|error| {
+                div()
+                    .text_size(px(11.))
+                    .text_color(secondary)
+                    .truncate()
+                    .child(error)
+            }))
             .child(
                 div()
                     .mt_2()
@@ -1396,10 +1428,17 @@ impl Render for SystemMenu {
         let showing_sensors = self.sensor_task.is_some();
         let showing_quick_controls = self.quick_controls.is_some();
         let showing_subpage = showing_notifications || showing_sensors || showing_quick_controls;
-        let controls = [Control::Volume, Control::Brightness]
-            .into_iter()
-            .filter(|control| control.enabled(self.shell.read(cx)))
-            .collect::<Vec<_>>();
+        let shell = self.shell.read(cx);
+        let show_volume = Control::Volume.enabled(shell);
+        let outputs: Vec<_> = if Control::Brightness.enabled(shell) {
+            shell
+                .output_router
+                .outputs()
+                .map(|output| output.name().to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let content = div()
             .size_full()
             .p_4()
@@ -1519,15 +1558,17 @@ impl Render for SystemMenu {
                                 crate::services::shell_config::DateDisplay::Long,
                             )),
                     )
+                    .children(show_volume.then(|| self.row(Control::Volume, None, &tokens, cx)))
                     .children(
-                        controls
+                        outputs
                             .iter()
-                            .map(|control| self.row(*control, &tokens, cx)),
+                            .map(|output| self.row(Control::Brightness, Some(output), &tokens, cx))
+                            .collect::<Vec<_>>(),
                     )
                     .children(self.system_status(&tokens, cx))
                     .child(self.network_status(&tokens, cx))
                     .child(self.shortcuts_and_tray(&tokens, cx))
-                    .children((!controls.is_empty()).then(|| {
+                    .children((show_volume || !outputs.is_empty()).then(|| {
                         div()
                             .text_color(secondary)
                             .text_size(px(12.))

@@ -8,6 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 pub enum BacklightCommand {
     Read,
     Adjust(i8),
+    ReadOutputs(Vec<String>),
+    AdjustOutput { output: String, delta: i8 },
 }
 
 #[derive(Debug)]
@@ -16,6 +18,10 @@ pub enum BacklightResult {
     Adjusted(crate::services::backlight::BacklightDevice),
     Unavailable,
     Error(String),
+    Output {
+        name: String,
+        value: Result<u8, String>,
+    },
 }
 
 pub struct BacklightWorker {
@@ -38,6 +44,19 @@ impl BacklightWorker {
             let mut last: Option<crate::services::backlight::BacklightDevice> = None;
             loop {
                 match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                    Ok(BacklightCommand::ReadOutputs(outputs)) => {
+                        for name in outputs {
+                            let value = super::display_brightness::read(&name, &*backend);
+                            let _ = res_tx.send(BacklightResult::Output { name, value });
+                        }
+                    }
+                    Ok(BacklightCommand::AdjustOutput {
+                        output: name,
+                        delta,
+                    }) => {
+                        let value = super::display_brightness::adjust(&name, &*backend, delta);
+                        let _ = res_tx.send(BacklightResult::Output { name, value });
+                    }
                     Ok(BacklightCommand::Read) => {
                         let devices = crate::services::backlight::discover_with(&*backend);
                         match devices.first() {

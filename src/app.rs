@@ -190,6 +190,7 @@ pub struct ShellApp {
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
     brightness_error: Option<String>,
+    display_brightness: std::collections::BTreeMap<String, Result<u8, String>>,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
@@ -905,6 +906,12 @@ impl ShellApp {
                                     shell.osd.set(format!("Brightness error: {}", e));
                                     cx.notify();
                                 }
+                                crate::services::backlight_worker::BacklightResult::Output { name, value } => {
+                                    if shell.output_router.outputs().any(|output| output.name() == name) {
+                                        shell.display_brightness.insert(name, value);
+                                        cx.notify();
+                                    }
+                                }
                             }
                         }
                     }
@@ -1109,6 +1116,7 @@ impl ShellApp {
             wallpaper_user_apply_pending: false,
             brightness_level: None,
             brightness_error: None,
+            display_brightness: Default::default(),
             keyboard_layout: None,
             keyboard_switch_pending: false,
             device_state: crate::services::device_state::DeviceServiceState::new(),
@@ -1633,8 +1641,46 @@ impl ShellApp {
         self.brightness_level
     }
 
-    pub fn brightness_error(&self) -> Option<&str> {
-        self.brightness_error.as_deref()
+    fn refresh_display_brightness(&mut self) {
+        if !self.shell_config.shell.show_brightness {
+            return;
+        }
+        let outputs: Vec<_> = self
+            .output_router
+            .outputs()
+            .map(|output| output.name().to_owned())
+            .collect();
+        self.display_brightness
+            .retain(|name, _| outputs.contains(name));
+        if let Some(worker) = &self.backlight_worker {
+            let _ = worker
+                .cmd_tx
+                .send(crate::services::backlight_worker::BacklightCommand::ReadOutputs(outputs));
+        }
+    }
+
+    fn adjust_display_brightness(&mut self, output: &str, steps: i8) {
+        if steps == 0
+            || !self.shell_config.shell.show_brightness
+            || !self
+                .output_router
+                .outputs()
+                .any(|route| route.name() == output)
+            || !self
+                .display_brightness
+                .get(output)
+                .is_some_and(Result::is_ok)
+        {
+            return;
+        }
+        if let Some(worker) = &self.backlight_worker {
+            let _ = worker.cmd_tx.send(
+                crate::services::backlight_worker::BacklightCommand::AdjustOutput {
+                    output: output.to_owned(),
+                    delta: steps.saturating_mul(10),
+                },
+            );
+        }
     }
 
     pub fn adjust_volume(&mut self, delta: i8) {
@@ -3147,6 +3193,9 @@ impl ShellApp {
                 }
                 self.refresh_dock();
                 if monitor_change {
+                    if self.system_menu_window.is_some() {
+                        self.refresh_display_brightness();
+                    }
                     self.request_monitor_refresh();
                     self.sync_bar_output(cx);
                     self.reconcile_background_surfaces(cx);
@@ -3223,6 +3272,7 @@ impl ShellApp {
                 self.keyboard_layout = None;
                 self.keyboard_name = None;
                 self.keyboard_switch_pending = false;
+                self.display_brightness.clear();
                 self.night_light_schedule_target = None;
                 self.set_night_light(false, cx);
                 self.close_launcher(cx);

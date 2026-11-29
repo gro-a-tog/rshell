@@ -14,6 +14,7 @@ pub mod dbus_notification;
 pub mod desktop_entry;
 pub mod device_state;
 pub mod diagnostics;
+pub mod display_brightness;
 pub mod dock;
 pub mod greetd;
 pub mod hyprland;

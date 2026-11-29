@@ -39,6 +39,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 - **Show Caps Lock and Num Lock** uses the Linux keyboard LED states. It shows each label while its LED is on.
 - **Reveal dock at the bottom edge** reveals the dock after a short dwell on the center of the bottom edge of an eligible output.
 - **Night Light from 20:00 to 06:00** uses local time. The menu toggle can override the current period. If the Gammastep user service is active, rshell leaves gamma control with it.
+- The system menu shows one brightness row per connected output. Native panels use their DRM backlight. External displays use DDC/CI when the monitor and its I²C device allow access.
 - Run the optional greeter under a Wayland kiosk compositor launched by greetd. Pass the account and session command with `rshell --greeter USER -- COMMAND [ARG ...]`. greetd supplies `GREETD_SOCK` and decides which PAM prompts to use.
 
 ## Offline verification
@@ -47,7 +48,7 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline` passed 341 tests with 9 ignored.
+- `cargo test --locked --offline` passed 343 tests with 9 ignored.
 - The private D-Bus run passed the 7 tests that require a session bus. The live capture and battery tests require host fixtures.
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`
