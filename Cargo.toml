@@ -1,6 +1,6 @@
 [package]
 name = "rshell"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 rust-version = "1.92"
 description = "A personal GPUI desktop shell for Hyprland"
@@ -33,6 +33,7 @@ unused_imports = "forbid"
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
 expect_used = "deny"
 unwrap_used = "deny"
 
