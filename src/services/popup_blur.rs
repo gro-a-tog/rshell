@@ -114,11 +114,7 @@ struct Surface {
     buffer: wl_buffer::WlBuffer,
 }
 
-fn run(
-    control: UnixStream,
-    placement: Placement,
-    pending: PendingMask,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run(control: UnixStream, placement: Placement, pending: PendingMask) -> crate::Result<()> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Blur>(&connection)?;
     let qh = queue.handle();

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::PathBuf};
 
+use crate::Result;
 use crate::services::desktop_entry::{self, DesktopEntry};
 
 /// A catalog of desktop entries that the shell can launch.
@@ -187,7 +188,7 @@ fn search_rank(entry: &DesktopEntry, needle: &str) -> Option<u8> {
 /// Backend that starts one application.
 pub trait LaunchBackend: Send + Sync {
     /// Start the entry and return the new process id.
-    fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32, String>;
+    fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32>;
 
     fn reap(&self) {}
 }
@@ -199,13 +200,13 @@ pub struct ProcessLaunchBackend {
 }
 
 impl LaunchBackend for ProcessLaunchBackend {
-    fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32, String> {
+    fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32> {
         let mut command = desktop_entry::launch(entry, args)?;
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let child = command.spawn().map_err(|error| error.to_string())?;
+        let child = command.spawn()?;
         let pid = child.id();
         self.children.lock().unwrap().push(child);
         Ok(pid)
@@ -388,7 +389,7 @@ fn run_worker(
                 Err(message) => LauncherResult::Failed {
                     id: id.clone(),
                     request,
-                    message,
+                    message: message.to_string(),
                 },
             },
         };
@@ -479,13 +480,13 @@ mod tests {
     }
 
     impl LaunchBackend for FakeBackend {
-        fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32, String> {
+        fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32> {
             self.launched
                 .lock()
                 .unwrap()
                 .push((entry.id.clone(), args.to_vec()));
             if self.fail {
-                Err("spawn failed".to_owned())
+                Err("spawn failed".into())
             } else {
                 Ok(4242)
             }

@@ -127,20 +127,21 @@ impl Default for ShellSettings {
 
 impl ShellSettings {
     /// Validate the shell settings.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> crate::Result<()> {
         if let Some(output) = &self.bar_output
             && output.trim().is_empty()
         {
-            return Err("bar output must not be empty".to_owned());
+            return Err("bar output must not be empty".into());
         }
         if self.dock_max_items == 0 || self.dock_max_items > 20 {
             return Err(format!(
                 "dock item limit must be between 1 and 20, got {}",
                 self.dock_max_items
-            ));
+            )
+            .into());
         }
         if self.dock_pins.len() > 20 {
-            return Err("the dock can store at most 20 favorites".to_owned());
+            return Err("the dock can store at most 20 favorites".into());
         }
         let mut unique = std::collections::BTreeSet::new();
         if self
@@ -148,7 +149,7 @@ impl ShellSettings {
             .iter()
             .any(|id| id.trim().is_empty() || id.len() > 255 || !unique.insert(id))
         {
-            return Err("dock favorites must be unique desktop entry IDs".to_owned());
+            return Err("dock favorites must be unique desktop entry IDs".into());
         }
         Ok(())
     }
@@ -164,7 +165,7 @@ pub struct ShellConfig {
 
 impl ShellConfig {
     /// Validate every section of the configuration.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> crate::Result<()> {
         self.shell.validate()
     }
 }
@@ -175,11 +176,11 @@ pub fn config_path() -> PathBuf {
 }
 
 /// Load the configuration from a path. A missing file gives the defaults.
-pub fn load_from_path(path: &Path) -> Result<ShellConfig, String> {
+pub fn load_from_path(path: &Path) -> crate::Result<ShellConfig> {
     if !path.exists() {
         return Ok(ShellConfig::default());
     }
-    let content = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let content = fs::read_to_string(path)?;
     let config: ShellConfig = serde_json::from_str(&content)
         .map_err(|error| format!("invalid shell configuration: {error}"))?;
     config.validate()?;
@@ -187,15 +188,15 @@ pub fn load_from_path(path: &Path) -> Result<ShellConfig, String> {
 }
 
 /// Save the configuration to a path with an atomic write.
-pub fn save_to_path(config: &ShellConfig, path: &Path) -> Result<(), String> {
+pub fn save_to_path(config: &ShellConfig, path: &Path) -> crate::Result<()> {
     config.validate()?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        fs::create_dir_all(parent)?;
     }
-    let content = serde_json::to_string_pretty(config).map_err(|error| error.to_string())?;
+    let content = serde_json::to_string_pretty(config)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, path).map_err(|error| error.to_string())?;
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -240,10 +241,10 @@ impl ShellConfigRuntime {
         std::thread::spawn(move || {
             while let Ok((generation, config)) = work_rx.recv() {
                 let result = match config.validate() {
-                    Err(message) => ConfigResult::Rejected(message),
+                    Err(message) => ConfigResult::Rejected(message.to_string()),
                     Ok(()) => match save_to_path(&config, &path) {
                         Ok(()) => ConfigResult::Accepted(config),
-                        Err(error) => ConfigResult::Rejected(error),
+                        Err(error) => ConfigResult::Rejected(error.to_string()),
                     },
                 };
                 if result_tx.send((generation, result)).is_err() {
@@ -277,7 +278,7 @@ impl ShellConfigRuntime {
     ///
     /// The settings are validated before the request is sent, so an invalid
     /// update never reaches the worker.
-    pub fn apply(&mut self, settings: ShellConfig) -> Result<u64, String> {
+    pub fn apply(&mut self, settings: ShellConfig) -> crate::Result<u64> {
         settings.validate()?;
         self.generation += 1;
         let generation = self.generation;

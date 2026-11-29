@@ -22,6 +22,7 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
+use derive_more::Display;
 use log::warn;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -211,20 +212,15 @@ enum Command {
 }
 
 /// Why a command could not enter the runtime queue.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Display, Eq, PartialEq)]
 pub enum CommandQueueError {
+    #[display("the compositor command queue is full")]
     Full,
+    #[display("the compositor command worker is closed")]
     Closed,
 }
 
-impl std::fmt::Display for CommandQueueError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Full => write!(formatter, "the compositor command queue is full"),
-            Self::Closed => write!(formatter, "the compositor command worker is closed"),
-        }
-    }
-}
+impl std::error::Error for CommandQueueError {}
 
 /// Owns the worker threads and the channels that connect them to the view.
 pub struct Session {

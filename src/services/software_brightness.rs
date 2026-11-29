@@ -25,6 +25,8 @@ mod protocol {
 
 use protocol::hyprland_ctm_control_manager_v1::{self as ctm, HyprlandCtmControlManagerV1};
 
+use crate::Result;
+
 const NEUTRAL: u8 = 100;
 const MINIMUM: u8 = 10;
 
@@ -49,10 +51,9 @@ pub(super) struct SoftwareBrightness {
 }
 
 impl SoftwareBrightness {
-    pub(super) fn connect() -> Result<Self, String> {
-        let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
-        let (globals, queue) =
-            registry_queue_init(&connection).map_err(|error| error.to_string())?;
+    pub(super) fn connect() -> Result<Self> {
+        let connection = Connection::connect_to_env()?;
+        let (globals, queue) = registry_queue_init(&connection)?;
         Ok(Self {
             globals,
             queue,
@@ -66,17 +67,17 @@ impl SoftwareBrightness {
         self.disconnected
     }
 
-    fn roundtrip(&mut self) -> Result<(), String> {
+    fn roundtrip(&mut self) -> Result<()> {
         self.queue
             .roundtrip(&mut self.state)
             .map(|_| ())
             .map_err(|error| {
                 self.disconnected = true;
-                error.to_string()
+                error.into()
             })
     }
 
-    fn find_output(&mut self, name: &str) -> Result<u32, String> {
+    fn find_output(&mut self, name: &str) -> Result<u32> {
         self.roundtrip()?;
         let globals = self.globals.contents().clone_list();
         if !globals.iter().any(|global| {
@@ -134,12 +135,12 @@ impl SoftwareBrightness {
         }
     }
 
-    pub(super) fn read(&mut self, name: &str) -> Result<u8, String> {
+    pub(super) fn read(&mut self, name: &str) -> Result<u8> {
         let id = self.find_output(name)?;
         Ok(self.state.outputs[&id].brightness)
     }
 
-    pub(super) fn adjust(&mut self, name: &str, delta: i8) -> Result<u8, String> {
+    pub(super) fn adjust(&mut self, name: &str, delta: i8) -> Result<u8> {
         let id = self.find_output(name)?;
         let previous = self.state.outputs[&id].brightness;
         let next = adjusted_level(previous, delta);
@@ -148,10 +149,8 @@ impl SoftwareBrightness {
         }
         if self.manager.is_none() {
             self.state.blocked = false;
-            let manager: HyprlandCtmControlManagerV1 = self
-                .globals
-                .bind(&self.queue.handle(), 2..=2, ())
-                .map_err(|error| error.to_string())?;
+            let manager: HyprlandCtmControlManagerV1 =
+                self.globals.bind(&self.queue.handle(), 2..=2, ())?;
             self.roundtrip()?;
             if self.state.blocked {
                 manager.destroy();

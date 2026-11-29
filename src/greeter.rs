@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    Result,
     services::greetd::{self, Update},
     theme::{Tokens, materials},
 };
@@ -23,7 +24,7 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub(crate) fn from_args(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+    pub(crate) fn from_args(mut args: impl Iterator<Item = String>) -> Result<Self> {
         const USAGE: &str = "usage: rshell --greeter USER -- COMMAND [ARG ...]";
         let user = args
             .next()
@@ -48,7 +49,7 @@ pub(crate) fn open(
     config: Config,
     clock: chrono::DateTime<chrono::Local>,
     cx: &mut App,
-) -> Result<(), String> {
+) -> Result<()> {
     let bounds = Bounds::centered(None, size(px(560.), px(440.)), cx);
     cx.open_window(
         WindowOptions {

@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::Result;
+
 /// One parsed desktop entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesktopEntry {
@@ -441,10 +443,10 @@ fn expand_exec(
 }
 
 /// Launch a desktop entry. Returns the spawned command on success.
-pub fn launch(entry: &DesktopEntry, args: &[String]) -> Result<std::process::Command, String> {
+pub fn launch(entry: &DesktopEntry, args: &[String]) -> Result<std::process::Command> {
     let parts = expand_exec(parse_exec(&entry.exec), args, Some(entry));
     let Some((program, rest)) = parts.split_first() else {
-        return Err("empty exec".to_owned());
+        return Err("empty exec".into());
     };
 
     if entry.terminal {
@@ -464,14 +466,14 @@ pub fn launch(entry: &DesktopEntry, args: &[String]) -> Result<std::process::Com
     }
 }
 
-fn terminal_invocation() -> Result<(PathBuf, Vec<String>), String> {
+fn terminal_invocation() -> Result<(PathBuf, Vec<String>)> {
     if let Some(configured) = std::env::var_os("RSHELL_TERMINAL")
         .or_else(|| std::env::var_os("TERMINAL"))
         .and_then(|value| value.into_string().ok())
     {
         let mut parts = split_exec(&configured);
         if parts.is_empty() {
-            return Err("terminal command is empty".to_owned());
+            return Err("terminal command is empty".into());
         }
         let program = parts.remove(0);
         let path = find_executable(&program)
@@ -497,7 +499,7 @@ fn terminal_invocation() -> Result<(PathBuf, Vec<String>), String> {
             return Ok((path, Vec::new()));
         }
     }
-    Err("desktop entry requires a terminal, but no supported terminal was found".to_owned())
+    Err("desktop entry requires a terminal, but no supported terminal was found".into())
 }
 
 fn find_executable(program: &str) -> Option<PathBuf> {

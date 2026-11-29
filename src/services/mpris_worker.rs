@@ -47,7 +47,7 @@ impl MediaWorker {
                                 let _ = res_tx.send(MediaResult::ActionConfirmed);
                             }
                             Err(error) => {
-                                let _ = res_tx.send(MediaResult::ActionFailed(error));
+                                let _ = res_tx.send(MediaResult::ActionFailed(error.to_string()));
                             }
                         }
                     }

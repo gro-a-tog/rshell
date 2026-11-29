@@ -9,7 +9,8 @@
 //! applied through [`Coordinator::apply_result`].
 
 use std::collections::BTreeMap;
-use std::fmt;
+
+use derive_more::Display;
 
 use crate::domain::{
     Action, ActionId, ActionRequest, ActionResult, PanelState, SessionGeneration, ShellState,
@@ -17,20 +18,15 @@ use crate::domain::{
 };
 
 /// A rejected user action that the confirmed state cannot support.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Display, Eq, PartialEq)]
 pub enum CommandError {
+    #[display("unknown workspace {_0}")]
     Workspace(WorkspaceId),
+    #[display("unknown window {_0}")]
     Window(WindowId),
 }
 
-impl fmt::Display for CommandError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Workspace(id) => write!(f, "unknown workspace {id}"),
-            Self::Window(id) => write!(f, "unknown window {id}"),
-        }
-    }
-}
+impl std::error::Error for CommandError {}
 
 /// In-flight actions, kept separate from confirmed backend state.
 #[derive(Debug, Default)]

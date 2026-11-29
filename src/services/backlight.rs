@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::Result;
+
 /// Root of the backlight sysfs tree.
 pub const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
@@ -31,7 +33,7 @@ pub trait BacklightBackend: Send + Sync {
     /// List devices as (name, max_brightness, current).
     fn devices(&self) -> Vec<(String, u32, u32)>;
     /// Write a raw level to a device.
-    fn write_level(&self, device: &str, level: u32) -> Result<(), String>;
+    fn write_level(&self, device: &str, level: u32) -> Result<()>;
 }
 
 /// Real sysfs backend.
@@ -57,16 +59,16 @@ impl BacklightBackend for SysfsBackend {
         out
     }
 
-    fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
+    fn write_level(&self, device: &str, level: u32) -> Result<()> {
         let path = Path::new(BACKLIGHT_ROOT).join(device).join("brightness");
         match fs::write(path, level.to_string()) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 set_session_brightness(device, level).map_err(|error| {
-                    format!("Backlight access denied and logind could not set it: {error}")
+                    format!("Backlight access denied and logind could not set it: {error}").into()
                 })
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error.into()),
         }
     }
 }
@@ -139,9 +141,9 @@ mod tests {
         fn devices(&self) -> Vec<(String, u32, u32)> {
             self.devices.clone()
         }
-        fn write_level(&self, device: &str, level: u32) -> Result<(), String> {
+        fn write_level(&self, device: &str, level: u32) -> Result<()> {
             if self.fail_write {
-                return Err("permission denied".to_owned());
+                return Err("permission denied".into());
             }
             self.writes.lock().unwrap().push((device.to_owned(), level));
             Ok(())

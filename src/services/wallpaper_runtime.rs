@@ -166,7 +166,7 @@ impl WallpaperRuntime {
                 let rgba = img.to_rgba8();
                 let wallpaper = match prepare_wallpaper(rgba) {
                     Ok(wallpaper) => wallpaper,
-                    Err(error) => return ApplyResult::Failure(error),
+                    Err(error) => return ApplyResult::Failure(error.to_string()),
                 };
                 ApplyResult::Success {
                     wallpaper,
@@ -195,7 +195,7 @@ impl WallpaperRuntime {
                         Ok(img) => {
                             let wallpaper = match prepare_wallpaper(img.to_rgba8()) {
                                 Ok(wallpaper) => wallpaper,
-                                Err(error) => return ApplyResult::Failure(error),
+                                Err(error) => return ApplyResult::Failure(error.to_string()),
                             };
                             ApplyResult::Success {
                                 wallpaper,
@@ -214,7 +214,7 @@ impl WallpaperRuntime {
                     ApplyResult::Failure("no images in folder".to_owned())
                 }
             }
-            Err(e) => ApplyResult::Failure(e),
+            Err(e) => ApplyResult::Failure(e.to_string()),
         }
     }
 
@@ -247,7 +247,7 @@ impl WallpaperRuntime {
     /// Apply slideshow settings (transactional).
     ///
     /// The fit and shuffle of the accepted settings are kept.
-    pub fn apply_slideshow(&mut self, folder: String, interval: u64) -> Result<u64, String> {
+    pub fn apply_slideshow(&mut self, folder: String, interval: u64) -> crate::Result<u64> {
         let fit = self.accepted.settings.fit;
         let shuffle = self.accepted.settings.shuffle;
         self.apply_slideshow_with(folder, interval, fit, shuffle)
@@ -260,17 +260,17 @@ impl WallpaperRuntime {
         interval: u64,
         fit: WallpaperFit,
         shuffle: bool,
-    ) -> Result<u64, String> {
+    ) -> crate::Result<u64> {
         if interval == 0 {
-            return Err("slideshow interval must be positive".to_owned());
+            return Err("slideshow interval must be positive".into());
         }
         let p = std::path::Path::new(&folder);
         // Validate folder exists (quick check; full scan happens in worker)
         if !p.exists() {
-            return Err(format!("folder does not exist: {folder}"));
+            return Err(format!("folder does not exist: {folder}").into());
         }
         if !p.is_dir() {
-            return Err(format!("not a directory: {folder}"));
+            return Err(format!("not a directory: {folder}").into());
         }
         let mut settings = self.accepted.settings.clone();
         settings.mode = WallpaperMode::Slideshow;
@@ -421,10 +421,10 @@ impl WallpaperRuntime {
     }
 }
 
-fn prepare_wallpaper(mut pixels: image::RgbaImage) -> Result<DecodedWallpaper, String> {
+fn prepare_wallpaper(mut pixels: image::RgbaImage) -> crate::Result<DecodedWallpaper> {
     let (width, height) = pixels.dimensions();
     if width == 0 || height == 0 {
-        return Err("wallpaper is empty".to_owned());
+        return Err("wallpaper is empty".into());
     }
     let accent = wallpaper_accent(pixels.as_raw());
     // GPUI uploads render image bytes as BGRA.
@@ -569,7 +569,7 @@ mod tests {
         let mut runtime = WallpaperRuntime::new(settings);
         let result = runtime.apply_slideshow("/tmp".to_owned(), 0);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("positive"));
+        assert!(result.unwrap_err().to_string().contains("positive"));
     }
 
     #[test]

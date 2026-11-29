@@ -502,7 +502,8 @@ impl ShellApp {
         let (saved, save_results) = async_channel::unbounded();
         let mut save_worker = Some(cx.background_executor().spawn(async move {
             while let Ok((generation, settings)) = save_requests.recv().await {
-                let result = crate::services::wallpaper::save_settings(&settings);
+                let result = crate::services::wallpaper::save_settings(&settings)
+                    .map_err(|error| error.to_string());
                 let _ = saved.try_send((generation, result));
             }
         }));
@@ -586,9 +587,9 @@ impl ShellApp {
                     }
                     Err(error) => {
                         shell.tray_status =
-                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.clone());
+                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.to_string());
                         shell.failure_history
-                            .record("Register system tray", error);
+                            .record("Register system tray", error.to_string());
                     }
                 }
             });
@@ -1920,10 +1921,10 @@ impl ShellApp {
         }
         self.next_launch_id = self.next_launch_id.wrapping_add(1);
         let request = self.next_launch_id;
-        let result = self
+        let result: crate::Result<()> = self
             .launcher_worker
             .as_ref()
-            .ok_or_else(|| "the launcher worker is not running".to_owned())
+            .ok_or_else(|| "the launcher worker is not running".into())
             .and_then(|worker| {
                 worker
                     .cmd_tx
@@ -1932,12 +1933,14 @@ impl ShellApp {
                         args: Vec::new(),
                         request,
                     })
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::Error::custom_from_err)
             });
         match result {
             Ok(()) if from_picker => self.pending_picker_launch = Some(request),
             Ok(()) => {}
-            Err(error) => self.failure_history.record("Launch application", error),
+            Err(error) => self
+                .failure_history
+                .record("Launch application", error.to_string()),
         }
     }
 
@@ -2276,7 +2279,7 @@ impl ShellApp {
     pub fn apply_shell_config(
         &mut self,
         mut config: crate::services::shell_config::ShellConfig,
-    ) -> Result<u64, String> {
+    ) -> crate::Result<u64> {
         config
             .shell
             .dock_pins
@@ -2285,7 +2288,7 @@ impl ShellApp {
             Ok(generation) => Ok(generation),
             Err(error) => {
                 self.failure_history
-                    .record("Apply shell settings", error.clone());
+                    .record("Apply shell settings", error.to_string());
                 Err(error)
             }
         }
@@ -2557,7 +2560,7 @@ impl ShellApp {
         &mut self,
         folder: String,
         interval: u64,
-    ) -> Result<u64, String> {
+    ) -> crate::Result<u64> {
         self.wallpaper_runtime.apply_slideshow(folder, interval)
     }
 
@@ -2568,7 +2571,7 @@ impl ShellApp {
         interval: u64,
         fit: crate::services::wallpaper::WallpaperFit,
         shuffle: bool,
-    ) -> Result<u64, String> {
+    ) -> crate::Result<u64> {
         match self
             .wallpaper_runtime
             .apply_slideshow_with(folder, interval, fit, shuffle)
@@ -2579,7 +2582,7 @@ impl ShellApp {
             }
             Err(error) => {
                 self.failure_history
-                    .record("Apply wallpaper slideshow", error.clone());
+                    .record("Apply wallpaper slideshow", error.to_string());
                 Err(error)
             }
         }
@@ -2699,6 +2702,7 @@ impl ShellApp {
             Some(id) => self
                 .start_overview_capture(id, cx)
                 .err()
+                .map(|error| error.to_string())
                 .unwrap_or_else(|| "Loading window preview".into()),
             None => "No focused window".into(),
         };
@@ -2744,7 +2748,7 @@ impl ShellApp {
         &mut self,
         id: &WindowId,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         let address = id
             .as_str()
             .strip_prefix("0x")

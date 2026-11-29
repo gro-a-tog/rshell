@@ -39,6 +39,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use super::{CaptureOptions, CapturePixelFormat, CaptureRoute, CaptureStatus, CapturedFrame};
+use crate::{Error, Result};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const CONSTRAINT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -69,7 +70,7 @@ impl BoundedFrameSender {
         Self { sender, dropped: 0 }
     }
 
-    pub(crate) fn send(&mut self, mut frame: CapturedFrame) -> Result<(), String> {
+    pub(crate) fn send(&mut self, mut frame: CapturedFrame) -> Result<()> {
         frame.dropped_frames = self.dropped;
         match self.sender.try_send(frame) {
             Ok(()) => {
@@ -81,7 +82,7 @@ impl BoundedFrameSender {
                 Ok(())
             }
             Err(TrySendError::Disconnected(_)) => {
-                Err("the capture UI stopped receiving frames".to_owned())
+                Err("the capture UI stopped receiving frames".into())
             }
         }
     }
@@ -98,7 +99,7 @@ pub(crate) struct ProtocolCapabilities {
 }
 
 impl ProtocolCapabilities {
-    pub(crate) fn select_route(self) -> Result<CaptureRoute, String> {
+    pub(crate) fn select_route(self) -> Result<CaptureRoute> {
         if self.shm && self.image_copy && self.image_source && self.toplevel_list {
             return Ok(CaptureRoute::ImageCopy);
         }
@@ -115,7 +116,8 @@ impl ProtocolCapabilities {
             self.toplevel_list,
             self.screencopy,
             self.output
-        ))
+        )
+        .into())
     }
 }
 
@@ -222,7 +224,7 @@ struct CaptureState {
     started: Instant,
     sent_frame: bool,
     source_closed: bool,
-    fatal_error: Option<String>,
+    fatal_error: Option<Error>,
 }
 
 impl CaptureState {
@@ -281,9 +283,9 @@ impl CaptureState {
         let _ = self.statuses.send(status);
     }
 
-    fn set_fatal_error(&mut self, error: String) {
+    fn set_fatal_error(&mut self, error: impl Into<Error>) {
         if self.fatal_error.is_none() {
-            self.fatal_error = Some(error);
+            self.fatal_error = Some(error.into());
         }
     }
 
@@ -338,7 +340,7 @@ impl CaptureState {
         }
     }
 
-    fn try_select_target(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+    fn try_select_target(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         if self.target.is_some() || self.source.is_some() {
             return Ok(());
         }
@@ -389,7 +391,7 @@ impl CaptureState {
         Ok(())
     }
 
-    fn ensure_ext_buffer(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+    fn ensure_ext_buffer(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         let Some(width) = self.ext_constraints.width else {
             return Ok(());
         };
@@ -399,7 +401,7 @@ impl CaptureState {
         let Some(format) = select_shm_format(&self.ext_constraints.formats) else {
             return Err(
                 "the compositor did not advertise an ARGB8888 or XRGB8888 shared-memory format"
-                    .to_owned(),
+                    .into(),
             );
         };
 
@@ -425,7 +427,7 @@ impl CaptureState {
         Ok(())
     }
 
-    fn create_ext_frame(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+    fn create_ext_frame(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         let constraint_generation = self.ext_constraints.generation;
         let session = self
             .session
@@ -446,7 +448,7 @@ impl CaptureState {
         Ok(())
     }
 
-    fn create_screencopy_frame(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+    fn create_screencopy_frame(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         let manager = self
             .screencopy_manager
             .as_ref()
@@ -461,12 +463,12 @@ impl CaptureState {
         Ok(())
     }
 
-    fn manage_capture(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+    fn manage_capture(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         if let Some(required_generation) = self.ext_required_generation
             && self.ext_constraints.generation < required_generation
             && self.constraint_wait_timed_out()
         {
-            return Err(self.constraint_wait_error());
+            return Err(self.constraint_wait_error().into());
         }
 
         if !self.visible.load(Ordering::Acquire) {
@@ -482,7 +484,7 @@ impl CaptureState {
                 if let Some(required_generation) = self.ext_required_generation {
                     if self.ext_constraints.generation < required_generation {
                         if self.constraint_wait_timed_out() {
-                            return Err(self.constraint_wait_error());
+                            return Err(self.constraint_wait_error().into());
                         }
                         return Ok(());
                     }
@@ -523,9 +525,9 @@ impl CaptureState {
             .map(|buffer| buffer.buffer.clone())
     }
 
-    fn send_buffer(&mut self, y_invert: bool) -> Result<(), String> {
+    fn send_buffer(&mut self, y_invert: bool) -> Result<()> {
         let Some(buffer) = self.capture_buffer.as_ref() else {
-            return Err("the capture buffer is unavailable".to_owned());
+            return Err("the capture buffer is unavailable".into());
         };
         let bytes = read_buffer(buffer, y_invert)?;
         let frame = CapturedFrame {
@@ -536,7 +538,7 @@ impl CaptureState {
                 wl_shm::Format::Argb8888 => CapturePixelFormat::Argb8888,
                 wl_shm::Format::Xrgb8888 => CapturePixelFormat::Xrgb8888,
                 format => {
-                    return Err(format!("unsupported shared-memory format {format:?}"));
+                    return Err(format!("unsupported shared-memory format {format:?}").into());
                 }
             },
             bytes,
@@ -564,7 +566,7 @@ impl CaptureState {
         self.ext_consecutive_failures = 0;
     }
 
-    fn fail_capture(&mut self, error: String) {
+    fn fail_capture(&mut self, error: impl Into<Error>) {
         self.set_fatal_error(error);
         self.release_capture();
     }
@@ -599,7 +601,7 @@ pub(crate) fn run(
     statuses: Sender<CaptureStatus>,
     visible: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-) -> Result<(), String> {
+) -> Result<()> {
     let _ = statuses.send(CaptureStatus::Starting);
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("failed to connect to the Wayland compositor: {error}"))?;
@@ -618,7 +620,9 @@ pub(crate) fn run(
     let route = match state.capabilities.select_route() {
         Ok(route) => route,
         Err(reason) => {
-            let _ = statuses.send(CaptureStatus::Unavailable { reason });
+            let _ = statuses.send(CaptureStatus::Unavailable {
+                reason: reason.to_string(),
+            });
             return Ok(());
         }
     };
@@ -650,7 +654,7 @@ fn bind_globals(
     globals: &GlobalList,
     queue_handle: &QueueHandle<CaptureState>,
     state: &mut CaptureState,
-) -> Result<(), String> {
+) -> Result<()> {
     if state.target_address.is_some() {
         state.mapping_manager = globals
             .bind::<MappingManager, CaptureState, _>(queue_handle, 1..=1, ())
@@ -700,27 +704,21 @@ fn is_disconnect(revents: PollFlags) -> bool {
     revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
 }
 
-fn terminal_state(state: &mut CaptureState) -> Result<bool, String> {
+fn terminal_state(state: &mut CaptureState) -> Result<bool> {
     if let Some(error) = state.fatal_error.take() {
         return Err(error);
     }
     Ok(state.source_closed)
 }
 
-fn event_loop(
-    state: &mut CaptureState,
-    queue: &mut EventQueue<CaptureState>,
-) -> Result<(), String> {
+fn event_loop(state: &mut CaptureState, queue: &mut EventQueue<CaptureState>) -> Result<()> {
     let result = event_loop_inner(state, queue);
     state.release_capture();
     let _ = queue.flush();
     result
 }
 
-fn event_loop_inner(
-    state: &mut CaptureState,
-    queue: &mut EventQueue<CaptureState>,
-) -> Result<(), String> {
+fn event_loop_inner(state: &mut CaptureState, queue: &mut EventQueue<CaptureState>) -> Result<()> {
     loop {
         if state.stop.load(Ordering::Acquire) {
             return Ok(());
@@ -759,12 +757,12 @@ fn event_loop_inner(
         match poll(&mut poll_fds, Some(&timeout)) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(format!("Wayland socket polling failed: {error}")),
+            Err(error) => return Err(format!("Wayland socket polling failed: {error}").into()),
         }
 
         let revents = poll_fds[0].revents();
         if is_disconnect(revents) {
-            return Err("the Wayland connection closed".to_owned());
+            return Err("the Wayland connection closed".into());
         }
         if revents.contains(PollFlags::IN) {
             read_guard
@@ -811,7 +809,7 @@ fn create_buffer(
     height: u32,
     stride: u32,
     format: wl_shm::Format,
-) -> Result<CaptureBuffer, String> {
+) -> Result<CaptureBuffer> {
     let size = usize::try_from(stride)
         .ok()
         .and_then(|stride| {
@@ -823,7 +821,8 @@ fn create_buffer(
     if size > MAX_CAPTURE_BUFFER_BYTES {
         return Err(format!(
             "capture buffer requires {size} bytes, above the {MAX_CAPTURE_BUFFER_BYTES}-byte limit"
-        ));
+        )
+        .into());
     }
     let size_i32 = i32::try_from(size)
         .map_err(|_| "capture buffer size does not fit the Wayland protocol".to_owned())?;
@@ -866,7 +865,7 @@ fn reverse_rows(bytes: &mut [u8], stride: usize, height: usize) {
     }
 }
 
-fn read_buffer(buffer: &CaptureBuffer, y_invert: bool) -> Result<Vec<u8>, String> {
+fn read_buffer(buffer: &CaptureBuffer, y_invert: bool) -> Result<Vec<u8>> {
     let width = usize::try_from(buffer.width).map_err(|_| "buffer width overflowed".to_owned())?;
     let height =
         usize::try_from(buffer.height).map_err(|_| "buffer height overflowed".to_owned())?;
@@ -878,7 +877,8 @@ fn read_buffer(buffer: &CaptureBuffer, y_invert: bool) -> Result<Vec<u8>, String
     if stride < row_bytes {
         return Err(format!(
             "buffer stride {stride} is smaller than the required row size {row_bytes}"
-        ));
+        )
+        .into());
     }
     let size = stride
         .checked_mul(height)
@@ -895,7 +895,7 @@ fn read_buffer(buffer: &CaptureBuffer, y_invert: bool) -> Result<Vec<u8>, String
                 .read_at(&mut bytes[destination..destination_end], offset as u64)
                 .map_err(|error| format!("failed to read the captured frame: {error}"))?;
             if read == 0 {
-                return Err("the captured frame ended before the full row was available".to_owned());
+                return Err("the captured frame ended before the full row was available".into());
             }
             destination += read;
             offset += read;
@@ -1333,6 +1333,10 @@ mod tests {
         let error = capabilities
             .select_route()
             .expect_err("no capture route should be selected");
-        assert!(error.contains("does not expose a supported capture route"));
+        assert!(
+            error
+                .to_string()
+                .contains("does not expose a supported capture route")
+        );
     }
 }
