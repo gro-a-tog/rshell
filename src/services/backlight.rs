@@ -116,10 +116,110 @@ fn read_u32(path: &Path) -> Option<u32> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn test_services_backlight_percentage_rounds() -> Result<()> {
+        // -- Setup & Fixtures
+        let dev = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 1000,
+            current: 500,
+        };
+
+        // -- Exec & Check
+        assert_eq!(dev.percentage(), 50);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_percentage_zero_max_returns_zero() -> Result<()> {
+        // -- Setup & Fixtures
+        let dev = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 0,
+            current: 0,
+        };
+
+        // -- Exec & Check
+        assert_eq!(dev.percentage(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_percentage_bounds() -> Result<()> {
+        // -- Setup & Fixtures
+        let dev = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 100,
+            current: 100,
+        };
+        let dev2 = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 100,
+            current: 0,
+        };
+
+        // -- Exec & Check
+        assert_eq!(dev.percentage(), 100);
+        assert_eq!(dev2.percentage(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_percentage_to_level_clamps_to_max() -> Result<()> {
+        // -- Setup & Fixtures
+        let dev = BacklightDevice {
+            name: "test".to_owned(),
+            max_brightness: 960,
+            current: 0,
+        };
+
+        // -- Exec & Check
+        assert_eq!(percentage_to_level(&dev, 50), 480);
+        assert_eq!(percentage_to_level(&dev, 100), 960);
+        assert_eq!(percentage_to_level(&dev, 0), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_discover_with_no_device_reports_empty_list() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Vec::new());
+
+        // -- Exec & Check
+        assert!(discover_with(&*backend).is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_backlight_write_level_error_is_reported() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend {
+            devices: vec![("test".to_owned(), 100, 50)],
+            writes: Mutex::new(Vec::new()),
+            fail_write: true,
+        };
+
+        // -- Exec & Check
+        assert!(backend.write_level("test", 10).is_err());
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         devices: Vec<(String, u32, u32)>,
@@ -141,76 +241,17 @@ mod tests {
         fn devices(&self) -> Vec<(String, u32, u32)> {
             self.devices.clone()
         }
-        fn write_level(&self, device: &str, level: u32) -> Result<()> {
+        fn write_level(&self, device: &str, level: u32) -> crate::Result<()> {
             if self.fail_write {
                 return Err("permission denied".into());
             }
-            self.writes.lock().unwrap().push((device.to_owned(), level));
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((device.to_owned(), level));
             Ok(())
         }
     }
-
-    #[test]
-    fn percentage_conversion_rounds() {
-        let dev = BacklightDevice {
-            name: "test".to_owned(),
-            max_brightness: 1000,
-            current: 500,
-        };
-        assert_eq!(dev.percentage(), 50);
-    }
-
-    #[test]
-    fn percentage_zero_max_returns_zero() {
-        let dev = BacklightDevice {
-            name: "test".to_owned(),
-            max_brightness: 0,
-            current: 0,
-        };
-        assert_eq!(dev.percentage(), 0);
-    }
-
-    #[test]
-    fn percentage_bounds() {
-        let dev = BacklightDevice {
-            name: "test".to_owned(),
-            max_brightness: 100,
-            current: 100,
-        };
-        assert_eq!(dev.percentage(), 100);
-        let dev2 = BacklightDevice {
-            name: "test".to_owned(),
-            max_brightness: 100,
-            current: 0,
-        };
-        assert_eq!(dev2.percentage(), 0);
-    }
-
-    #[test]
-    fn percentage_to_level_clamps_to_max() {
-        let dev = BacklightDevice {
-            name: "test".to_owned(),
-            max_brightness: 960,
-            current: 0,
-        };
-        assert_eq!(percentage_to_level(&dev, 50), 480);
-        assert_eq!(percentage_to_level(&dev, 100), 960);
-        assert_eq!(percentage_to_level(&dev, 0), 0);
-    }
-
-    #[test]
-    fn no_device_reports_empty_list() {
-        let backend = FakeBackend::new(Vec::new());
-        assert!(discover_with(&*backend).is_empty());
-    }
-
-    #[test]
-    fn write_error_is_reported() {
-        let backend = FakeBackend {
-            devices: vec![("test".to_owned(), 100, 50)],
-            writes: Mutex::new(Vec::new()),
-            fail_write: true,
-        };
-        assert!(backend.write_level("test", 10).is_err());
-    }
 }
+
+// endregion: --- Tests

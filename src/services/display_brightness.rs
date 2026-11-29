@@ -233,32 +233,46 @@ fn parse_ddc(response: &str) -> Option<(u32, u32)> {
     })
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn ddc_write_requires_matching_readback() {
+    fn test_services_display_brightness_confirm_ddc_level_requires_matching_readback() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let mut reading = BacklightDevice {
             name: "i2c-1".into(),
             current: 0,
             max_brightness: 100,
         };
+
+        // -- Exec & Check
         assert!(confirm_ddc_level(100, &reading).is_err());
         reading.current = 100;
         assert_eq!(confirm_ddc_level(100, &reading).ok(), Some(100));
+
+        Ok(())
     }
 
     #[test]
-    fn parses_only_valid_brightness_responses() {
+    fn test_services_display_brightness_parse_ddc_only_valid_responses() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(parse_ddc("warning\nVCP 10 C 80 200\n"), Some((80, 200)));
         assert_eq!(parse_ddc("VCP 10 ERR"), None);
         assert_eq!(parse_ddc("VCP 12 C 80 200"), None);
         assert_eq!(parse_ddc("VCP 10 C 50 0"), None);
+
+        Ok(())
     }
 
     #[test]
-    fn resolves_only_the_exact_connected_output() {
+    fn test_services_display_brightness_connector_resolves_exact_connected_output() -> Result<()> {
+        // -- Setup & Fixtures
         let root = std::env::temp_dir().join(format!("rshell-brightness-{}", std::process::id()));
         for (name, status) in [
             ("card0-HDMI-A-1", "disconnected"),
@@ -267,17 +281,23 @@ mod tests {
             ("card1-eDP-1", "connected"),
         ] {
             let path = root.join(name);
-            fs::create_dir_all(&path).unwrap();
-            fs::write(path.join("status"), status).unwrap();
+            fs::create_dir_all(&path)?;
+            fs::write(path.join("status"), status)?;
         }
+
+        // -- Exec & Check
         assert_eq!(
             connector(&root, "HDMI-A-1"),
             Some(root.join("card1-HDMI-A-1"))
         );
         assert_eq!(connector(&root, "eDP-1"), Some(root.join("card1-eDP-1")));
         assert_eq!(connector(&root, "DP-1"), None);
-        fs::write(root.join("card0-HDMI-A-1/status"), "connected").unwrap();
+        fs::write(root.join("card0-HDMI-A-1/status"), "connected")?;
         assert_eq!(connector(&root, "HDMI-A-1"), None);
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root)?;
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

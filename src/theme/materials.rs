@@ -296,14 +296,22 @@ pub fn glass_window_background(tokens: &Tokens) -> WindowBackgroundAppearance {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
 
     #[test]
-    fn frost_inks_remain_readable_over_black_wallpaper() {
+    fn test_theme_materials_frost_palette_inks_remain_readable_over_black_wallpaper() -> Result<()>
+    {
+        // -- Exec
         let (tint, ink, secondary) = frost_palette(&Tokens::built_in());
+
+        // -- Check
         assert!(tint.a < 1.);
         let black_backdrop = to_color(Rgba {
             r: tint.r * tint.a,
@@ -314,74 +322,121 @@ mod tests {
         for color in [ink, secondary] {
             assert!(to_color(color).contrast_ratio(black_backdrop) >= MIN_TEXT_CONTRAST);
         }
+
+        Ok(())
     }
 
     #[test]
-    fn resting_state_uses_base_colors() {
+    fn test_theme_materials_resolve_style_resting_uses_base_colors() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
+
+        // -- Exec
         let (bg, border, text) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert_eq!(bg, to_rgba(tokens.paper.background));
-        assert_eq!(border, Some(to_rgba(tokens.paper.border.unwrap())));
+        assert_eq!(
+            border,
+            Some(to_rgba(
+                tokens.paper.border.ok_or("Should have a paper border")?
+            ))
+        );
         assert_eq!(text, to_rgba(tokens.paper.text));
+
+        Ok(())
     }
 
     #[test]
-    fn focused_state_adds_focus_border() {
+    fn test_theme_materials_resolve_style_focused_adds_focus_border() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
+
+        // -- Exec
         let (_, border, _) = resolve_style(ControlState::Focused, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert_eq!(border, Some(to_rgba(tokens.focus.color)));
+
+        Ok(())
     }
 
     #[test]
-    fn disabled_state_lightens_and_mutes_text() {
+    fn test_theme_materials_resolve_style_disabled_lightens_and_mutes_text() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
         let (rest_bg, rest_text) = {
             let (bg, _, text) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
             (bg, text)
         };
+
+        // -- Exec
         let (dis_bg, _, dis_text) =
             resolve_style(ControlState::Disabled, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert!(dis_bg.r >= rest_bg.r && dis_bg.g >= rest_bg.g && dis_bg.b >= rest_bg.b);
         assert!(
             dis_text.r >= rest_text.r && dis_text.g >= rest_text.g && dis_text.b >= rest_text.b
         );
+
+        Ok(())
     }
 
     #[test]
-    fn pressed_state_darkens_background() {
+    fn test_theme_materials_resolve_style_pressed_darkens_background() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
         let (rest_bg, _, _) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
+
+        // -- Exec
         let (pres_bg, _, _) = resolve_style(ControlState::Pressed, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert!(pres_bg.r <= rest_bg.r && pres_bg.g <= rest_bg.g && pres_bg.b <= rest_bg.b);
+
+        Ok(())
     }
 
     #[test]
-    fn reduced_transparency_replaces_glass_with_solid_tints() {
+    fn test_theme_materials_resolve_style_reduced_transparency_replaces_glass_with_solid_tints()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let mut tokens = Tokens::built_in();
         tokens.preferences = Preferences {
             reduced_transparency: true,
             ..Preferences::default()
         };
 
+        // -- Exec
         let (ambient, _, _) = resolve_style(ControlState::Resting, MaterialType::Ambient, &tokens);
         let (utility, _, _) = resolve_style(ControlState::Resting, MaterialType::Utility, &tokens);
         let (frost, _, _) = resolve_style(ControlState::Resting, MaterialType::Frost, &tokens);
 
+        // -- Check
         assert_eq!(to_color(ambient), tokens.fallbacks.glass);
         assert_eq!(to_color(utility), tokens.fallbacks.utility);
         assert_eq!(to_color(frost), tokens.fallbacks.frost);
         assert_eq!(ambient.a, 1.0);
         assert_eq!(utility.a, 1.0);
+
+        Ok(())
     }
 
     #[test]
-    fn power_saver_keeps_the_tint_and_asks_for_no_blur() {
+    fn test_theme_materials_resolve_style_power_saver_keeps_tint_and_asks_for_no_blur() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let mut tokens = Tokens::built_in();
         tokens.preferences = Preferences {
             power_saver: true,
             ..Preferences::default()
         };
+
+        // -- Exec
         let (ambient, _, _) = resolve_style(ControlState::Resting, MaterialType::Ambient, &tokens);
+
+        // -- Check
         assert_eq!(ambient.a, tokens.ambient.background.alpha as f32 / 255.0);
         assert_eq!(
             (ambient.r * 255.0).round() as u8,
@@ -391,32 +446,50 @@ mod tests {
             glass_window_background(&tokens),
             WindowBackgroundAppearance::Transparent
         );
+
+        Ok(())
     }
 
     #[test]
-    fn the_default_bar_asks_the_compositor_for_blur() {
+    fn test_theme_materials_glass_window_background_default_asks_for_blur() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
+
+        // -- Exec & Check
         assert_eq!(
             glass_window_background(&tokens),
             WindowBackgroundAppearance::Blurred
         );
+
+        Ok(())
     }
 
     #[test]
-    fn high_contrast_uses_a_dark_edge() {
+    fn test_theme_materials_resolve_style_high_contrast_uses_dark_edge() -> Result<()> {
+        // -- Setup & Fixtures
         let mut tokens = Tokens::built_in();
         tokens.preferences = Preferences {
             high_contrast: true,
             ..Preferences::default()
         };
+
+        // -- Exec
         let (_, border, _) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert_eq!(border, Some(to_rgba(tokens.fallbacks.edge)));
         assert_eq!(border_width(MaterialType::Droplet, &tokens), 2.0);
+
+        Ok(())
     }
 
     #[test]
-    fn paper_contrast_meets_minimum_at_every_enabled_state() {
+    fn test_theme_materials_resolve_style_paper_contrast_meets_minimum_in_enabled_states()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
+
+        // -- Exec & Check
         for state in [
             ControlState::Resting,
             ControlState::Hovered,
@@ -429,24 +502,37 @@ mod tests {
                 "paper text must stay readable in state {state:?}"
             );
         }
+
+        Ok(())
     }
 
     #[test]
-    fn disabled_text_is_muted_but_still_present() {
+    fn test_theme_materials_resolve_style_disabled_text_is_muted_but_still_present() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
         let (rest_bg, _, rest_text) =
             resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
+
+        // -- Exec
         let (dis_bg, _, dis_text) =
             resolve_style(ControlState::Disabled, MaterialType::Paper, &tokens);
+
+        // -- Check
         assert!(
             to_color(dis_text).contrast_ratio(to_color(dis_bg))
                 < to_color(rest_text).contrast_ratio(to_color(rest_bg))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn meniscus_glass_inks_meet_contrast_on_solid_fallbacks() {
+    fn test_theme_materials_tokens_built_in_glass_inks_meet_contrast_on_solid_fallbacks()
+    -> Result<()> {
+        // -- Exec
         let tokens = Tokens::built_in();
+
+        // -- Check
         // The primary glass ink carries the text on the solid fallbacks.
         assert!(tokens.ink_glass.contrast_ratio(tokens.fallbacks.utility) >= MIN_TEXT_CONTRAST);
         assert!(tokens.ink_glass.contrast_ratio(tokens.fallbacks.glass) >= MIN_TEXT_CONTRAST);
@@ -457,36 +543,55 @@ mod tests {
                 .contrast_ratio(tokens.ambient.background)
                 >= MIN_TEXT_CONTRAST
         );
+
+        Ok(())
     }
 
     #[test]
-    fn bar_inks_are_readable_with_glass_over_black_wallpaper() {
+    fn test_theme_materials_bar_inks_readable_with_glass_over_black_wallpaper() -> Result<()> {
+        // -- Setup & Fixtures
         let tokens = Tokens::built_in();
         let tint = bar_background(&tokens);
         assert!(tint.a < 1.0);
         let background = Color::from_rgb(130, 130, 129);
+
+        // -- Exec
         let (primary, secondary) = bar_inks(&tokens);
+
+        // -- Check
         assert_ne!(primary, secondary);
         for ink in [primary, secondary] {
             assert!(to_color(ink).contrast_ratio(background) >= MIN_TEXT_CONTRAST);
         }
+
+        Ok(())
     }
 
     #[test]
-    fn the_fallback_secondary_ink_stays_readable() {
+    fn test_theme_materials_bar_inks_fallback_secondary_stays_readable() -> Result<()> {
+        // -- Setup & Fixtures
         let mut tokens = Tokens::built_in();
         tokens.preferences = Preferences {
             reduced_transparency: true,
             ..Preferences::default()
         };
+
+        // -- Exec
         let ink = to_color(bar_inks(&tokens).1);
+
+        // -- Check
         assert!(ink.contrast_ratio(tokens.fallbacks.glass) >= MIN_TEXT_CONTRAST);
         assert!(ink.contrast_ratio(tokens.fallbacks.utility) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
     }
 
     #[test]
-    fn droplet_text_is_readable_on_the_accent_wash() {
+    fn test_theme_materials_tokens_built_in_droplet_text_readable_on_accent_wash() -> Result<()> {
+        // -- Exec
         let tokens = Tokens::built_in();
+
+        // -- Check
         assert!(
             tokens
                 .droplet
@@ -494,5 +599,9 @@ mod tests {
                 .contrast_ratio(tokens.droplet.background)
                 >= 4.5
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

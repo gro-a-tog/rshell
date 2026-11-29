@@ -4925,71 +4925,100 @@ impl gpui_kit::Render for LauncherView {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 #[path = "app/scenario_tests.rs"]
 mod scenario_tests;
 
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn launcher_selection_wraps_at_both_ends() {
+    fn test_app_next_selection_index_wraps_at_both_ends() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(next_selection_index(0, 3, 1), 1);
         assert_eq!(next_selection_index(2, 3, 1), 0);
         assert_eq!(next_selection_index(0, 3, -1), 2);
         assert_eq!(next_selection_index(0, 0, 1), 0);
+
+        Ok(())
     }
 
     #[test]
-    fn launcher_keys_are_normalized() {
+    fn test_app_launcher_key_from_key_normalizes() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(LauncherKey::from_key("Down"), Some(LauncherKey::Down));
         assert_eq!(LauncherKey::from_key("arrowup"), Some(LauncherKey::Up));
         assert_eq!(LauncherKey::from_key("ENTER"), Some(LauncherKey::Enter));
         assert_eq!(LauncherKey::from_key("Escape"), Some(LauncherKey::Escape));
         assert_eq!(LauncherKey::from_key("a"), None);
+
+        Ok(())
     }
 
     #[test]
-    fn clipboard_keys_are_normalized() {
+    fn test_app_clipboard_key_from_key_normalizes() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(ClipboardKey::from_key("Down"), Some(ClipboardKey::Down));
         assert_eq!(ClipboardKey::from_key("arrowup"), Some(ClipboardKey::Up));
         assert_eq!(ClipboardKey::from_key("ENTER"), Some(ClipboardKey::Enter));
         assert_eq!(ClipboardKey::from_key("Escape"), Some(ClipboardKey::Escape));
         assert_eq!(ClipboardKey::from_key("Delete"), Some(ClipboardKey::Clear));
         assert_eq!(ClipboardKey::from_key("a"), None);
+
+        Ok(())
     }
 
     #[test]
-    fn osd_message_has_its_own_deadline() {
+    fn test_app_osd_state_set_has_its_own_deadline() -> Result<()> {
+        // -- Setup & Fixtures
         let mut osd = OsdState::default();
         assert!(osd.message().is_none());
         assert!(!osd.expired(std::time::Instant::now()));
 
+        // -- Exec & Check
         osd.set("first");
         assert_eq!(osd.message(), Some("first"));
-        let first_deadline = osd.expires_at.expect("deadline");
+        let first_deadline = osd.expires_at.ok_or("Should have a deadline")?;
         assert!(!osd.expired(std::time::Instant::now()));
 
         // A new message replaces the old one and gets a fresh deadline.
         std::thread::sleep(std::time::Duration::from_millis(2));
         osd.set("second");
-        let second_deadline = osd.expires_at.expect("deadline");
+        let second_deadline = osd.expires_at.ok_or("Should have a deadline")?;
         assert!(second_deadline > first_deadline);
         assert_eq!(osd.message(), Some("second"));
+
+        Ok(())
     }
 
     #[test]
-    fn expired_osd_is_cleared() {
+    fn test_app_osd_state_clear_removes_the_message() -> Result<()> {
+        // -- Setup & Fixtures
         let mut osd = OsdState::default();
         osd.set("gone");
+
+        // -- Exec
         osd.clear();
+
+        // -- Check
         assert!(osd.message().is_none());
         assert!(!osd.expired(std::time::Instant::now()));
+
+        Ok(())
     }
 
     #[test]
-    fn osd_duration_is_two_seconds() {
+    fn test_app_osd_duration_is_two_seconds() -> Result<()> {
+        // -- Check
         assert_eq!(OSD_DURATION, std::time::Duration::from_secs(2));
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

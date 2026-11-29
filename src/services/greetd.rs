@@ -163,36 +163,25 @@ fn exchange(socket: &mut UnixStream, request: Request<'_>) -> io::Result<Respons
     serde_json::from_slice(&payload).map_err(io::Error::from)
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use serde_json::{Value, json};
 
-    fn read_request(socket: &mut UnixStream) -> Value {
-        let mut header = [0; 4];
-        socket.read_exact(&mut header).unwrap();
-        let mut frame = vec![0; u32::from_ne_bytes(header) as usize];
-        socket.read_exact(&mut frame).unwrap();
-        serde_json::from_slice(&frame).unwrap()
-    }
-
-    fn send_reply(socket: &mut UnixStream, response: Value) {
-        let response = serde_json::to_vec(&response).unwrap();
-        socket
-            .write_all(&(response.len() as u32).to_ne_bytes())
-            .unwrap();
-        socket.write_all(&response).unwrap();
-    }
-
     #[test]
-    fn greetd_authentication_handles_notice_and_secret_before_starting() {
-        let (mut client, mut server) = UnixStream::pair().unwrap();
+    fn test_services_greetd_converse_handles_notice_and_secret_before_starting() -> Result<()> {
+        // -- Setup & Fixtures
+        let (mut client, mut server) = UnixStream::pair()?;
         let (updates, update_rx) = async_channel::bounded(2);
         let (answers, answer_rx) = async_channel::bounded(1);
-        answers.try_send("fixture".into()).unwrap();
-        let server = std::thread::spawn(move || {
+        answers.try_send("fixture".into())?;
+        let server = std::thread::spawn(move || -> crate::Result<()> {
             assert_eq!(
-                read_request(&mut server),
+                read_request(&mut server)?,
                 json!({"type":"create_session","username":"test"})
             );
             send_reply(
@@ -200,9 +189,9 @@ mod tests {
                 json!({
                     "type":"auth_message","auth_message_type":"info","auth_message":"Scan fingerprint"
                 }),
-            );
+            )?;
             assert_eq!(
-                read_request(&mut server),
+                read_request(&mut server)?,
                 json!({"type":"post_auth_message_response","response":null})
             );
             send_reply(
@@ -210,43 +199,73 @@ mod tests {
                 json!({
                     "type":"auth_message","auth_message_type":"secret","auth_message":"Password"
                 }),
-            );
+            )?;
             assert_eq!(
-                read_request(&mut server),
+                read_request(&mut server)?,
                 json!({"type":"post_auth_message_response","response":"fixture"})
             );
-            send_reply(&mut server, json!({"type":"success"}));
+            send_reply(&mut server, json!({"type":"success"}))?;
             assert_eq!(
-                read_request(&mut server),
+                read_request(&mut server)?,
                 json!({
                     "type":"start_session","cmd":["start-hyprland","--fixture"],"env":[]
                 })
             );
-            send_reply(&mut server, json!({"type":"success"}));
+            send_reply(&mut server, json!({"type":"success"}))?;
+            Ok(())
         });
         let cmd = ["start-hyprland".into(), "--fixture".into()];
-        converse(&mut client, "test", &cmd, &updates, &answer_rx).unwrap();
-        server.join().unwrap();
+
+        // -- Exec
+        converse(&mut client, "test", &cmd, &updates, &answer_rx)?;
+        server
+            .join()
+            .map_err(|_| "Should join the greetd fixture thread")??;
+
+        // -- Check
         assert!(
-            matches!(update_rx.try_recv().unwrap(), Update::Notice(text) if text == "Scan fingerprint")
+            matches!(update_rx.try_recv()?, Update::Notice(text) if text == "Scan fingerprint")
         );
         assert!(
-            matches!(update_rx.try_recv().unwrap(), Update::Prompt { text, secret: true } if text == "Password")
+            matches!(update_rx.try_recv()?, Update::Prompt { text, secret: true } if text == "Password")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn greetd_rejects_oversized_frames_before_reading_the_body() {
-        let (mut client, mut server) = UnixStream::pair().unwrap();
-        server
-            .write_all(&((MAX_FRAME + 1) as u32).to_ne_bytes())
-            .unwrap();
-        assert!(
-            exchange(&mut client, Request::CancelSession)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("size limit")
-        );
+    fn test_services_greetd_exchange_rejects_oversized_frames_before_reading_body() -> Result<()> {
+        // -- Setup & Fixtures
+        let (mut client, mut server) = UnixStream::pair()?;
+        server.write_all(&((MAX_FRAME + 1) as u32).to_ne_bytes())?;
+
+        // -- Exec
+        let error = exchange(&mut client, Request::CancelSession)
+            .err()
+            .ok_or("Should reject the oversized frame")?;
+
+        // -- Check
+        assert!(error.to_string().contains("size limit"));
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    fn read_request(socket: &mut UnixStream) -> crate::Result<Value> {
+        let mut header = [0; 4];
+        socket.read_exact(&mut header)?;
+        let mut frame = vec![0; u32::from_ne_bytes(header) as usize];
+        socket.read_exact(&mut frame)?;
+        Ok(serde_json::from_slice(&frame)?)
+    }
+
+    fn send_reply(socket: &mut UnixStream, response: Value) -> crate::Result<()> {
+        let response = serde_json::to_vec(&response)?;
+        socket.write_all(&(response.len() as u32).to_ne_bytes())?;
+        socket.write_all(&response)?;
+        Ok(())
     }
 }
+
+// endregion: --- Tests

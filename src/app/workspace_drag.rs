@@ -585,20 +585,28 @@ impl Render for DragStrip {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn shrink_overshoots_with_elasticity_and_settles_at_the_target() {
+    fn test_app_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(shrink_progress(0., DEFAULT_ELASTICITY), 0.);
         assert!(shrink_progress(0.2, DEFAULT_ELASTICITY) > 1.);
         assert!(shrink_progress(0.2, 0) < 1.);
         assert_eq!(shrink_progress(SHRINK_SETTLE_SECONDS, 100), 1.);
+
+        Ok(())
     }
 
     #[test]
-    fn drop_uses_the_cards_on_the_bar_output_and_excludes_gaps() {
+    fn test_app_workspace_drag_hit_uses_bar_output_cards_and_excludes_gaps() -> Result<()> {
+        // -- Setup & Fixtures
         let ids = [WorkspaceId::new(1), WorkspaceId::new(2)];
         let drag = WorkspaceDrag {
             cards: card_layout(1200., 180., ids.to_vec()),
@@ -609,16 +617,23 @@ mod tests {
         let card = drag.cards[1].1;
         let x = f32::from(card.origin.x);
         let y = f32::from(card.origin.y);
-        assert_eq!(
-            drag.hit(drag.local_point(Some([x - 1199., y + 201.])).unwrap()),
-            Some(ids[1])
-        );
+
+        // -- Exec
+        let point = drag
+            .local_point(Some([x - 1199., y + 201.]))
+            .ok_or("Should map the pointer into the pane")?;
+
+        // -- Check
+        assert_eq!(drag.hit(point), Some(ids[1]));
         assert_eq!(drag.hit([x - GAP / 2., y + 1.]), None);
         assert_eq!(drag.hit([x + 1., 181.]), None);
+
+        Ok(())
     }
 
     #[test]
-    fn thumbnails_share_the_pane_and_wrap_when_needed() {
+    fn test_app_workspace_drag_thumbnail_size_shares_pane_and_wraps_when_needed() -> Result<()> {
+        // -- Exec & Check
         let (width, height) = thumbnail_size(1440., 180., 3);
         assert_eq!(height, 155.);
         assert!(3. * width + 2. * GAP < 1440. - 2. * PADDING);
@@ -626,5 +641,9 @@ mod tests {
         let (width, height) = thumbnail_size(600., 180., 12);
         assert!(12. * width + 11. * GAP > 600.);
         assert!(2. * height + GAP <= 180. - 2. * PADDING);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

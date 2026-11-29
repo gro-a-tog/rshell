@@ -30,17 +30,28 @@ impl OverviewConfirmedState {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn overview_show_hide_toggles_visibility() {
+    fn test_services_overview_state_set_visible_toggles_visibility() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = OverviewConfirmedState::default();
         assert!(!state.is_visible());
+
+        // -- Exec & Check
         state.set_visible(true);
         assert!(state.is_visible());
         state.set_visible(false);
         assert!(!state.is_visible());
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

@@ -441,8 +441,12 @@ fn prepare_wallpaper(mut pixels: image::RgbaImage) -> crate::Result<DecodedWallp
     })
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::wallpaper::WallpaperSettings;
     use std::fs;
@@ -450,13 +454,16 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn apply_static_rejects_stale_result() {
+    fn test_services_wallpaper_runtime_apply_static_rejects_stale_result() -> Result<()> {
+        // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
+        // -- Exec
         let _gen1 = runtime.apply_static("/nonexistent/image.png".to_owned());
         let _gen2 = runtime.apply_static("/also/nonexistent.png".to_owned());
 
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         let result = runtime.poll_results();
         // Only the latest (gen2) should be reported
@@ -465,19 +472,24 @@ mod tests {
         }
         // Settings should be unchanged (still default)
         assert!(runtime.settings().static_path.is_none());
+
+        Ok(())
     }
 
     #[test]
-    fn apply_preserves_last_settings_on_failure() {
+    fn test_services_wallpaper_runtime_apply_static_preserves_last_settings_on_failure()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-test-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let img_path = dir.join("test.png");
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0]));
-        img.save(&img_path).unwrap();
+        img.save(&img_path)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
+        // -- Exec & Check
         // Apply valid image
         let _g1 = runtime.apply_static(img_path.to_string_lossy().to_string());
         thread::sleep(Duration::from_millis(200));
@@ -496,29 +508,47 @@ mod tests {
             runtime.settings().static_path,
             Some(img_path.to_string_lossy().to_string())
         );
+
+        Ok(())
     }
 
     #[test]
-    fn slideshow_empty_folder_errors() {
+    fn test_services_wallpaper_runtime_apply_slideshow_empty_folder_errors() -> Result<()> {
+        // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
+
+        // -- Exec
         let result = runtime.apply_slideshow("/nonexistent/folder".to_owned(), 30);
+
+        // -- Check
         assert!(result.is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn wallpaper_accent_uses_opaque_chromatic_pixels() {
+    fn test_services_wallpaper_runtime_wallpaper_accent_uses_opaque_chromatic_pixels() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let pixels = [
             200, 20, 10, 255, 210, 20, 10, 255, 0, 0, 255, 0, 128, 128, 128, 255,
         ];
-        let accent = wallpaper_accent(&pixels).unwrap();
+
+        // -- Exec
+        let accent = wallpaper_accent(&pixels).ok_or("Should find an accent")?;
+
+        // -- Check
         assert!((200..=210).contains(&accent.red));
         assert_eq!((accent.green, accent.blue), (20, 10));
         assert!(wallpaper_accent(&pixels[8..]).is_none());
+
+        Ok(())
     }
 
     #[test]
-    fn wallpaper_preparation_converts_non_gray_pixels() {
+    fn test_services_wallpaper_runtime_prepare_wallpaper_converts_non_gray_pixels() -> Result<()> {
+        // -- Setup & Fixtures
         // Create a 2x2 image with non-gray pixels (red and blue).
         let mut bytes = vec![0u8; 2 * 2 * 4];
         // Pixel (0,0) = red (255, 0, 0, 255)
@@ -527,92 +557,127 @@ mod tests {
         // Pixel (1,0) = blue (0, 0, 255, 255)
         bytes[4 + 2] = 255;
         bytes[4 + 3] = 255;
-        let pixels = image::RgbaImage::from_raw(2, 2, bytes).unwrap();
-        let render_image = prepare_wallpaper(pixels).unwrap().render_image;
-        let bytes = render_image.as_bytes(0).expect("should have frame bytes");
+        let pixels =
+            image::RgbaImage::from_raw(2, 2, bytes).ok_or("Should build the fixture image")?;
+
+        // -- Exec
+        let render_image = prepare_wallpaper(pixels)?.render_image;
+
+        // -- Check
+        let bytes = render_image.as_bytes(0).ok_or("Should have frame bytes")?;
         assert_eq!(&bytes[..4], &[0, 0, 255, 255], "red pixel in BGRA");
         assert_eq!(&bytes[4..8], &[255, 0, 0, 255], "blue pixel in BGRA");
+
+        Ok(())
     }
 
     #[test]
-    fn wallpaper_preparation_rejects_empty_images() {
+    fn test_services_wallpaper_runtime_prepare_wallpaper_rejects_empty_images() -> Result<()> {
+        // -- Exec & Check
         assert!(prepare_wallpaper(image::RgbaImage::new(0, 0)).is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn slideshow_valid_folder_starts() {
+    fn test_services_wallpaper_runtime_apply_slideshow_valid_folder_starts() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-test-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("a.png");
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
-        img.save(&p1).unwrap();
+        img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
+
+        // -- Exec
         let result = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30);
+
+        // -- Check
         assert!(result.is_ok());
         // Wait for worker to process
         thread::sleep(Duration::from_millis(200));
         let poll = runtime.poll_results();
         assert!(matches!(poll, Some(ApplyResult::Success { .. })));
         assert!(runtime.slideshow_active);
+
+        Ok(())
     }
 
     #[test]
-    fn invalid_interval_rejected() {
+    fn test_services_wallpaper_runtime_apply_slideshow_rejects_invalid_interval() -> Result<()> {
+        // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
+
+        // -- Exec
         let result = runtime.apply_slideshow("/tmp".to_owned(), 0);
+
+        // -- Check
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("positive"));
+        assert!(
+            result
+                .err()
+                .ok_or("Should reject the interval")?
+                .to_string()
+                .contains("positive")
+        );
+
+        Ok(())
     }
 
     #[test]
-    fn switch_slideshow_to_static_preserves_on_failure() {
+    fn test_services_wallpaper_runtime_apply_static_from_slideshow_preserves_on_failure()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-test-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("a.png");
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
-        img.save(&p1).unwrap();
+        img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
         // Start slideshow
-        let _g1 = runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        let _g1 = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         let r1 = runtime.poll_results();
         assert!(matches!(r1, Some(ApplyResult::Success { .. })));
         assert!(runtime.slideshow_active);
 
+        // -- Exec
         // Switch to static with invalid path (should fail, preserve slideshow)
         let _g2 = runtime.apply_static("/nonexistent/bad.png".to_owned());
+
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         let r2 = runtime.poll_results();
         assert!(matches!(r2, Some(ApplyResult::Failure(_))));
         // Slideshow should still be active
         assert!(runtime.slideshow_active);
         assert_eq!(runtime.settings().mode, WallpaperMode::Slideshow);
+
+        Ok(())
     }
+
     #[test]
-    fn slideshow_advance_publishes_next_image() {
+    fn test_services_wallpaper_runtime_advance_slideshow_publishes_next_image() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-adv-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("a.png");
         let p2 = dir.join("b.png");
         let img1 = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0]));
         let img2 = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 0, 255]));
-        img1.save(&p1).unwrap();
-        img2.save(&p2).unwrap();
+        img1.save(&p1)?;
+        img2.save(&p2)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
-        let _g = runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         let r = runtime.poll_results();
         assert!(matches!(r, Some(ApplyResult::Success { .. })));
@@ -620,107 +685,124 @@ mod tests {
 
         // Make the interval due without waiting in the test.
         runtime.slideshow_interval = Some(0);
+
+        // -- Exec
         let path = runtime.advance_slideshow();
+
+        // -- Check
         assert!(path.is_some());
         thread::sleep(Duration::from_millis(200));
         let r2 = runtime.poll_results();
         assert!(matches!(r2, Some(ApplyResult::Success { .. })));
         assert!(runtime.slideshow_active);
+
+        Ok(())
     }
 
     #[test]
-    fn switch_to_static_stops_slideshow() {
+    fn test_services_wallpaper_runtime_apply_static_stops_slideshow() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-stop-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("a.png");
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
-        img.save(&p1).unwrap();
+        img.save(&p1)?;
 
         let static_dir = std::env::temp_dir().join(format!("rshell-rt-static-{}", line!()));
         let _ = fs::create_dir_all(&static_dir);
         let static_img = static_dir.join("static.png");
         let img2 = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 255, 0]));
-        img2.save(&static_img).unwrap();
+        img2.save(&static_img)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
-        let _g = runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         let r = runtime.poll_results();
         assert!(matches!(r, Some(ApplyResult::Success { .. })));
         assert!(runtime.slideshow_active);
 
+        // -- Exec
         let _g2 = runtime.apply_static(static_img.to_string_lossy().to_string());
+
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         let r2 = runtime.poll_results();
         assert!(matches!(r2, Some(ApplyResult::Success { .. })));
         assert!(!runtime.slideshow_active);
         assert_eq!(runtime.settings().mode, WallpaperMode::Static);
+
+        Ok(())
     }
 
     #[test]
-    fn failed_apply_preserves_previous_state() {
+    fn test_services_wallpaper_runtime_apply_static_failed_preserves_previous_state() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-fail-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let p1 = dir.join("a.png");
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0]));
-        img.save(&p1).unwrap();
+        img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
         let mut runtime = WallpaperRuntime::new(settings);
 
-        let _g = runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         let r = runtime.poll_results();
         assert!(matches!(r, Some(ApplyResult::Success { .. })));
         let prev_mode = runtime.settings().mode.clone();
 
+        // -- Exec
         let _g2 = runtime.apply_static("/nonexistent/bad.png".to_owned());
+
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         let r2 = runtime.poll_results();
         assert!(matches!(r2, Some(ApplyResult::Failure(_))));
 
         assert_eq!(runtime.settings().mode, prev_mode);
         assert!(runtime.slideshow_active);
+
+        Ok(())
     }
 
     #[test]
-    fn a_slideshow_does_not_advance_before_its_interval() {
+    fn test_services_wallpaper_runtime_advance_slideshow_waits_for_its_interval() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-interval-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]));
-        image.save(dir.join("one.png")).unwrap();
+        image.save(dir.join("one.png"))?;
 
         let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
-        runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
             runtime.poll_results(),
             Some(ApplyResult::Success { .. })
         ));
 
+        // -- Exec & Check
         assert!(runtime.advance_slideshow().is_none());
         assert_eq!(runtime.accepted.slideshow_index, 0);
+
+        Ok(())
     }
 
     #[test]
-    fn a_paused_slideshow_waits_until_it_resumes() {
+    fn test_services_wallpaper_runtime_toggle_slideshow_pause_waits_until_it_resumes() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-pause-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([4, 5, 6]));
-        image.save(dir.join("one.png")).unwrap();
+        image.save(dir.join("one.png"))?;
 
         let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
-        runtime
-            .apply_slideshow(dir.to_string_lossy().to_string(), 30)
-            .unwrap();
+        runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
             runtime.poll_results(),
@@ -728,6 +810,7 @@ mod tests {
         ));
         runtime.slideshow_interval = Some(0);
 
+        // -- Exec & Check
         assert!(runtime.toggle_slideshow_pause());
         assert!(runtime.slideshow_paused);
         assert!(runtime.advance_slideshow().is_none());
@@ -735,26 +818,32 @@ mod tests {
         assert!(!runtime.toggle_slideshow_pause());
         assert!(!runtime.slideshow_paused);
         assert!(runtime.advance_slideshow().is_some());
+
+        Ok(())
     }
 
     #[test]
-    fn a_slideshow_accepts_the_fit_and_deterministic_shuffle() {
+    fn test_services_wallpaper_runtime_apply_slideshow_with_accepts_fit_and_deterministic_shuffle()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-shuffle-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         for name in ["a.png", "b.png", "c.png"] {
             let image = image::RgbImage::from_pixel(1, 1, image::Rgb([7, 8, 9]));
-            image.save(dir.join(name)).unwrap();
+            image.save(dir.join(name))?;
         }
 
         let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
-        runtime
-            .apply_slideshow_with(
-                dir.to_string_lossy().to_string(),
-                30,
-                WallpaperFit::Cover,
-                true,
-            )
-            .unwrap();
+
+        // -- Exec
+        runtime.apply_slideshow_with(
+            dir.to_string_lossy().to_string(),
+            30,
+            WallpaperFit::Cover,
+            true,
+        )?;
+
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
             runtime.poll_results(),
@@ -763,7 +852,7 @@ mod tests {
 
         assert_eq!(runtime.settings().fit, WallpaperFit::Cover);
         assert!(runtime.settings().shuffle);
-        let scanned = crate::services::wallpaper::scan_images(&dir).unwrap();
+        let scanned = crate::services::wallpaper::scan_images(&dir)?;
         let expected = crate::services::wallpaper::shuffle_images(
             &scanned,
             crate::services::wallpaper::folder_seed(&dir),
@@ -773,23 +862,34 @@ mod tests {
             .map(|path| path.to_string_lossy().to_string())
             .collect();
         assert_eq!(runtime.accepted.slideshow_images, expected);
+
+        Ok(())
     }
 
     #[test]
-    fn a_static_wallpaper_accepts_the_fit() {
+    fn test_services_wallpaper_runtime_apply_static_with_accepts_fit() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-fit-{}", line!()));
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("one.png");
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([10, 11, 12]));
-        image.save(&path).unwrap();
+        image.save(&path)?;
 
         let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
+
+        // -- Exec
         runtime.apply_static_with(path.to_string_lossy().to_string(), WallpaperFit::Fit);
+
+        // -- Check
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
             runtime.poll_results(),
             Some(ApplyResult::Success { .. })
         ));
         assert_eq!(runtime.settings().fit, WallpaperFit::Fit);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

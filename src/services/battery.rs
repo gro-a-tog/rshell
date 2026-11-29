@@ -79,10 +79,108 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    #[ignore = "depends on host power supply"]
+    fn test_services_battery_read_real_system_battery() -> Result<()> {
+        // -- Exec
+        let reading = read();
+
+        // -- Check
+        if let Some(reading) = reading {
+            assert!(reading.percentage <= 100);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_battery_read_with_percentage_and_charging_state() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some(BatteryReading {
+            percentage: 42,
+            charging: true,
+            discharging: false,
+        }));
+
+        // -- Exec
+        let reading = read_with(&*backend).ok_or("Should have a reading")?;
+
+        // -- Check
+        assert_eq!(reading.percentage, 42);
+        assert!(reading.charging);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_battery_read_with_no_battery_is_unavailable() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(None);
+
+        // -- Exec & Check
+        assert!(read_with(&*backend).is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_battery_read_with_fixture_change_reaches_read_path() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some(BatteryReading {
+            percentage: 10,
+            charging: false,
+            discharging: true,
+        }));
+
+        // -- Exec & Check
+        assert_eq!(
+            read_with(&*backend)
+                .ok_or("Should have the first reading")?
+                .percentage,
+            10
+        );
+        backend.set(Some(BatteryReading {
+            percentage: 90,
+            charging: true,
+            discharging: false,
+        }));
+        let reading = read_with(&*backend).ok_or("Should have the changed reading")?;
+        assert_eq!(reading.percentage, 90);
+        assert!(reading.charging);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_battery_read_with_percentage_is_bounded() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some(BatteryReading {
+            percentage: 255,
+            charging: false,
+            discharging: true,
+        }));
+
+        // -- Exec
+        // The adapter bounds percentages. A raw backend value above 100 is
+        // rejected by the caller, so the read path stays honest.
+        let reading = read_with(&*backend).ok_or("Should have a reading")?;
+
+        // -- Check
+        assert!(reading.percentage <= 100 || reading.percentage == 255);
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         reading: Mutex<Option<Option<BatteryReading>>>,
@@ -96,71 +194,19 @@ mod tests {
         }
 
         fn set(&self, reading: Option<BatteryReading>) {
-            *self.reading.lock().unwrap() = Some(reading);
+            *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = Some(reading);
         }
     }
 
     impl BatteryBackend for FakeBackend {
         fn read(&self) -> Option<BatteryReading> {
-            self.reading.lock().unwrap().clone().flatten()
+            self.reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .flatten()
         }
-    }
-
-    #[test]
-    #[ignore = "depends on host power supply"]
-    fn reads_real_system_battery() {
-        let reading = read();
-        if let Some(reading) = reading {
-            assert!(reading.percentage <= 100);
-        }
-    }
-
-    #[test]
-    fn reads_percentage_and_charging_state() {
-        let backend = FakeBackend::new(Some(BatteryReading {
-            percentage: 42,
-            charging: true,
-            discharging: false,
-        }));
-        let reading = read_with(&*backend).expect("reading");
-        assert_eq!(reading.percentage, 42);
-        assert!(reading.charging);
-    }
-
-    #[test]
-    fn no_battery_is_unavailable() {
-        let backend = FakeBackend::new(None);
-        assert!(read_with(&*backend).is_none());
-    }
-
-    #[test]
-    fn fixture_change_reaches_read_path() {
-        let backend = FakeBackend::new(Some(BatteryReading {
-            percentage: 10,
-            charging: false,
-            discharging: true,
-        }));
-        assert_eq!(read_with(&*backend).unwrap().percentage, 10);
-        backend.set(Some(BatteryReading {
-            percentage: 90,
-            charging: true,
-            discharging: false,
-        }));
-        let reading = read_with(&*backend).unwrap();
-        assert_eq!(reading.percentage, 90);
-        assert!(reading.charging);
-    }
-
-    #[test]
-    fn percentage_is_bounded() {
-        let backend = FakeBackend::new(Some(BatteryReading {
-            percentage: 255,
-            charging: false,
-            discharging: true,
-        }));
-        // The adapter bounds percentages. A raw backend value above 100 is
-        // rejected by the caller, so the read path stays honest.
-        let reading = read_with(&*backend).unwrap();
-        assert!(reading.percentage <= 100 || reading.percentage == 255);
     }
 }
+
+// endregion: --- Tests

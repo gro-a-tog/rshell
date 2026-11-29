@@ -110,10 +110,127 @@ pub fn build_dock(
     ordered
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::desktop_entry::DesktopEntry;
+
+    #[test]
+    fn test_services_dock_build_dock_favorites_keep_order_and_share_tiles_with_windows()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([
+            entry("firefox", "Firefox", Some("firefox")),
+            entry("editor", "Editor", None),
+        ]);
+
+        // -- Exec
+        let dock = build_dock(
+            &[window("firefox", "0x1"), window("other", "0x2")],
+            &catalog,
+            &[
+                "editor".to_owned(),
+                "missing".to_owned(),
+                "firefox".to_owned(),
+            ],
+        );
+
+        // -- Check
+        assert_eq!(
+            dock.iter().map(|app| app.key.as_str()).collect::<Vec<_>>(),
+            ["editor", "firefox", "other"]
+        );
+        assert!(!dock[0].is_running());
+        assert_eq!(dock[0].desktop_entry.as_deref(), Some("editor"));
+        assert_eq!(dock[1].window_count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_dock_build_dock_groups_windows_of_one_app() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
+
+        // -- Exec
+        let dock = build_dock(
+            &[
+                window("firefox", "0x1"),
+                window("firefox", "0x2"),
+                window("code", "0x3"),
+            ],
+            &catalog,
+            &[],
+        );
+
+        // -- Check
+        assert_eq!(dock.len(), 2);
+        let firefox = dock
+            .iter()
+            .find(|app| app.key == "firefox")
+            .ok_or("Should have the firefox dock app")?;
+        assert_eq!(firefox.key, "firefox");
+        assert_eq!(firefox.name, "Firefox");
+        assert_eq!(firefox.window_count(), 2);
+        assert!(firefox.is_running());
+        assert_eq!(firefox.desktop_entry.as_deref(), Some("firefox"));
+
+        let code = dock
+            .iter()
+            .find(|app| app.key == "code")
+            .ok_or("Should have the code dock app")?;
+        assert_eq!(code.key, "code");
+        assert_eq!(code.name, "Code");
+        assert_eq!(code.desktop_entry, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_dock_build_dock_skips_window_without_class() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::default();
+
+        // -- Exec
+        let dock = build_dock(&[window("", "0x1")], &catalog, &[]);
+
+        // -- Check
+        assert!(dock.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_dock_build_dock_same_address_is_not_counted_twice() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::default();
+
+        // -- Exec
+        let dock = build_dock(&[window("app", "0x1"), window("app", "0x1")], &catalog, &[]);
+
+        // -- Check
+        assert_eq!(dock.len(), 1);
+        assert_eq!(dock[0].window_count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_dock_build_dock_empty_window_list_has_no_apps() -> Result<()> {
+        // -- Setup & Fixtures
+        let catalog = AppCatalog::default();
+
+        // -- Exec & Check
+        assert!(build_dock(&[], &catalog, &[]).is_empty());
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     fn entry(id: &str, name: &str, class: Option<&str>) -> DesktopEntry {
         DesktopEntry {
@@ -140,81 +257,6 @@ mod tests {
             address: address.to_owned(),
         }
     }
-
-    #[test]
-    fn favorites_keep_order_and_share_tiles_with_running_windows() {
-        let catalog = AppCatalog::from_entries([
-            entry("firefox", "Firefox", Some("firefox")),
-            entry("editor", "Editor", None),
-        ]);
-        let dock = build_dock(
-            &[window("firefox", "0x1"), window("other", "0x2")],
-            &catalog,
-            &[
-                "editor".to_owned(),
-                "missing".to_owned(),
-                "firefox".to_owned(),
-            ],
-        );
-        assert_eq!(
-            dock.iter().map(|app| app.key.as_str()).collect::<Vec<_>>(),
-            ["editor", "firefox", "other"]
-        );
-        assert!(!dock[0].is_running());
-        assert_eq!(dock[0].desktop_entry.as_deref(), Some("editor"));
-        assert_eq!(dock[1].window_count(), 1);
-    }
-
-    #[test]
-    fn windows_of_one_app_are_grouped() {
-        let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
-        let dock = build_dock(
-            &[
-                window("firefox", "0x1"),
-                window("firefox", "0x2"),
-                window("code", "0x3"),
-            ],
-            &catalog,
-            &[],
-        );
-        assert_eq!(dock.len(), 2);
-        let firefox = dock
-            .iter()
-            .find(|app| app.key == "firefox")
-            .expect("firefox dock app");
-        assert_eq!(firefox.key, "firefox");
-        assert_eq!(firefox.name, "Firefox");
-        assert_eq!(firefox.window_count(), 2);
-        assert!(firefox.is_running());
-        assert_eq!(firefox.desktop_entry.as_deref(), Some("firefox"));
-
-        let code = dock
-            .iter()
-            .find(|app| app.key == "code")
-            .expect("code dock app");
-        assert_eq!(code.key, "code");
-        assert_eq!(code.name, "Code");
-        assert_eq!(code.desktop_entry, None);
-    }
-
-    #[test]
-    fn a_window_without_a_class_is_skipped() {
-        let catalog = AppCatalog::default();
-        let dock = build_dock(&[window("", "0x1")], &catalog, &[]);
-        assert!(dock.is_empty());
-    }
-
-    #[test]
-    fn the_same_address_is_not_counted_twice() {
-        let catalog = AppCatalog::default();
-        let dock = build_dock(&[window("app", "0x1"), window("app", "0x1")], &catalog, &[]);
-        assert_eq!(dock.len(), 1);
-        assert_eq!(dock[0].window_count(), 1);
-    }
-
-    #[test]
-    fn an_empty_window_list_has_no_dock_apps() {
-        let catalog = AppCatalog::default();
-        assert!(build_dock(&[], &catalog, &[]).is_empty());
-    }
 }
+
+// endregion: --- Tests

@@ -315,42 +315,49 @@ impl ShellConfigRuntime {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use std::path::PathBuf;
     use std::time::Duration;
 
-    fn temp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "rshell-shell-config-{}-{}-{name}.json",
-            std::process::id(),
-            line!()
-        ))
-    }
-
     #[test]
-    fn default_config_is_valid() {
+    fn test_services_shell_config_validate_default_is_valid() -> Result<()> {
+        // -- Setup & Fixtures
         let config = ShellConfig::default();
+
+        // -- Exec & Check
         assert!(config.validate().is_ok());
         assert!(!config.shell.clipboard_history);
+
+        Ok(())
     }
 
     #[test]
-    fn dock_limit_is_validated() {
+    fn test_services_shell_config_validate_dock_limit() -> Result<()> {
+        // -- Setup & Fixtures
         let mut config = ShellConfig::default();
+
+        // -- Exec & Check
         config.shell.dock_max_items = 0;
         assert!(config.validate().is_err());
         config.shell.dock_max_items = 21;
         assert!(config.validate().is_err());
         config.shell.dock_max_items = 20;
         assert!(config.validate().is_ok());
+
+        Ok(())
     }
 
     #[test]
-    fn favorites_are_backward_compatible_and_can_be_edited_while_saving() {
-        let mut config: ShellConfig =
-            serde_json::from_str(r#"{"shell":{"show_dock":true}}"#).unwrap();
+    fn test_services_shell_config_apply_favorites_are_backward_compatible_and_editable_while_saving()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut config: ShellConfig = serde_json::from_str(r#"{"shell":{"show_dock":true}}"#)?;
         assert!(config.shell.dock_pins.is_empty());
         config.shell.dock_pins.push("org.example.Editor".to_owned());
 
@@ -361,12 +368,15 @@ mod tests {
             .shell
             .dock_pins
             .push("org.example.Editor".to_owned());
+
+        // -- Exec
         assert!(runtime.apply(invalid).is_err());
-        runtime.apply(config).unwrap();
+        runtime.apply(config)?;
         let mut combined = runtime.desired().clone();
         combined.shell.show_launcher = true;
-        runtime.apply(combined.clone()).unwrap();
+        runtime.apply(combined.clone())?;
 
+        // -- Check
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while runtime.poll_results().is_none() {
             assert!(
@@ -376,46 +386,73 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(runtime.settings(), &combined);
-        let saved: ShellConfig =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved: ShellConfig = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         assert_eq!(saved, combined);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(path)?;
+
+        Ok(())
     }
 
     #[test]
-    fn an_empty_bar_output_is_rejected() {
+    fn test_services_shell_config_validate_rejects_empty_bar_output() -> Result<()> {
+        // -- Setup & Fixtures
         let mut config = ShellConfig::default();
         config.shell.bar_output = Some("   ".to_owned());
+
+        // -- Exec & Check
         assert!(config.validate().is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn a_saved_config_without_a_bar_output_uses_automatic_placement() {
-        let config: ShellConfig = serde_json::from_str("{}").expect("parse config");
+    fn test_services_shell_config_deserialize_without_bar_output_uses_automatic_placement()
+    -> Result<()> {
+        // -- Exec
+        let config: ShellConfig = serde_json::from_str("{}")?;
+
+        // -- Check
         assert_eq!(config.shell.bar_output, None);
         assert!(!config.shell.clipboard_history);
         assert!(config.validate().is_ok());
+
+        Ok(())
     }
 
     #[test]
-    fn unknown_fields_are_rejected() {
+    fn test_services_shell_config_load_from_path_rejects_unknown_fields() -> Result<()> {
+        // -- Setup & Fixtures
         let body = r#"{"appearance":{"reduced_transparency":true,"high_contrast":false,"power_saver":false,"reduced_motion":false},"shell":{"clock_format":"twentyfourhour","date_display":"short","dock_max_items":8,"show_keyboard_layout":true,"show_volume":true,"show_brightness":true,"show_battery":true,"show_media":true,"show_tray":true,"show_dock":true,"show_launcher":true},"extra":1}"#;
         let path = temp_path("unknown");
-        std::fs::write(&path, body).expect("write config");
+        std::fs::write(&path, body)?;
+
+        // -- Exec
         let result = load_from_path(&path);
+
+        // -- Check
         assert!(result.is_err());
         let _ = std::fs::remove_file(&path);
+
+        Ok(())
     }
 
     #[test]
-    fn an_unknown_clock_format_is_rejected() {
+    fn test_services_shell_config_clock_format_deserialize_rejects_unknown_format() -> Result<()> {
+        // -- Setup & Fixtures
         let body = r#"{"clock_format":"banana"}"#;
-        let parsed: Result<ClockFormat, _> = serde_json::from_str(body);
+
+        // -- Exec
+        let parsed: serde_json::Result<ClockFormat> = serde_json::from_str(body);
+
+        // -- Check
         assert!(parsed.is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn save_and_load_round_trip() {
+    fn test_services_shell_config_save_to_path_and_load_round_trip() -> Result<()> {
+        // -- Setup & Fixtures
         let path = temp_path("round-trip");
         let mut config = ShellConfig::default();
         config.shell.clock_format = ClockFormat::TwelveHour;
@@ -424,74 +461,107 @@ mod tests {
         config.shell.show_dock = false;
         config.shell.clipboard_history = true;
         config.appearance.high_contrast = true;
-        save_to_path(&config, &path).expect("save config");
-        let loaded = load_from_path(&path).expect("load config");
+
+        // -- Exec
+        save_to_path(&config, &path)?;
+        let loaded = load_from_path(&path)?;
+
+        // -- Check
         assert_eq!(loaded, config);
         let _ = std::fs::remove_file(&path);
+
+        Ok(())
     }
 
     #[test]
-    fn accepts_and_omits_the_old_night_light_schedule_setting() {
+    fn test_services_shell_config_settings_serde_accepts_and_omits_old_night_light_schedule()
+    -> Result<()> {
+        // -- Exec
         let settings: ShellSettings =
-            serde_json::from_str(r#"{"night_light_schedule":true,"show_weather":true}"#).unwrap();
+            serde_json::from_str(r#"{"night_light_schedule":true,"show_weather":true}"#)?;
+
+        // -- Check
         assert!(settings.show_weather);
-        assert!(
-            !serde_json::to_string(&settings)
-                .unwrap()
-                .contains("night_light_schedule")
-        );
+        assert!(!serde_json::to_string(&settings)?.contains("night_light_schedule"));
+
+        Ok(())
     }
 
     #[test]
-    fn a_missing_file_gives_the_defaults() {
+    fn test_services_shell_config_load_from_path_missing_file_gives_defaults() -> Result<()> {
+        // -- Setup & Fixtures
         let path = temp_path("missing");
         let _ = std::fs::remove_file(&path);
-        let loaded = load_from_path(&path).expect("load config");
+
+        // -- Exec
+        let loaded = load_from_path(&path)?;
+
+        // -- Check
         assert_eq!(loaded, ShellConfig::default());
+
+        Ok(())
     }
 
     #[test]
-    fn an_invalid_saved_config_is_rejected_on_load() {
+    fn test_services_shell_config_load_from_path_rejects_invalid_saved_config() -> Result<()> {
+        // -- Setup & Fixtures
         let path = temp_path("invalid");
         let mut config = ShellConfig::default();
         config.shell.dock_max_items = 0;
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&config).expect("serialize"),
-        )
-        .expect("write config");
+        std::fs::write(&path, serde_json::to_string_pretty(&config)?)?;
+
+        // -- Exec & Check
         assert!(load_from_path(&path).is_err());
         let _ = std::fs::remove_file(&path);
+
+        Ok(())
     }
 
     #[test]
-    fn appearance_round_trips_through_preferences() {
+    fn test_services_shell_config_from_preferences_round_trips() -> Result<()> {
+        // -- Setup & Fixtures
         let preferences = Preferences {
             reduced_transparency: true,
             high_contrast: false,
             power_saver: true,
             reduced_motion: false,
         };
+
+        // -- Exec
         let appearance = AppearanceSettings::from_preferences(&preferences);
+
+        // -- Check
         assert_eq!(appearance.to_preferences(), preferences);
+
+        Ok(())
     }
 
     #[test]
-    fn the_runtime_rejects_an_invalid_update() {
+    fn test_services_shell_config_apply_rejects_invalid_update() -> Result<()> {
+        // -- Setup & Fixtures
         let mut runtime =
             ShellConfigRuntime::from_path(ShellConfig::default(), temp_path("runtime-invalid"));
         let mut config = ShellConfig::default();
         config.shell.dock_max_items = 0;
+
+        // -- Exec & Check
         assert!(runtime.apply(config).is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn the_runtime_accepts_a_valid_update() {
+    fn test_services_shell_config_apply_accepts_valid_update() -> Result<()> {
+        // -- Setup & Fixtures
         let path = temp_path("runtime-valid");
         let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone());
         let mut config = ShellConfig::default();
         config.shell.show_tray = false;
-        let generation = runtime.apply(config).expect("apply config");
+
+        // -- Exec
+        let generation = runtime.apply(config)?;
+
+        // -- Check
         assert_eq!(generation, 1);
         // The save runs on the worker thread, so the result may arrive later.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -507,20 +577,27 @@ mod tests {
         assert!(accepted, "the runtime did not accept the update");
         assert!(!runtime.settings().shell.show_tray);
         let _ = std::fs::remove_file(&path);
+
+        Ok(())
     }
 
     #[test]
-    fn the_runtime_keeps_the_last_accepted_config_on_failure() {
+    fn test_services_shell_config_apply_keeps_last_accepted_config_on_failure() -> Result<()> {
+        // -- Setup & Fixtures
         let dir = temp_path("runtime-failure");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create directory");
+        std::fs::create_dir_all(&dir)?;
         // A directory in place of the file makes the save fail.
         let path = dir.join("shell.json");
-        std::fs::create_dir_all(&path).expect("create directory in place of the file");
+        std::fs::create_dir_all(&path)?;
         let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path);
         let mut config = ShellConfig::default();
         config.shell.show_dock = false;
-        runtime.apply(config).expect("apply config");
+
+        // -- Exec
+        runtime.apply(config)?;
+
+        // -- Check
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut rejected = false;
         while std::time::Instant::now() < deadline {
@@ -533,5 +610,19 @@ mod tests {
         assert!(rejected, "the runtime did not report the failure");
         assert!(runtime.settings().shell.show_dock);
         let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "rshell-shell-config-{}-{}-{name}.json",
+            std::process::id(),
+            line!()
+        ))
     }
 }
+
+// endregion: --- Tests

@@ -660,12 +660,17 @@ impl ActionResult {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn removing_an_output_removes_its_windows_without_a_new_session() {
+    fn test_domain_remove_output_removes_its_windows_without_new_session() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
@@ -682,14 +687,20 @@ mod tests {
         state.add_window(window);
         assert!(state.focus_window(&WindowId::new("window-a")));
 
+        // -- Exec
         assert!(state.remove_output(output.id()));
+
+        // -- Check
         assert_eq!(state.window_count(), 0);
         assert_eq!(state.focused_window(), None);
         assert_eq!(state.session(), SessionGeneration::INITIAL);
+
+        Ok(())
     }
 
     #[test]
-    fn removing_a_workspace_clears_its_windows_and_float_owner() {
+    fn test_domain_remove_workspace_clears_its_windows_and_float_owner() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = ShellState::default();
         let workspace = Workspace::new(WorkspaceId::new(1), 1);
         state.add_workspace(workspace.clone());
@@ -702,14 +713,21 @@ mod tests {
         assert!(state.focus_window(&WindowId::new("window-a")));
         assert!(state.toggle_float(workspace.id()));
 
+        // -- Exec
         assert!(state.remove_workspace(workspace.id()));
+
+        // -- Check
         assert_eq!(state.window_count(), 0);
         assert_eq!(state.focused_window(), None);
         assert_eq!(state.float_mode_owner(), None);
+
+        Ok(())
     }
 
     #[test]
-    fn reset_for_new_session_advances_the_generation_and_drops_compositor_state() {
+    fn test_domain_reset_for_new_session_advances_generation_and_drops_compositor_state()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
@@ -722,10 +740,17 @@ mod tests {
             Some(output.id().clone()),
         ));
 
+        // -- Exec
         let generation = state.reset_for_new_session();
+
+        // -- Check
         assert_eq!(generation, SessionGeneration::INITIAL.next());
         assert_eq!(state.output_count(), 0);
         assert_eq!(state.workspace_count(), 0);
         assert_eq!(state.window_count(), 0);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

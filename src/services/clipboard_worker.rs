@@ -414,41 +414,59 @@ impl Dispatch<ExtOffer, ()> for ClipboardState {
 delegate_noop!(ClipboardState: ignore wl_seat::WlSeat);
 delegate_noop!(ClipboardState: ignore ExtManager);
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn a_clear_command_is_acknowledged() {
+    fn test_services_clipboard_worker_handle_commands_clear_is_acknowledged() -> Result<()> {
+        // -- Setup & Fixtures
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(1);
-        cmd_tx
-            .send(ClipboardWorkerCommand::Clear)
-            .expect("send clear command");
+        cmd_tx.send(ClipboardWorkerCommand::Clear)?;
         let mut state = ClipboardState::new(result_tx, Arc::new(AtomicBool::new(false)));
+
+        // -- Exec
         handle_commands(&mut state, &cmd_rx);
-        assert_eq!(
-            result_rx.recv().expect("clear acknowledgement"),
-            ClipboardWorkerResult::Cleared
-        );
+
+        // -- Check
+        assert_eq!(result_rx.recv()?, ClipboardWorkerResult::Cleared);
+
+        Ok(())
     }
 
     #[test]
-    fn text_mime_selection_prefers_utf8_text() {
+    fn test_services_clipboard_worker_select_text_mime_prefers_utf8_text() -> Result<()> {
+        // -- Setup & Fixtures
         let mime_types = vec![
             "text/plain".to_owned(),
             "UTF8_STRING".to_owned(),
             "text/plain;charset=utf-8".to_owned(),
         ];
+
+        // -- Exec & Check
         assert_eq!(
             select_text_mime(&mime_types),
             Some("text/plain;charset=utf-8")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn a_non_text_selection_is_not_read() {
+    fn test_services_clipboard_worker_select_text_mime_non_text_is_not_read() -> Result<()> {
+        // -- Setup & Fixtures
         let mime_types = vec!["image/png".to_owned()];
+
+        // -- Exec & Check
         assert_eq!(select_text_mime(&mime_types), None);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

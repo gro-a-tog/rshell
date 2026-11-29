@@ -334,14 +334,24 @@ impl Tokens {
     }
 }
 
+/// Minimum WCAG contrast ratio for body text against its background.
+pub const MIN_TEXT_CONTRAST: f64 = 4.5;
+
+// region:    --- Tests
+
 #[cfg(test)]
-mod wallpaper_accent_tests {
+mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn wallpaper_accent_keeps_ink_readable_and_restores_the_default() {
+    fn test_theme_set_wallpaper_accent_keeps_ink_readable_and_restores_default() -> Result<()> {
+        // -- Setup & Fixtures
         let mut tokens = Tokens::built_in();
         let color = Color::from_rgb(250, 240, 20);
+
+        // -- Exec & Check
         tokens.set_wallpaper_accent(Some(color));
         assert_eq!(tokens.focus.color, color);
         assert!(tokens.accent_ink.contrast_ratio(tokens.droplet.background) >= 4.5);
@@ -351,32 +361,27 @@ mod wallpaper_accent_tests {
         assert_eq!(tokens.accent, default.accent);
         assert_eq!(tokens.droplet.background, default.droplet.background);
         assert_eq!(tokens.droplet.text, default.droplet.text);
+
+        Ok(())
     }
-}
-
-/// Minimum WCAG contrast ratio for body text against its background.
-pub const MIN_TEXT_CONTRAST: f64 = 4.5;
-
-/// Checks that text is readable against a background at a given scale.
-#[cfg(test)]
-pub fn text_readable(text: Color, background: Color, scale: f32) -> bool {
-    let _ = scale; // scale does not change contrast; kept for future scale-aware checks.
-    text.contrast_ratio(background) >= MIN_TEXT_CONTRAST
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
-    fn built_in_tokens_have_required_materials() {
+    fn test_theme_tokens_built_in_has_required_materials() -> Result<()> {
+        // -- Exec
         let tokens = Tokens::built_in();
+
+        // -- Check
         assert_eq!(tokens.droplet.shape, Shape::Pill);
+
+        Ok(())
     }
 
     #[test]
-    fn paper_text_meets_minimum_contrast() {
+    fn test_theme_tokens_built_in_paper_text_meets_minimum_contrast() -> Result<()> {
+        // -- Exec
         let tokens = Tokens::built_in();
+
+        // -- Check
         assert!(text_readable(
             tokens.paper.text,
             tokens.paper.background,
@@ -392,23 +397,45 @@ mod tests {
             tokens.paper.background,
             5.0 / 3.0
         ));
+
+        Ok(())
     }
 
     #[test]
-    fn contrast_ratio_is_symmetric_and_self_is_one() {
+    fn test_theme_contrast_ratio_is_symmetric_and_self_is_one() -> Result<()> {
+        // -- Setup & Fixtures
         let red = Color::from_rgb(255, 0, 0);
         let white = Color::white();
+
+        // -- Exec & Check
         assert!((red.contrast_ratio(white) - white.contrast_ratio(red)).abs() < 0.001);
         assert!((white.contrast_ratio(white) - 1.0).abs() < 0.001);
+
+        Ok(())
     }
 
     #[test]
-    fn luminance_and_contrast_detect_unreadable_pairs() {
+    fn test_theme_contrast_ratio_detects_unreadable_pairs() -> Result<()> {
+        // -- Setup & Fixtures
         let black = Color::black();
         let dark_gray = Color::from_rgb(40, 40, 40);
+        let white = Color::white();
+
+        // -- Exec & Check
         // Black on dark gray fails minimum contrast.
         assert!(!text_readable(black, dark_gray, 1.0));
-        let white = Color::white();
         assert!(text_readable(white, dark_gray, 1.0));
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    /// Checks that text is readable against a background at a given scale.
+    fn text_readable(text: Color, background: Color, scale: f32) -> bool {
+        let _ = scale; // scale does not change contrast; kept for future scale-aware checks.
+        text.contrast_ratio(background) >= MIN_TEXT_CONTRAST
     }
 }
+
+// endregion: --- Tests

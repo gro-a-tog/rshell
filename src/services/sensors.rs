@@ -198,12 +198,18 @@ pub fn watch() -> async_channel::Receiver<Sample> {
     rx
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn proc_counters_exclude_guest_and_use_available_memory() {
+    fn test_services_sensors_cpu_counters_and_memory_used_exclude_guest_and_use_available()
+    -> Result<()> {
+        // -- Exec & Check
         assert_eq!(
             cpu_counters("cpu 100 10 20 90 5 1 2 3 50 10"),
             Some((231, 95))
@@ -212,11 +218,18 @@ mod tests {
             memory_used("MemTotal: 80 kB\nMemAvailable: 30 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB"),
             (Some((50 * 1024, 80 * 1024)), Some((0, 0)))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn network_counter_reset_does_not_produce_a_rate_spike() {
+    fn test_services_sensors_rate_counter_reset_has_no_spike() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(rate(1000, 3000, 2.), Some(1000));
         assert_eq!(rate(3000, 1000, 1.), None);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

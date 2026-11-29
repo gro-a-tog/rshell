@@ -139,31 +139,64 @@ impl DeviceServiceState {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn volume_clamps_and_mutes() {
+    fn test_services_device_state_set_volume_clamps_and_mutes() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = DeviceServiceState::default();
+
+        // -- Exec & Check
         state.set_volume("sink-0".to_owned(), 150);
-        assert_eq!(state.volume("sink-0").unwrap().volume, 100);
+        assert_eq!(
+            state.volume("sink-0").ok_or("Should have sink-0")?.volume,
+            100
+        );
         state.set_volume("sink-0".to_owned(), 0);
-        assert_eq!(state.volume("sink-0").unwrap().volume, 0);
+        assert_eq!(
+            state.volume("sink-0").ok_or("Should have sink-0")?.volume,
+            0
+        );
         state.set_muted("sink-0", true);
-        assert_eq!(state.volume("sink-0").unwrap().effective_volume(), 0);
+        assert_eq!(
+            state
+                .volume("sink-0")
+                .ok_or("Should have sink-0")?
+                .effective_volume(),
+            0
+        );
+
+        Ok(())
     }
 
     #[test]
-    fn media_player_state_updates() {
+    fn test_services_device_state_set_media_player_updates_status() -> Result<()> {
+        // -- Setup & Fixtures
         let mut state = DeviceServiceState::default();
         let mut player = MediaPlayerState::new("spotify");
         player.status = PlaybackStatus::Playing;
         player.title = "Song".to_owned();
+
+        // -- Exec
         state.set_media_player(player);
+
+        // -- Check
         assert_eq!(
-            state.media_player("spotify").unwrap().status,
+            state
+                .media_player("spotify")
+                .ok_or("Should have the spotify player")?
+                .status,
             PlaybackStatus::Playing
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

@@ -131,10 +131,143 @@ pub fn set_percentage(backend: &dyn VolumeBackend, pct: u8) -> Result<()> {
 /// Shared backend handle for the worker.
 pub type SharedBackend = Arc<dyn VolumeBackend>;
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn test_services_volume_percentage_clamps() -> Result<()> {
+        // -- Setup & Fixtures
+        let r = VolumeReading {
+            volume: 0.5,
+            muted: false,
+        };
+        let r2 = VolumeReading {
+            volume: 1.5,
+            muted: false,
+        };
+        let r3 = VolumeReading {
+            volume: 0.0,
+            muted: true,
+        };
+
+        // -- Exec & Check
+        assert_eq!(r.percentage(), 50);
+        assert_eq!(r2.percentage(), 100);
+        assert_eq!(r3.percentage(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_parse_reading_handles_mute_marker() -> Result<()> {
+        // -- Exec & Check
+        let r = parse_reading("Volume: 0.42 [MUTED]")?;
+        assert_eq!(r.volume, 0.42);
+        assert!(r.muted);
+        let r2 = parse_reading("Volume: 0.80")?;
+        assert_eq!(r2.volume, 0.80);
+        assert!(!r2.muted);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_parse_reading_rejects_bad_input() -> Result<()> {
+        // -- Exec & Check
+        assert!(parse_reading("Volume:").is_err());
+        assert!(parse_reading("").is_err());
+        assert!(parse_reading("Volume: abc").is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_read_default_with_reports_unavailable() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(None, false);
+
+        // -- Exec & Check
+        assert!(read_default_with(&*backend).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_set_percentage_failed_write_reports_error() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some("Volume: 0.50"), true);
+
+        // -- Exec & Check
+        assert!(set_percentage(&*backend, 60).is_err());
+        assert_eq!(
+            backend
+                .write_log
+                .lock()
+                .map_err(|err| err.to_string())?
+                .len(),
+            1
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_run_bounded_kills_and_reaps_child_on_deadline() -> Result<()> {
+        // -- Setup & Fixtures
+        // The fixture child records its pid, then sleeps. The runner must
+        // kill and reap it, so the pid must be gone after the deadline.
+        let pid_file =
+            std::env::temp_dir().join(format!("rshell-bounded-child-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let args = vec![
+            "-c".to_owned(),
+            format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+        ];
+
+        // -- Exec
+        let result = run_bounded("sh", &args, std::time::Duration::from_millis(300));
+
+        // -- Check
+        assert!(result.is_err(), "slow child should time out");
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(!pid.is_empty(), "fixture did not record a pid");
+        let proc_path = format!("/proc/{pid}");
+        assert!(
+            !std::path::Path::new(&proc_path).exists(),
+            "slow child {pid} still alive after deadline"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_volume_set_percentage_successful_write_reaches_backend() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some("Volume: 0.50"), false);
+
+        // -- Exec
+        set_percentage(&*backend, 60)?;
+
+        // -- Check
+        assert_eq!(
+            backend.write_log.lock().map_err(|err| err.to_string())?[0],
+            "set-volume @DEFAULT_AUDIO_SINK@ 60%"
+        );
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         read_value: Mutex<Option<String>>,
@@ -153,16 +286,19 @@ mod tests {
     }
 
     impl VolumeBackend for FakeBackend {
-        fn run(&self, args: &[String]) -> Result<String> {
+        fn run(&self, args: &[String]) -> crate::Result<String> {
             match args.first().map(String::as_str) {
                 Some("get-volume") => self
                     .read_value
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .clone()
                     .ok_or_else(|| "no sink".into()),
                 Some("set-volume") => {
-                    self.write_log.lock().unwrap().push(args.join(" "));
+                    self.write_log
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(args.join(" "));
                     if self.fail_write {
                         Err("write denied".into())
                     } else {
@@ -173,89 +309,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn percentage_clamps() {
-        let r = VolumeReading {
-            volume: 0.5,
-            muted: false,
-        };
-        assert_eq!(r.percentage(), 50);
-        let r2 = VolumeReading {
-            volume: 1.5,
-            muted: false,
-        };
-        assert_eq!(r2.percentage(), 100);
-        let r3 = VolumeReading {
-            volume: 0.0,
-            muted: true,
-        };
-        assert_eq!(r3.percentage(), 0);
-    }
-
-    #[test]
-    fn parse_reading_handles_mute_marker() {
-        let r = parse_reading("Volume: 0.42 [MUTED]").unwrap();
-        assert_eq!(r.volume, 0.42);
-        assert!(r.muted);
-        let r2 = parse_reading("Volume: 0.80").unwrap();
-        assert_eq!(r2.volume, 0.80);
-        assert!(!r2.muted);
-    }
-
-    #[test]
-    fn parse_reading_rejects_bad_input() {
-        assert!(parse_reading("Volume:").is_err());
-        assert!(parse_reading("").is_err());
-        assert!(parse_reading("Volume: abc").is_err());
-    }
-
-    #[test]
-    fn read_default_reports_unavailable() {
-        let backend = FakeBackend::new(None, false);
-        assert!(read_default_with(&*backend).is_err());
-    }
-
-    #[test]
-    fn failed_write_reports_error() {
-        let backend = FakeBackend::new(Some("Volume: 0.50"), true);
-        assert!(set_percentage(&*backend, 60).is_err());
-        assert_eq!(backend.write_log.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn bounded_child_is_killed_and_reaped_on_deadline() {
-        // The fixture child records its pid, then sleeps. The runner must
-        // kill and reap it, so the pid must be gone after the deadline.
-        let pid_file =
-            std::env::temp_dir().join(format!("rshell-bounded-child-{}.pid", std::process::id()));
-        let _ = std::fs::remove_file(&pid_file);
-        let args = vec![
-            "-c".to_owned(),
-            format!("echo $$ > {}; exec sleep 30", pid_file.display()),
-        ];
-        let result = run_bounded("sh", &args, std::time::Duration::from_millis(300));
-        assert!(result.is_err(), "slow child should time out");
-        let pid = std::fs::read_to_string(&pid_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let _ = std::fs::remove_file(&pid_file);
-        assert!(!pid.is_empty(), "fixture did not record a pid");
-        let proc_path = format!("/proc/{pid}");
-        assert!(
-            !std::path::Path::new(&proc_path).exists(),
-            "slow child {pid} still alive after deadline"
-        );
-    }
-
-    #[test]
-    fn successful_write_reaches_backend() {
-        let backend = FakeBackend::new(Some("Volume: 0.50"), false);
-        set_percentage(&*backend, 60).unwrap();
-        assert_eq!(
-            backend.write_log.lock().unwrap()[0],
-            "set-volume @DEFAULT_AUDIO_SINK@ 60%"
-        );
-    }
 }
+
+// endregion: --- Tests

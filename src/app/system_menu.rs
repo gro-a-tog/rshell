@@ -1733,32 +1733,45 @@ impl Render for SystemMenu {
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
+    use gpui_kit::point;
 
     #[test]
-    fn bar_sensor_indicators_omit_missing_readings() {
+    fn test_app_system_menu_sensor_indicators_omit_missing_readings() -> Result<()> {
+        // -- Setup & Fixtures
         let sample = crate::services::sensors::Sample {
             cpu: Some(5),
             cpu_temperature: Some(65.),
             memory: Some((1, 4)),
             ..Default::default()
         };
+
+        // -- Exec & Check
         assert_eq!(
             sensor_indicators(&sample).collect::<Vec<_>>(),
             ["CPU 5% · 65°", "RAM 25%"]
         );
         assert_eq!(sensor_indicators(&Default::default()).count(), 0);
+
+        Ok(())
     }
 
     #[test]
-    fn adjustment_feedback_expires_independently_and_restarts_on_change() {
+    fn test_app_system_menu_expire_is_independent_and_restarts_on_change() -> Result<()> {
+        // -- Setup & Fixtures
         let mut feedback = ControlFeedback::default();
         let now = Instant::now();
         let shortly_after = now + Duration::from_millis(300);
         feedback.show_volume(now);
         feedback.show_brightness(shortly_after);
+
+        // -- Exec & Check
         assert!(!feedback.expire(now));
         feedback.show_volume(shortly_after + Duration::from_millis(300));
         assert!(!feedback.expire(now + OSD_DURATION));
@@ -1767,13 +1780,18 @@ mod tests {
         assert!(feedback.brightness.is_none());
         assert!(feedback.expire(shortly_after + OSD_DURATION + Duration::from_millis(300)));
         assert!(feedback.volume.is_none());
+
+        Ok(())
     }
-    use gpui_kit::point;
 
     #[test]
-    fn scroll_uses_vertical_direction_and_accumulates_trackpad_pixels() {
+    fn test_app_system_menu_push_uses_vertical_direction_and_accumulates_trackpad_pixels()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let mut scroll = ScrollSteps::default();
         let now = std::time::Instant::now();
+
+        // -- Exec & Check
         assert_eq!(scroll.push(ScrollDelta::Lines(point(3., 0.)), now), 0);
         assert_eq!(scroll.push(ScrollDelta::Lines(point(0., -3.)), now), -1);
         assert_eq!(
@@ -1795,5 +1813,9 @@ mod tests {
             ),
             0
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

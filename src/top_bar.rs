@@ -530,54 +530,89 @@ fn seconds_until_next_minute_from_second(second: u64) -> Duration {
     Duration::from_secs(60 - second.min(59))
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn media_limit_counts_visible_characters() {
+    fn test_top_bar_media_prefix_end_counts_visible_characters() -> Result<()> {
+        // -- Setup & Fixtures
         let prefix = "e\u{301}".repeat(MAX_MEDIA_CHARS);
+
+        // -- Exec & Check
         assert_eq!(media_prefix_end(&prefix), None);
         assert_eq!(media_prefix_end(&format!("{prefix}x")), Some(prefix.len()));
+
+        Ok(())
     }
 
     #[test]
-    fn media_scroll_holds_at_the_start_then_moves_linearly() {
+    fn test_top_bar_media_scroll_progress_holds_at_start_then_moves_linearly() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(media_scroll_progress(0.0, 2.0), 0.0);
         assert_eq!(media_scroll_progress(1.5, 2.0), 0.0);
         assert_eq!(media_scroll_progress(2.5, 2.0), 0.5);
         assert_eq!(media_scroll_progress(3.5, 2.0), 1.0);
+
+        Ok(())
     }
 
     #[test]
-    fn truncate_title_keeps_short_titles() {
+    fn test_top_bar_truncate_title_keeps_short_titles() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(truncate_title("Hello"), "Hello");
+
+        Ok(())
     }
 
     #[test]
-    fn truncate_title_ellipsizes_long_titles() {
+    fn test_top_bar_truncate_title_ellipsizes_long_titles() -> Result<()> {
+        // -- Setup & Fixtures
         let long = "a".repeat(70);
+
+        // -- Exec
         let out = truncate_title(&long);
+
+        // -- Check
         assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
         assert!(out.ends_with('…'));
+
+        Ok(())
     }
 
     #[test]
-    fn truncate_title_keeps_multibyte_text_intact() {
+    fn test_top_bar_truncate_title_keeps_multibyte_text_intact() -> Result<()> {
+        // -- Setup & Fixtures
         let long = "é".repeat(70);
+
+        // -- Exec
         let out = truncate_title(&long);
+
+        // -- Check
         assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
+
+        Ok(())
     }
 
     #[test]
-    fn clock_waits_at_most_one_minute() {
+    fn test_top_bar_seconds_until_next_minute_waits_at_most_one_minute() -> Result<()> {
+        // -- Exec
         let delay = seconds_until_next_minute(chrono::Local::now());
+
+        // -- Check
         assert!(delay <= Duration::from_secs(60));
         assert!(delay >= Duration::from_secs(1));
+
+        Ok(())
     }
 
     #[test]
-    fn the_clock_waits_across_a_minute_boundary() {
+    fn test_top_bar_seconds_until_next_minute_from_second_crosses_minute_boundary() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(
             seconds_until_next_minute_from_second(0),
             Duration::from_secs(60)
@@ -586,21 +621,35 @@ mod tests {
             seconds_until_next_minute_from_second(59),
             Duration::from_secs(1)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn a_command_error_is_bounded() {
+    fn test_top_bar_short_error_is_bounded() -> Result<()> {
+        // -- Exec
         let error = short_error(&"error ".repeat(10));
+
+        // -- Check
         assert_eq!(error.chars().count(), 32);
         assert!(error.ends_with('…'));
+
+        Ok(())
     }
 
     #[test]
-    fn clock_text_has_two_parts() {
+    fn test_top_bar_format_time_has_two_parts() -> Result<()> {
+        // -- Exec
         let time = format_time(chrono::Local::now(), Default::default());
+
+        // -- Check
         let parts: Vec<&str> = time.split(':').collect();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].len(), 2);
         assert_eq!(parts[1].len(), 2);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

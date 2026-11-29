@@ -847,13 +847,20 @@ fn smooth(u: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
 
     #[test]
-    fn bar_popover_keeps_the_button_anchor_when_the_panel_hits_an_edge() {
+    fn test_app_emerge_popover_placement_new_bar_keeps_button_anchor_at_edge() -> Result<()> {
+        // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
+
+        // -- Exec & Check
         for x in [px(44.), px(630.), px(1400.)] {
             let button = Bounds::new(point(x, px(4.)), size(px(32.), px(28.)));
             let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
@@ -865,49 +872,70 @@ mod tests {
             assert!(popover.surface.left() >= px(12.));
             assert!(popover.surface.right() <= output.width - px(12.));
         }
+
+        Ok(())
     }
 
     #[test]
-    fn dock_popover_opens_above_its_button() {
+    fn test_app_emerge_popover_placement_new_dock_opens_above_button() -> Result<()> {
+        // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
         let button = Bounds::new(point(px(780.), px(800.)), size(px(44.), px(44.)));
+
+        // -- Exec
         let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
+
+        // -- Check
         assert!(popover.opens_up);
         assert_eq!(popover.surface.bottom(), button.top());
         assert_eq!(popover.surface.left() + popover.origin.x, button.center().x);
+
+        Ok(())
     }
 
     #[test]
-    fn compositor_configure_cannot_expand_the_panel_past_its_placement() {
+    fn test_app_emerge_panel_size_configure_cannot_expand_past_placement() -> Result<()> {
+        // -- Setup & Fixtures
         let display = size(px(1440.), px(900.));
         let button = Bounds::new(point(px(1020.), px(3.)), size(px(32.), px(28.)));
         let popover = PopoverPlacement::new(button, display, size(px(520.), px(440.)));
         let motion = popover.motion();
         let large_configure = size(px(1440.), px(864.));
+
+        // -- Exec & Check
         assert_eq!(motion.panel_size(large_configure), popover.surface.size);
         assert_eq!(
             motion.content_size(large_configure),
             size(px(520.), px(440.))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn neck_can_fit_a_seed_on_a_fractional_coordinate() {
+    fn test_app_emerge_neck_center_fits_seed_on_fractional_coordinate() -> Result<()> {
+        // -- Exec & Check
         // These inputs inverted the original screen-coordinate clamp bounds.
         assert_eq!(neck_center(704., 677.5, 23.999_94, 12.), 689.5);
+
+        Ok(())
     }
 
     #[test]
-    fn anchored_seed_retracts_past_the_button_edge() {
+    fn test_app_emerge_seed_top_retracts_past_button_edge() -> Result<()> {
+        // -- Exec & Check
         // Both opening directions use these coordinates before mirroring.
         assert_eq!(seed_top(0., true, 0.) + SEED, 0.);
         assert!(seed_top(0., true, 0.07) + SEED > 0.);
         assert_eq!(seed_top(0., true, 0.22), 14.);
         assert_eq!(seed_top(32., false, 0.) + SEED / 2., 32.);
+
+        Ok(())
     }
 
     #[test]
-    fn moving_blur_region_covers_the_neck_and_leaves_the_gutter_clear() {
+    fn test_app_emerge_outline_blur_region_covers_neck_and_leaves_gutter_clear() -> Result<()> {
+        // -- Setup & Fixtures
         let blob = Blob {
             left: 12.,
             top: 20.,
@@ -915,8 +943,12 @@ mod tests {
             height: 48.,
             radius: 12.,
         };
+
+        // -- Exec
         let outline = blob.outline(Some((50., 0., 1.)), |x, y| point(px(x), px(y)));
         let mask = crate::services::popup_blur::mask_rectangles(&outline, 100, 80);
+
+        // -- Check
         let covers = |x, y| {
             mask.iter().any(|&(left, top, width, height)| {
                 x >= left && y >= top && x < left + width && y < top + height
@@ -926,13 +958,18 @@ mod tests {
         assert!(covers(50, 35));
         assert!(!covers(28, 5));
         assert!(!covers(12, 20));
+
+        Ok(())
     }
 
     #[test]
-    fn retraction_keeps_the_current_progress_when_reversed() {
+    fn test_app_emerge_redirect_keeps_current_progress_when_reversed() -> Result<()> {
+        // -- Setup & Fixtures
         let mut motion = Emerge::new(None);
         let start = Instant::now();
         motion.started.set(Some(start));
+
+        // -- Exec & Check
         let close_at = start + Duration::from_millis(100);
         let opening = motion.progress(close_at, false);
         motion.redirect(0., false, close_at);
@@ -941,5 +978,9 @@ mod tests {
         let closing = motion.progress(reopen_at, false);
         motion.redirect(1., false, reopen_at);
         assert_eq!(motion.progress(reopen_at, false), closing);
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

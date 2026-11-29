@@ -1248,13 +1248,18 @@ delegate_noop!(CaptureState: ignore ext_image_capture_source_v1::ExtImageCapture
 delegate_noop!(CaptureState: ignore ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1);
 delegate_noop!(CaptureState: ignore zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1);
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
-    use super::{ProtocolCapabilities, is_disconnect, reverse_rows};
-    use rustix::event::PollFlags;
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+    use super::*;
 
     #[test]
-    fn image_copy_is_preferred_when_every_protocol_is_present() {
+    fn test_capture_hyprland_select_route_prefers_image_copy_when_every_protocol_is_present()
+    -> Result<()> {
+        // -- Setup & Fixtures
         let capabilities = ProtocolCapabilities {
             shm: true,
             image_copy: true,
@@ -1264,16 +1269,18 @@ mod tests {
             output: true,
         };
 
-        assert_eq!(
-            capabilities
-                .select_route()
-                .expect("a route should be selected"),
-            super::CaptureRoute::ImageCopy
-        );
+        // -- Exec
+        let route = capabilities.select_route()?;
+
+        // -- Check
+        assert_eq!(route, CaptureRoute::ImageCopy);
+
+        Ok(())
     }
 
     #[test]
-    fn screencopy_is_only_a_fallback() {
+    fn test_capture_hyprland_select_route_screencopy_is_only_a_fallback() -> Result<()> {
+        // -- Setup & Fixtures
         let capabilities = ProtocolCapabilities {
             shm: true,
             image_copy: false,
@@ -1283,31 +1290,43 @@ mod tests {
             output: true,
         };
 
-        assert_eq!(
-            capabilities
-                .select_route()
-                .expect("a route should be selected"),
-            super::CaptureRoute::ScreencopyOutput
-        );
+        // -- Exec
+        let route = capabilities.select_route()?;
+
+        // -- Check
+        assert_eq!(route, CaptureRoute::ScreencopyOutput);
+
+        Ok(())
     }
 
     #[test]
-    fn a_lone_hup_is_treated_as_a_disconnect() {
+    fn test_capture_hyprland_is_disconnect_lone_hup_is_a_disconnect() -> Result<()> {
+        // -- Exec & Check
         assert!(is_disconnect(PollFlags::HUP));
         assert!(is_disconnect(PollFlags::ERR));
         assert!(is_disconnect(PollFlags::NVAL));
         assert!(!is_disconnect(PollFlags::IN));
+
+        Ok(())
     }
 
     #[test]
-    fn y_invert_reverses_complete_buffer_rows() {
+    fn test_capture_hyprland_reverse_rows_reverses_complete_buffer_rows() -> Result<()> {
+        // -- Setup & Fixtures
         let mut bytes = vec![1, 2, 3, 4, 5, 6, 7, 8];
+
+        // -- Exec
         reverse_rows(&mut bytes, 4, 2);
+
+        // -- Check
         assert_eq!(bytes, vec![5, 6, 7, 8, 1, 2, 3, 4]);
+
+        Ok(())
     }
 
     #[test]
-    fn missing_protocols_produce_an_explicit_error() {
+    fn test_capture_hyprland_select_route_missing_protocols_produce_explicit_error() -> Result<()> {
+        // -- Setup & Fixtures
         let capabilities = ProtocolCapabilities {
             shm: true,
             image_copy: false,
@@ -1317,13 +1336,21 @@ mod tests {
             output: false,
         };
 
+        // -- Exec
         let error = capabilities
             .select_route()
-            .expect_err("no capture route should be selected");
+            .err()
+            .ok_or("Should not select a capture route")?;
+
+        // -- Check
         assert!(
             error
                 .to_string()
                 .contains("does not expose a supported capture route")
         );
+
+        Ok(())
     }
 }
+
+// endregion: --- Tests

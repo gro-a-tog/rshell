@@ -662,56 +662,63 @@ fn icon_theme_names(data_dirs: &[PathBuf], preferred_theme: Option<&str>) -> Vec
     names
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    const SAMPLE: &str = "\
-[Desktop Entry]
-Type=Application
-Name=Firefox
-Exec=firefox %u
-Icon=firefox
-Categories=Network;WebBrowser;
-Terminal=false
-";
-
-    fn sample_entry() -> DesktopEntry {
-        parse_desktop_file("firefox", SAMPLE).expect("entry")
-    }
-
     #[test]
-    fn parses_application_entry() {
-        let entry = sample_entry();
+    fn test_services_desktop_entry_parse_desktop_file_application_entry() -> Result<()> {
+        // -- Exec
+        let entry = sample_entry()?;
+
+        // -- Check
         assert_eq!(entry.name, "Firefox");
         assert_eq!(entry.exec, "firefox %u");
         assert_eq!(entry.icon.as_deref(), Some("firefox"));
         assert!(!entry.terminal);
         assert!(entry.is_launchable());
+
+        Ok(())
     }
 
     #[test]
-    fn rejects_non_application_entries() {
+    fn test_services_desktop_entry_parse_desktop_file_rejects_non_application_entries() -> Result<()>
+    {
+        // -- Setup & Fixtures
         let body = "[Desktop Entry]\nType=Link\nName=Link\nURL=http://example.com\n";
+
+        // -- Exec & Check
         assert!(parse_desktop_file("link", body).is_none());
+
+        Ok(())
     }
 
     #[test]
-    fn hidden_and_no_display_entries_are_not_launchable() {
+    fn test_services_desktop_entry_is_launchable_hidden_and_no_display_are_not_launchable()
+    -> Result<()> {
+        // -- Exec & Check
         let body = "[Desktop Entry]\nType=Application\nName=Hidden\nExec=hidden\nHidden=true\n";
-        let entry = parse_desktop_file("hidden", body).expect("entry");
+        let entry = parse_desktop_file("hidden", body).ok_or("Should parse the hidden entry")?;
         assert!(!entry.is_launchable());
 
         let body = "[Desktop Entry]\nType=Application\nName=Quiet\nExec=quiet\nNoDisplay=true\n";
-        let entry = parse_desktop_file("quiet", body).expect("entry");
+        let entry = parse_desktop_file("quiet", body).ok_or("Should parse the quiet entry")?;
         assert!(!entry.is_launchable());
+
+        Ok(())
     }
 
     #[test]
-    fn desktop_visibility_rules_are_enforced() {
+    fn test_services_desktop_entry_is_launchable_for_desktop_enforces_visibility_rules()
+    -> Result<()> {
+        // -- Exec & Check
         let body = "[Desktop Entry]\nType=Application\nName=Only GNOME\nExec=only\nOnlyShowIn=GNOME;KDE;\n";
-        let entry = parse_desktop_file("only", body).expect("entry");
+        let entry = parse_desktop_file("only", body).ok_or("Should parse the only entry")?;
         assert!(entry.is_launchable_for_desktop(Some("GNOME")));
         assert!(entry.is_launchable_for_desktop(Some("gnome")));
         assert!(!entry.is_launchable_for_desktop(Some("Hyprland")));
@@ -719,23 +726,32 @@ Terminal=false
 
         let body =
             "[Desktop Entry]\nType=Application\nName=Not GNOME\nExec=not\nNotShowIn=GNOME;\n";
-        let entry = parse_desktop_file("not", body).expect("entry");
+        let entry = parse_desktop_file("not", body).ok_or("Should parse the not entry")?;
         assert!(!entry.is_launchable_for_desktop(Some("ubuntu:GNOME")));
         assert!(entry.is_launchable_for_desktop(Some("Hyprland")));
+
+        Ok(())
     }
 
     #[test]
-    fn a_missing_try_exec_hides_the_entry() {
-        let mut entry = sample_entry();
+    fn test_services_desktop_entry_is_launchable_for_desktop_missing_try_exec_hides_entry()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut entry = sample_entry()?;
+
+        // -- Exec & Check
         entry.try_exec = Some("/definitely/missing/rshell-try-exec".to_owned());
         assert!(!entry.is_launchable_for_desktop(Some("GNOME")));
 
         entry.try_exec = Some("/bin/sh".to_owned());
         assert!(entry.is_launchable_for_desktop(Some("GNOME")));
+
+        Ok(())
     }
 
     #[test]
-    fn exec_field_codes_are_replaced() {
+    fn test_services_desktop_entry_build_exec_replaces_field_codes() -> Result<()> {
+        // -- Exec & Check
         assert_eq!(
             build_exec("app %u", &["https://example.com".to_owned()]),
             "app https://example.com"
@@ -746,29 +762,48 @@ Terminal=false
             "app file.txt"
         );
         assert_eq!(build_exec("app %%", &[]), "app %");
+
+        Ok(())
     }
 
     #[test]
-    fn exec_splits_quoted_arguments() {
+    fn test_services_desktop_entry_split_exec_splits_quoted_arguments() -> Result<()> {
+        // -- Exec
         let parts = split_exec("app \"one two\" three");
+
+        // -- Check
         assert_eq!(parts, vec!["app", "one two", "three"]);
+
+        Ok(())
     }
 
     #[test]
-    fn launch_keeps_a_quoted_argument_together() {
-        let mut entry = sample_entry();
+    fn test_services_desktop_entry_launch_keeps_quoted_argument_together() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut entry = sample_entry()?;
         entry.exec = "app \"one two\"".to_owned();
-        let command = launch(&entry, &[]).expect("command");
+
+        // -- Exec
+        let command = launch(&entry, &[])?;
+
+        // -- Check
         let args = command.get_args().collect::<Vec<_>>();
         assert_eq!(args, vec![std::ffi::OsStr::new("one two")]);
+
+        Ok(())
     }
 
     #[test]
-    fn launch_expands_entry_field_codes() {
-        let mut entry = sample_entry();
+    fn test_services_desktop_entry_launch_expands_entry_field_codes() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut entry = sample_entry()?;
         entry.exec = "app %i %c %k".to_owned();
         entry.desktop_file = Some(PathBuf::from("/tmp/example.desktop"));
-        let command = launch(&entry, &[]).expect("command");
+
+        // -- Exec
+        let command = launch(&entry, &[])?;
+
+        // -- Check
         let args = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -782,10 +817,13 @@ Terminal=false
                 "/tmp/example.desktop".to_owned(),
             ]
         );
+
+        Ok(())
     }
 
     #[test]
-    fn launch_reports_empty_exec() {
+    fn test_services_desktop_entry_launch_reports_empty_exec() -> Result<()> {
+        // -- Setup & Fixtures
         let entry = DesktopEntry {
             id: "empty".to_owned(),
             name: "Empty".to_owned(),
@@ -802,24 +840,49 @@ Terminal=false
             not_show_in: Vec::new(),
             try_exec: None,
         };
+
+        // -- Exec & Check
         assert!(launch(&entry, &[]).is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn icon_lookup_uses_xdg_theme_directories() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
+    fn test_services_desktop_entry_resolve_icon_path_in_uses_xdg_theme_directories() -> Result<()> {
+        // -- Setup & Fixtures
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root =
             std::env::temp_dir().join(format!("rshell-icon-test-{}-{unique}", std::process::id()));
         let icon_dir = root.join("icons/hicolor/48x48/apps");
-        fs::create_dir_all(&icon_dir).expect("create icon directory");
+        fs::create_dir_all(&icon_dir)?;
         let icon = icon_dir.join("org.example.App.png");
-        fs::write(&icon, b"fixture").expect("write icon");
+        fs::write(&icon, b"fixture")?;
 
+        // -- Exec
         let resolved = resolve_icon_path_in("org.example.App", std::slice::from_ref(&root), None);
-        fs::remove_dir_all(&root).expect("remove icon directory");
+        fs::remove_dir_all(&root)?;
+
+        // -- Check
         assert_eq!(resolved, Some(icon));
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    const SAMPLE: &str = "\
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Exec=firefox %u
+Icon=firefox
+Categories=Network;WebBrowser;
+Terminal=false
+";
+
+    fn sample_entry() -> Result<DesktopEntry> {
+        Ok(parse_desktop_file("firefox", SAMPLE).ok_or("Should parse the sample entry")?)
     }
 }
+
+// endregion: --- Tests

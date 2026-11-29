@@ -120,9 +120,44 @@ pub fn watch() -> async_channel::Receiver<NetworkStatus> {
     rx
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_network_read_primary_wifi_and_active_access_point_on_private_bus() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let _service = Builder::session()?
+            .name(SERVICE)?
+            .serve_at(ROOT, Manager)?
+            .serve_at(ACTIVE, ActiveConnection)?
+            .serve_at(DEVICE, Device)?
+            .serve_at(ACCESS_POINT, AccessPoint)?
+            .build()?;
+        let client = Connection::session()?;
+
+        // -- Exec
+        let status = read(&client)?;
+
+        // -- Check
+        assert_eq!(
+            status,
+            NetworkStatus::Connected {
+                name: "Fixture Wi-Fi".to_owned(),
+                kind: ConnectionKind::Wifi(Some(61)),
+            }
+        );
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
     const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
@@ -133,8 +168,8 @@ mod tests {
     #[zbus::interface(name = "org.freedesktop.NetworkManager")]
     impl Manager {
         #[zbus(property)]
-        fn primary_connection(&self) -> OwnedObjectPath {
-            ACTIVE.try_into().unwrap()
+        fn primary_connection(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+            Ok(OwnedObjectPath::try_from(ACTIVE).map_err(zbus::Error::from)?)
         }
     }
 
@@ -153,8 +188,10 @@ mod tests {
         }
 
         #[zbus(property)]
-        fn devices(&self) -> Vec<OwnedObjectPath> {
-            vec![DEVICE.try_into().unwrap()]
+        fn devices(&self) -> zbus::fdo::Result<Vec<OwnedObjectPath>> {
+            Ok(vec![
+                OwnedObjectPath::try_from(DEVICE).map_err(zbus::Error::from)?,
+            ])
         }
     }
 
@@ -163,8 +200,8 @@ mod tests {
     #[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
     impl Device {
         #[zbus(property)]
-        fn active_access_point(&self) -> OwnedObjectPath {
-            ACCESS_POINT.try_into().unwrap()
+        fn active_access_point(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+            Ok(OwnedObjectPath::try_from(ACCESS_POINT).map_err(zbus::Error::from)?)
         }
     }
 
@@ -177,31 +214,6 @@ mod tests {
             61
         }
     }
-
-    #[test]
-    #[ignore = "requires dbus-run-session"]
-    fn reads_primary_wifi_and_active_access_point_on_private_bus() {
-        let _service = Builder::session()
-            .unwrap()
-            .name(SERVICE)
-            .unwrap()
-            .serve_at(ROOT, Manager)
-            .unwrap()
-            .serve_at(ACTIVE, ActiveConnection)
-            .unwrap()
-            .serve_at(DEVICE, Device)
-            .unwrap()
-            .serve_at(ACCESS_POINT, AccessPoint)
-            .unwrap()
-            .build()
-            .unwrap();
-        let client = Connection::session().unwrap();
-        assert_eq!(
-            read(&client).unwrap(),
-            NetworkStatus::Connected {
-                name: "Fixture Wi-Fi".to_owned(),
-                kind: ConnectionKind::Wifi(Some(61)),
-            }
-        );
-    }
 }
+
+// endregion: --- Tests

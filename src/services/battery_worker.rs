@@ -55,11 +55,66 @@ fn publish(backend: &crate::services::battery::SharedBackend, res_tx: &Sender<Ba
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::services::battery::{BatteryBackend, BatteryReading};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn test_services_battery_worker_spawn_with_fixture_change_reaches_result() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(Some(BatteryReading {
+            percentage: 55,
+            charging: false,
+            discharging: true,
+        }));
+        let worker = BatteryWorker::spawn_with(backend.clone());
+
+        // -- Exec & Check
+        worker.cmd_tx.send(BatteryCommand::Read)?;
+        match recv_result(&worker)? {
+            BatteryResult::Reading(r) => assert_eq!(r.percentage, 55),
+            other => panic!("expected reading, got {other:?}"),
+        }
+
+        backend.set(Some(BatteryReading {
+            percentage: 80,
+            charging: true,
+            discharging: false,
+        }));
+        worker.cmd_tx.send(BatteryCommand::Read)?;
+        match recv_result(&worker)? {
+            BatteryResult::Reading(r) => {
+                assert_eq!(r.percentage, 80);
+                assert!(r.charging);
+            }
+            other => panic!("expected reading, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_battery_worker_spawn_with_no_battery_reports_unavailable() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::new(None);
+        let worker = BatteryWorker::spawn_with(backend);
+
+        // -- Exec
+        worker.cmd_tx.send(BatteryCommand::Read)?;
+
+        // -- Check
+        assert!(matches!(recv_result(&worker)?, BatteryResult::Unavailable));
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     struct FakeBackend {
         reading: Mutex<Option<BatteryReading>>,
@@ -73,57 +128,24 @@ mod tests {
         }
 
         fn set(&self, reading: Option<BatteryReading>) {
-            *self.reading.lock().unwrap() = reading;
+            *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = reading;
         }
     }
 
     impl BatteryBackend for FakeBackend {
         fn read(&self) -> Option<BatteryReading> {
-            self.reading.lock().unwrap().clone()
+            self.reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
         }
     }
 
-    fn recv_result(worker: &BatteryWorker) -> BatteryResult {
-        worker
+    fn recv_result(worker: &BatteryWorker) -> Result<BatteryResult> {
+        Ok(worker
             .result_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("worker result")
-    }
-
-    #[test]
-    fn fixture_change_reaches_worker_result() {
-        let backend = FakeBackend::new(Some(BatteryReading {
-            percentage: 55,
-            charging: false,
-            discharging: true,
-        }));
-        let worker = BatteryWorker::spawn_with(backend.clone());
-        worker.cmd_tx.send(BatteryCommand::Read).unwrap();
-        match recv_result(&worker) {
-            BatteryResult::Reading(r) => assert_eq!(r.percentage, 55),
-            other => panic!("expected reading, got {other:?}"),
-        }
-
-        backend.set(Some(BatteryReading {
-            percentage: 80,
-            charging: true,
-            discharging: false,
-        }));
-        worker.cmd_tx.send(BatteryCommand::Read).unwrap();
-        match recv_result(&worker) {
-            BatteryResult::Reading(r) => {
-                assert_eq!(r.percentage, 80);
-                assert!(r.charging);
-            }
-            other => panic!("expected reading, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn no_battery_reports_unavailable() {
-        let backend = FakeBackend::new(None);
-        let worker = BatteryWorker::spawn_with(backend);
-        worker.cmd_tx.send(BatteryCommand::Read).unwrap();
-        assert!(matches!(recv_result(&worker), BatteryResult::Unavailable));
+            .recv_timeout(std::time::Duration::from_secs(5))?)
     }
 }
+
+// endregion: --- Tests

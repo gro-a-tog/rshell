@@ -918,8 +918,12 @@ fn command_worker(
     }
 }
 
+// region:    --- Tests
+
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
@@ -927,6 +931,629 @@ mod tests {
         path::PathBuf,
         sync::mpsc,
     };
+
+    #[test]
+    fn test_services_session_switch_keyboard_layout_cycles_devices_and_confirms_main_layout()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+        assert!(matches!(recv(&updates)?, SessionUpdate::Connected { .. }));
+        let SessionUpdate::Snapshot {
+            session: session_id,
+            snapshot,
+        } = recv(&updates)?
+        else {
+            panic!("expected compositor snapshot");
+        };
+        assert_eq!(
+            snapshot
+                .keyboard_layout
+                .ok_or("Should have a keyboard layout")?
+                .layout,
+            "de"
+        );
+
+        // -- Exec
+        session.switch_keyboard_layout(session_id)?;
+
+        // -- Check
+        let SessionUpdate::KeyboardLayoutChanged { session, result } = recv(&updates)? else {
+            panic!("expected keyboard readback");
+        };
+        assert_eq!(session, session_id);
+        assert_eq!(result?.layout, "us");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_start_subscribes_then_snapshots_then_streams_events() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start()?;
+
+        // -- Exec
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        // -- Check
+        // The runtime subscribes before it takes the snapshot.
+        fixture.subscription()?;
+
+        let first = recv(&updates)?;
+        assert!(
+            matches!(first, SessionUpdate::Connected { .. }),
+            "{first:?}"
+        );
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            unreachable!()
+        };
+
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { session, snapshot } => {
+                assert_eq!(session, session_id);
+                assert_eq!(snapshot.workspaces.len(), 1);
+                assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
+        let requests = (0..5)
+            .map(|_| fixture.next_request())
+            .collect::<Result<Vec<_>>>()?;
+        assert!(requests.contains(&"j/workspaces".to_owned()));
+        assert!(requests.contains(&"j/monitors".to_owned()));
+        assert!(requests.contains(&"j/activewindow".to_owned()));
+
+        fixture.send_event("workspacev2>>3,3")?;
+        match recv(&updates)? {
+            SessionUpdate::Event {
+                session,
+                event: Event::WorkspaceActivated { id, name },
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(id, Some(3));
+                assert_eq!(name, "3");
+            }
+            other => panic!("expected a workspace event, got {other:?}"),
+        }
+
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(7), WorkspaceId::new(3))
+                .is_ok()
+        );
+        // The command worker reads the compositor version before it dispatches.
+        assert_eq!(fixture.next_request()?, "j/devices");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(fixture.next_request()?, "dispatch workspace 3");
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(7));
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_focus_workspace_lua_compositor_receives_lua_dispatcher() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start_with_version("0.57.2")?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        // The snapshot queries arrive before the version query.
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+
+        // -- Exec
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5))
+                .is_ok()
+        );
+
+        // -- Check
+        assert_eq!(fixture.next_request()?, "j/devices");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(
+            fixture.next_request()?,
+            "dispatch hl.dsp.focus({ workspace = 5 })"
+        );
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_focus_workspace_rejected_command_is_reported() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start_rejecting_commands()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+
+        // -- Exec
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(3), WorkspaceId::new(7))
+                .is_ok()
+        );
+
+        // -- Check
+        assert_eq!(fixture.next_request()?, "j/devices");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(fixture.next_request()?, "dispatch workspace 7");
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(
+                    result.map_err(|failure| failure.to_string()),
+                    Err("hyprland ipc protocol error: invalid workspace".to_owned())
+                );
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_focus_workspace_queued_after_disconnect_is_rejected() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+
+        fixture.disconnect_event_stream();
+        match recv(&updates)? {
+            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+
+        // -- Exec
+        assert!(
+            session
+                .focus_workspace(session_id, ActionId::new(4), WorkspaceId::new(8))
+                .is_ok()
+        );
+
+        // -- Check
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(4));
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+        let _ = fixture.requests.try_recv();
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_start_reports_unavailable_without_instance() -> Result<()> {
+        // -- Exec
+        let session = Session::start(SessionConfig { paths: None })?;
+        let updates = session.receiver();
+
+        // -- Check
+        match recv(&updates)? {
+            SessionUpdate::Disconnected {
+                reason, retrying, ..
+            } => {
+                assert!(reason.contains("HYPRLAND_INSTANCE_SIGNATURE"));
+                assert!(!retrying);
+            }
+            other => panic!("expected an unavailable status, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_reports_command_failure() -> Result<()> {
+        // -- Setup & Fixtures
+        let (command_tx, command_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current_session = Arc::new(AtomicU64::new(1));
+        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
+        thread::spawn(move || {
+            command_worker(
+                SessionConfig { paths: None },
+                command_rx,
+                update_tx,
+                stop,
+                current_session,
+                dispatch_syntax,
+            )
+        });
+
+        // -- Exec
+        command_tx.send_blocking(Command::FocusWorkspace {
+            session: 1,
+            action: ActionId::new(2),
+            workspace: WorkspaceId::new(4),
+        })?;
+
+        // -- Check
+        match update_rx.recv_blocking()? {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_activate_window_sends_legacy_dispatch_request() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+        let address = "0x55d1c3f0a2a0";
+
+        // -- Exec
+        assert!(
+            session
+                .activate_window(session_id, ActionId::new(11), address.to_owned(), false)
+                .is_ok()
+        );
+
+        // -- Check
+        assert_eq!(fixture.next_request()?, "j/devices");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(
+            fixture.next_request()?,
+            format!("dispatch focuswindow address:{address}")
+        );
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(11));
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_drag_resize_restores_size_before_window_moves() -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start_with_options("0.57.1", false, true)?;
+        let paths = fixture.paths();
+
+        // -- Exec & Check
+        let mut resized =
+            hyprland::DragResize::start(&paths, "0xabc")?.ok_or("Should start a drag resize")?;
+        assert_eq!(fixture.next_request()?, "j/clients");
+        resized.set_progress(0.5)?;
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.resize({ x = 610, y = 366, window = "address:0xabc" })"#
+        );
+        resized.set_progress(1.05)?;
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.resize({ x = 209, y = 125, window = "address:0xabc" })"#
+        );
+        resized.set_progress(1.0)?;
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" })"#
+        );
+
+        drop(resized);
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.resize({ x = 1000, y = 600, window = "address:0xabc" })"#
+        );
+
+        hyprland::move_window_to_workspace(&paths, "0xabc", 2, DispatchSyntax::Lua)?;
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.move({ workspace = "2", window = "address:0xabc", follow = false })"#
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_toggle_dock_window_hides_focused_and_restores_on_active_workspace()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start_with_options("0.57.1", false, true)?;
+        let paths = fixture.paths();
+        let syntax = DispatchSyntax::Lua;
+
+        // -- Exec & Check
+        assert_eq!(hyprland::focused_address_on_workspace(&paths, 2)?, None);
+        assert_eq!(fixture.next_request()?, "j/activewindow");
+        assert_eq!(
+            hyprland::focused_address_on_workspace(&paths, 1)?.as_deref(),
+            Some("0xabc")
+        );
+        assert_eq!(fixture.next_request()?, "j/activewindow");
+
+        hyprland::toggle_dock_window(&paths, "0xabc", syntax)?;
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(fixture.next_request()?, "j/activewindow");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.move({ workspace = "special:rshell-minimized", window = "address:0xabc", follow = false })"#
+        );
+
+        hyprland::toggle_dock_window(&paths, "0xabc", syntax)?;
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(fixture.next_request()?, "j/activeworkspace");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.move({ workspace = "1", window = "address:0xabc", follow = false })"#
+        );
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.focus({ window = "address:0xabc" })"#
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_activate_window_uses_lua_syntax_for_057() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start_with_version("0.57.2")?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+        let address = "0x55d1c3f0a2a0";
+
+        // -- Exec
+        assert!(
+            session
+                .activate_window(session_id, ActionId::new(12), address.to_owned(), false)
+                .is_ok()
+        );
+
+        // -- Check
+        assert_eq!(fixture.next_request()?, "j/devices");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(
+            fixture.next_request()?,
+            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
+        );
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert_eq!(result, Ok(()));
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_activate_window_rejected_after_disconnect() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut fixture = Fixture::start()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+
+        fixture.subscription()?;
+        let first = recv(&updates)?;
+        let SessionUpdate::Connected {
+            session: session_id,
+        } = first
+        else {
+            panic!("expected a connection, got {first:?}");
+        };
+        match recv(&updates)? {
+            SessionUpdate::Snapshot { .. } => {}
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        for _ in 0..5 {
+            fixture.next_request()?;
+        }
+
+        fixture.disconnect_event_stream();
+        match recv(&updates)? {
+            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+
+        // -- Exec
+        assert!(
+            session
+                .activate_window(
+                    session_id,
+                    ActionId::new(13),
+                    "0xdeadbeef".to_owned(),
+                    false
+                )
+                .is_ok()
+        );
+
+        // -- Check
+        match recv(&updates)? {
+            SessionUpdate::CommandFinished {
+                session,
+                action,
+                result,
+            } => {
+                assert_eq!(session, session_id);
+                assert_eq!(action, ActionId::new(13));
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+        let _ = fixture.requests.try_recv();
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_rejects_activate_window_without_instance() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let (command_tx, command_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current_session = Arc::new(AtomicU64::new(1));
+        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
+        thread::spawn(move || {
+            command_worker(
+                SessionConfig { paths: None },
+                command_rx,
+                update_tx,
+                stop,
+                current_session,
+                dispatch_syntax,
+            )
+        });
+
+        // -- Exec
+        command_tx.send_blocking(Command::ActivateWindow {
+            session: 1,
+            action: ActionId::new(14),
+            address: "0x55d1c3f0a2a0".to_owned(),
+            toggle_dock: false,
+        })?;
+
+        // -- Check
+        match update_rx.recv_blocking()? {
+            SessionUpdate::CommandFinished { result, .. } => {
+                assert!(result.is_err());
+            }
+            other => panic!("expected a command result, got {other:?}"),
+        }
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     const WORKSPACES: &str = r#"[{"id":1,"name":"1","monitor":"WAYLAND-1","windows":0}]"#;
     const MONITORS: &str = r#"[{"id":0,"name":"WAYLAND-1","focused":true,"x":0,"y":0,"width":1280,"height":720,"scale":1,"activeWorkspace":{"id":1}}]"#;
@@ -946,19 +1573,23 @@ mod tests {
     }
 
     impl Fixture {
-        fn start() -> Self {
+        fn start() -> Result<Self> {
             Self::start_with_options("0.56.1", false, false)
         }
 
-        fn start_with_version(version: &str) -> Self {
+        fn start_with_version(version: &str) -> Result<Self> {
             Self::start_with_options(version, false, false)
         }
 
-        fn start_rejecting_commands() -> Self {
+        fn start_rejecting_commands() -> Result<Self> {
             Self::start_with_options("0.56.1", true, false)
         }
 
-        fn start_with_options(version: &str, reject_commands: bool, has_dock_window: bool) -> Self {
+        fn start_with_options(
+            version: &str,
+            reject_commands: bool,
+            has_dock_window: bool,
+        ) -> Result<Self> {
             // Unix socket paths are short. Keep the fixture root short too.
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
@@ -967,12 +1598,10 @@ mod tests {
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
             let base = root.join("hypr").join("fixture");
-            std::fs::create_dir_all(&base).expect("create fixture directory");
+            std::fs::create_dir_all(&base)?;
 
-            let event_listener =
-                UnixListener::bind(base.join(".socket2.sock")).expect("bind event socket");
-            let command_listener =
-                UnixListener::bind(base.join(".socket.sock")).expect("bind command socket");
+            let event_listener = UnixListener::bind(base.join(".socket2.sock"))?;
+            let command_listener = UnixListener::bind(base.join(".socket.sock"))?;
 
             let stop = Arc::new(AtomicBool::new(false));
             let (accepted_tx, accepted_rx) = mpsc::channel();
@@ -1004,8 +1633,12 @@ mod tests {
                             continue;
                         };
                         let mut request = String::new();
-                        let mut reader =
-                            BufReader::new(connection.try_clone().expect("clone connection"));
+                        // A failed clone stops the fixture, so the test's next
+                        // request times out.
+                        let Ok(read_half) = connection.try_clone() else {
+                            return;
+                        };
+                        let mut reader = BufReader::new(read_half);
                         let _ = reader.read_line(&mut request);
                         let request = request.trim().to_owned();
                         let _ = request_tx.send(request.clone());
@@ -1074,13 +1707,13 @@ mod tests {
                 });
             }
 
-            Self {
+            Ok(Self {
                 root,
                 requests: request_rx,
                 accepted: accepted_rx,
                 event_stream: None,
                 stop,
-            }
+            })
         }
 
         fn paths(&self) -> SocketPaths {
@@ -1088,29 +1721,23 @@ mod tests {
         }
 
         /// Wait until the runtime subscribed to the event stream.
-        fn subscription(&mut self) -> &mut UnixStream {
-            if self.event_stream.is_none() {
-                let stream = self
-                    .accepted
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("runtime subscribed to the event stream");
-                self.event_stream = Some(stream);
-            }
-            self.event_stream.as_mut().expect("event stream")
+        fn subscription(&mut self) -> Result<&mut UnixStream> {
+            let stream = match self.event_stream.take() {
+                Some(stream) => stream,
+                None => self.accepted.recv_timeout(Duration::from_secs(5))?,
+            };
+            Ok(self.event_stream.insert(stream))
         }
 
-        fn send_event(&mut self, line: &str) {
-            let stream = self.subscription();
-            stream
-                .write_all(format!("{line}\n").as_bytes())
-                .expect("write event");
-            stream.flush().expect("flush event");
+        fn send_event(&mut self, line: &str) -> Result<()> {
+            let stream = self.subscription()?;
+            stream.write_all(format!("{line}\n").as_bytes())?;
+            stream.flush()?;
+            Ok(())
         }
 
-        fn next_request(&self) -> String {
-            self.requests
-                .recv_timeout(Duration::from_secs(5))
-                .expect("fixture received a request")
+        fn next_request(&self) -> Result<String> {
+            Ok(self.requests.recv_timeout(Duration::from_secs(5))?)
         }
 
         /// Close the live event stream and remove its path so the runtime
@@ -1128,563 +1755,9 @@ mod tests {
         }
     }
 
-    fn recv(receiver: &Receiver<SessionUpdate>) -> SessionUpdate {
-        receiver.recv_blocking().expect("runtime update")
-    }
-
-    #[test]
-    fn keyboard_switch_cycles_devices_and_confirms_main_layout() {
-        let fixture = Fixture::start();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-        assert!(matches!(recv(&updates), SessionUpdate::Connected { .. }));
-        let SessionUpdate::Snapshot {
-            session: session_id,
-            snapshot,
-        } = recv(&updates)
-        else {
-            panic!("expected compositor snapshot");
-        };
-        assert_eq!(snapshot.keyboard_layout.unwrap().layout, "de");
-        session
-            .switch_keyboard_layout(session_id)
-            .expect("queue keyboard switch");
-        let SessionUpdate::KeyboardLayoutChanged { session, result } = recv(&updates) else {
-            panic!("expected keyboard readback");
-        };
-        assert_eq!(session, session_id);
-        assert_eq!(result.unwrap().layout, "us");
-    }
-
-    #[test]
-    fn runtime_subscribes_then_snapshots_then_streams_events() {
-        let mut fixture = Fixture::start();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        // The runtime subscribes before it takes the snapshot.
-        fixture.subscription();
-
-        let first = recv(&updates);
-        assert!(
-            matches!(first, SessionUpdate::Connected { .. }),
-            "{first:?}"
-        );
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            unreachable!()
-        };
-
-        match recv(&updates) {
-            SessionUpdate::Snapshot { session, snapshot } => {
-                assert_eq!(session, session_id);
-                assert_eq!(snapshot.workspaces.len(), 1);
-                assert_eq!(snapshot.monitors[0].name, "WAYLAND-1");
-            }
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-
-        let requests: Vec<_> = (0..5).map(|_| fixture.next_request()).collect();
-        assert!(requests.contains(&"j/workspaces".to_owned()));
-        assert!(requests.contains(&"j/monitors".to_owned()));
-        assert!(requests.contains(&"j/activewindow".to_owned()));
-
-        fixture.send_event("workspacev2>>3,3");
-        match recv(&updates) {
-            SessionUpdate::Event {
-                session,
-                event: Event::WorkspaceActivated { id, name },
-            } => {
-                assert_eq!(session, session_id);
-                assert_eq!(id, Some(3));
-                assert_eq!(name, "3");
-            }
-            other => panic!("expected a workspace event, got {other:?}"),
-        }
-
-        assert!(
-            session
-                .focus_workspace(session_id, ActionId::new(7), WorkspaceId::new(3))
-                .is_ok()
-        );
-        // The command worker reads the compositor version before it dispatches.
-        assert_eq!(fixture.next_request(), "j/devices");
-        assert_eq!(fixture.next_request(), "j/version");
-        assert_eq!(fixture.next_request(), "dispatch workspace 3");
-        match recv(&updates) {
-            SessionUpdate::CommandFinished {
-                session,
-                action,
-                result,
-            } => {
-                assert_eq!(session, session_id);
-                assert_eq!(action, ActionId::new(7));
-                assert_eq!(result, Ok(()));
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_lua_compositor_receives_the_lua_dispatcher() {
-        let mut fixture = Fixture::start_with_version("0.57.2");
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        // The snapshot queries arrive before the version query.
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        assert!(
-            session
-                .focus_workspace(session_id, ActionId::new(9), WorkspaceId::new(5))
-                .is_ok()
-        );
-        assert_eq!(fixture.next_request(), "j/devices");
-        assert_eq!(fixture.next_request(), "j/version");
-        assert_eq!(
-            fixture.next_request(),
-            "dispatch hl.dsp.focus({ workspace = 5 })"
-        );
-        match recv(&updates) {
-            SessionUpdate::CommandFinished { result, .. } => {
-                assert_eq!(result, Ok(()));
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_rejected_compositor_command_is_reported() {
-        let mut fixture = Fixture::start_rejecting_commands();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        assert!(
-            session
-                .focus_workspace(session_id, ActionId::new(3), WorkspaceId::new(7))
-                .is_ok()
-        );
-        assert_eq!(fixture.next_request(), "j/devices");
-        assert_eq!(fixture.next_request(), "j/version");
-        assert_eq!(fixture.next_request(), "dispatch workspace 7");
-        match recv(&updates) {
-            SessionUpdate::CommandFinished { result, .. } => {
-                assert_eq!(
-                    result.map_err(|failure| failure.to_string()),
-                    Err("hyprland ipc protocol error: invalid workspace".to_owned())
-                );
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_command_queued_after_a_disconnect_is_rejected() {
-        let mut fixture = Fixture::start();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        fixture.disconnect_event_stream();
-        match recv(&updates) {
-            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
-            other => panic!("expected a disconnect, got {other:?}"),
-        }
-
-        assert!(
-            session
-                .focus_workspace(session_id, ActionId::new(4), WorkspaceId::new(8))
-                .is_ok()
-        );
-        match recv(&updates) {
-            SessionUpdate::CommandFinished {
-                session,
-                action,
-                result,
-            } => {
-                assert_eq!(session, session_id);
-                assert_eq!(action, ActionId::new(4));
-                assert!(result.is_err());
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-        let _ = fixture.requests.try_recv();
-    }
-
-    #[test]
-    fn runtime_reports_unavailable_without_an_instance() {
-        let session = Session::start(SessionConfig { paths: None }).unwrap();
-        let updates = session.receiver();
-        match recv(&updates) {
-            SessionUpdate::Disconnected {
-                reason, retrying, ..
-            } => {
-                assert!(reason.contains("HYPRLAND_INSTANCE_SIGNATURE"));
-                assert!(!retrying);
-            }
-            other => panic!("expected an unavailable status, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn command_failure_is_reported() {
-        let (command_tx, command_rx) = unbounded();
-        let (update_tx, update_rx) = unbounded();
-        let stop = Arc::new(AtomicBool::new(false));
-        let current_session = Arc::new(AtomicU64::new(1));
-        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
-            command_worker(
-                SessionConfig { paths: None },
-                command_rx,
-                update_tx,
-                stop,
-                current_session,
-                dispatch_syntax,
-            )
-        });
-
-        command_tx
-            .send_blocking(Command::FocusWorkspace {
-                session: 1,
-                action: ActionId::new(2),
-                workspace: WorkspaceId::new(4),
-            })
-            .unwrap();
-
-        match update_rx.recv_blocking().unwrap() {
-            SessionUpdate::CommandFinished { result, .. } => {
-                assert!(result.is_err());
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn activate_window_sends_legacy_dispatch_request() {
-        let mut fixture = Fixture::start();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        let address = "0x55d1c3f0a2a0";
-        assert!(
-            session
-                .activate_window(session_id, ActionId::new(11), address.to_owned(), false)
-                .is_ok()
-        );
-        assert_eq!(fixture.next_request(), "j/devices");
-        assert_eq!(fixture.next_request(), "j/version");
-        assert_eq!(
-            fixture.next_request(),
-            format!("dispatch focuswindow address:{address}")
-        );
-        match recv(&updates) {
-            SessionUpdate::CommandFinished {
-                session,
-                action,
-                result,
-            } => {
-                assert_eq!(session, session_id);
-                assert_eq!(action, ActionId::new(11));
-                assert_eq!(result, Ok(()));
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn drag_resize_restores_size_before_the_window_moves() {
-        let fixture = Fixture::start_with_options("0.57.1", false, true);
-        let paths = fixture.paths();
-        let mut resized = hyprland::DragResize::start(&paths, "0xabc")
-            .unwrap()
-            .unwrap();
-        assert_eq!(fixture.next_request(), "j/clients");
-        resized.set_progress(0.5).unwrap();
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.resize({ x = 610, y = 366, window = "address:0xabc" })"#
-        );
-        resized.set_progress(1.05).unwrap();
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.resize({ x = 209, y = 125, window = "address:0xabc" })"#
-        );
-        resized.set_progress(1.0).unwrap();
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" })"#
-        );
-
-        drop(resized);
-        assert_eq!(fixture.next_request(), "j/clients");
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.resize({ x = 1000, y = 600, window = "address:0xabc" })"#
-        );
-
-        hyprland::move_window_to_workspace(&paths, "0xabc", 2, DispatchSyntax::Lua).unwrap();
-        assert_eq!(fixture.next_request(), "j/clients");
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.move({ workspace = "2", window = "address:0xabc", follow = false })"#
-        );
-    }
-
-    #[test]
-    fn dock_hides_the_focused_window_and_restores_it_on_the_active_workspace() {
-        let fixture = Fixture::start_with_options("0.57.1", false, true);
-        let paths = fixture.paths();
-        let syntax = DispatchSyntax::Lua;
-
-        assert_eq!(
-            hyprland::focused_address_on_workspace(&paths, 2).unwrap(),
-            None
-        );
-        assert_eq!(fixture.next_request(), "j/activewindow");
-        assert_eq!(
-            hyprland::focused_address_on_workspace(&paths, 1)
-                .unwrap()
-                .as_deref(),
-            Some("0xabc")
-        );
-        assert_eq!(fixture.next_request(), "j/activewindow");
-
-        hyprland::toggle_dock_window(&paths, "0xabc", syntax).unwrap();
-        assert_eq!(fixture.next_request(), "j/clients");
-        assert_eq!(fixture.next_request(), "j/activewindow");
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.move({ workspace = "special:rshell-minimized", window = "address:0xabc", follow = false })"#
-        );
-
-        hyprland::toggle_dock_window(&paths, "0xabc", syntax).unwrap();
-        assert_eq!(fixture.next_request(), "j/clients");
-        assert_eq!(fixture.next_request(), "j/activeworkspace");
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.window.move({ workspace = "1", window = "address:0xabc", follow = false })"#
-        );
-        assert_eq!(
-            fixture.next_request(),
-            r#"dispatch hl.dsp.focus({ window = "address:0xabc" })"#
-        );
-    }
-
-    #[test]
-    fn activate_window_uses_lua_syntax_for_057() {
-        let mut fixture = Fixture::start_with_version("0.57.2");
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        let address = "0x55d1c3f0a2a0";
-        assert!(
-            session
-                .activate_window(session_id, ActionId::new(12), address.to_owned(), false)
-                .is_ok()
-        );
-        assert_eq!(fixture.next_request(), "j/devices");
-        assert_eq!(fixture.next_request(), "j/version");
-        assert_eq!(
-            fixture.next_request(),
-            format!("dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")
-        );
-        match recv(&updates) {
-            SessionUpdate::CommandFinished { result, .. } => {
-                assert_eq!(result, Ok(()));
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn activate_window_rejected_after_disconnect() {
-        let mut fixture = Fixture::start();
-        let session = Session::start(SessionConfig {
-            paths: Some(fixture.paths()),
-        })
-        .unwrap();
-        let updates = session.receiver();
-
-        fixture.subscription();
-        let first = recv(&updates);
-        let SessionUpdate::Connected {
-            session: session_id,
-        } = first
-        else {
-            panic!("expected a connection, got {first:?}");
-        };
-        match recv(&updates) {
-            SessionUpdate::Snapshot { .. } => {}
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
-        for _ in 0..5 {
-            fixture.next_request();
-        }
-
-        fixture.disconnect_event_stream();
-        match recv(&updates) {
-            SessionUpdate::Disconnected { session, .. } => assert_eq!(session, session_id),
-            other => panic!("expected a disconnect, got {other:?}"),
-        }
-
-        assert!(
-            session
-                .activate_window(
-                    session_id,
-                    ActionId::new(13),
-                    "0xdeadbeef".to_owned(),
-                    false
-                )
-                .is_ok()
-        );
-        match recv(&updates) {
-            SessionUpdate::CommandFinished {
-                session,
-                action,
-                result,
-            } => {
-                assert_eq!(session, session_id);
-                assert_eq!(action, ActionId::new(13));
-                assert!(result.is_err());
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
-        let _ = fixture.requests.try_recv();
-    }
-
-    #[test]
-    fn activate_window_rejected_without_an_instance() {
-        let (command_tx, command_rx) = unbounded();
-        let (update_tx, update_rx) = unbounded();
-        let stop = Arc::new(AtomicBool::new(false));
-        let current_session = Arc::new(AtomicU64::new(1));
-        let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
-            command_worker(
-                SessionConfig { paths: None },
-                command_rx,
-                update_tx,
-                stop,
-                current_session,
-                dispatch_syntax,
-            )
-        });
-
-        command_tx
-            .send_blocking(Command::ActivateWindow {
-                session: 1,
-                action: ActionId::new(14),
-                address: "0x55d1c3f0a2a0".to_owned(),
-                toggle_dock: false,
-            })
-            .unwrap();
-
-        match update_rx.recv_blocking().unwrap() {
-            SessionUpdate::CommandFinished { result, .. } => {
-                assert!(result.is_err());
-            }
-            other => panic!("expected a command result, got {other:?}"),
-        }
+    fn recv(receiver: &Receiver<SessionUpdate>) -> Result<SessionUpdate> {
+        Ok(receiver.recv_blocking()?)
     }
 }
+
+// endregion: --- Tests
