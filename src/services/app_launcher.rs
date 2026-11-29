@@ -605,7 +605,7 @@ mod tests {
     fn test_services_app_launcher_spawn_with_launches_known_entry() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let backend = FakeBackend::new();
+        let backend = Arc::new(FakeBackend::default());
         let worker = LauncherWorker::spawn_with(catalog, backend.clone())?;
 
         // -- Exec
@@ -638,7 +638,7 @@ mod tests {
     fn test_services_app_launcher_spawn_with_reports_unknown_entry() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::new())?;
+        let worker = LauncherWorker::spawn_with(catalog, Arc::new(FakeBackend::default()))?;
 
         // -- Exec
         worker.cmd_tx.send(LauncherCommand::Launch {
@@ -717,19 +717,13 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct FakeBackend {
         launched: Mutex<Vec<(String, Vec<String>)>>,
         fail: bool,
     }
 
     impl FakeBackend {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                launched: Mutex::new(Vec::new()),
-                fail: false,
-            })
-        }
-
         fn failing() -> Arc<Self> {
             Arc::new(Self {
                 launched: Mutex::new(Vec::new()),

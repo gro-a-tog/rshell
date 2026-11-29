@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn test_services_mpris_read_metadata_from_backend() -> Result<()> {
         // -- Setup & Fixtures
-        let backend = FakeBackend::new();
+        let backend = Arc::new(FakeBackend::default());
         *backend.info.lock().map_err(|err| err.to_string())? = Some(MediaInfo {
             player: "org.mpris.MediaPlayer2.fixture".to_owned(),
             status: MediaStatus::Playing,
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn test_services_mpris_play_pause_reaches_backend() -> Result<()> {
         // -- Setup & Fixtures
-        let backend = FakeBackend::new();
+        let backend = Arc::new(FakeBackend::default());
 
         // -- Exec
         play_pause(&*backend, "org.mpris.MediaPlayer2.fixture")?;
@@ -233,20 +233,11 @@ mod tests {
 
     // -- Test Support
 
+    #[derive(Default)]
     struct FakeBackend {
         players: Mutex<Vec<String>>,
         info: Mutex<Option<MediaInfo>>,
         play_pauses: Mutex<Vec<String>>,
-    }
-
-    impl FakeBackend {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                players: Mutex::new(Vec::new()),
-                info: Mutex::new(None),
-                play_pauses: Mutex::new(Vec::new()),
-            })
-        }
     }
 
     impl MprisBackend for FakeBackend {
