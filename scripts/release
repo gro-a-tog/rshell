@@ -2,30 +2,79 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+usage() {
+    echo "usage: scripts/release [--check | --dry-run]" >&2
+    echo "  --check    fail unless Cargo.toml has a version higher than every released tag" >&2
+    echo "  --dry-run  show what publishing would do" >&2
+    echo "Set RELEASE_REMOTE to the remote of the main repository (default: origin)." >&2
+    exit 2
+}
+
+mode=publish
+case "${1:-}" in
+    "") ;;
+    --check) mode=check ;;
+    --dry-run) mode=dry-run ;;
+    *) usage ;;
+esac
+[ "$#" -le 1 ] || usage
+
 remote=${RELEASE_REMOTE:-origin}
-dry_run=false
-if [ "${1:-}" = "--dry-run" ]; then
-    dry_run=true
+version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
+if ! printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "error: cannot read a MAJOR.MINOR.PATCH version from the [package] table of Cargo.toml (got \"$version\")." >&2
+    exit 1
 fi
-
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 tag="v$version"
-repo=$(git remote get-url "$remote" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
 
-git fetch --quiet --tags "$remote"
-if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
-    echo "$tag already exists."
-elif [ "$dry_run" = true ]; then
-    echo "would tag $(git rev-parse --short HEAD) as $tag and push it to $remote"
-else
-    git tag --annotate "$tag" --message "rshell $version"
-    git push "$remote" "$tag"
+if [ "$mode" = check ]; then
+    latest=$(git ls-remote --tags --refs "$remote" 'v*' | sed 's#.*refs/tags/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+    if [ -n "$latest" ] && { [ "$latest" = "$version" ] || [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; }; then
+        echo "error: Cargo.toml has $version, but v$latest is already released." >&2
+        echo "Set the next version in Cargo.toml as AGENTS.md describes, then run cargo update -p rshell --offline." >&2
+        exit 1
+    fi
+    echo "$version is a new release (latest released: ${latest:-none})."
+    exit 0
 fi
 
-if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-    echo "The $tag release page already exists."
-elif [ "$dry_run" = true ]; then
-    echo "would publish the $tag release page on $repo"
+head=$(git rev-parse HEAD)
+git fetch --quiet "$remote" main
+if ! git merge-base --is-ancestor "$head" "$remote/main"; then
+    echo "error: HEAD ($(git rev-parse --short HEAD)) is not on $remote/main. Release only commits that landed on main." >&2
+    exit 1
+fi
+
+repo=$(git remote get-url "$remote" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
+remote_commit=$(git ls-remote --tags "$remote" "refs/tags/$tag^{}" | cut -f1)
+if [ -n "$remote_commit" ] && [ "$remote_commit" != "$head" ]; then
+    echo "error: $tag is already released at $(printf '%.7s' "$remote_commit"). Set a new version in Cargo.toml for this release." >&2
+    exit 1
+elif [ -n "$remote_commit" ]; then
+    echo "$tag already marks this commit on $remote."
 else
-    gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag
+    local_commit=$(git rev-parse --quiet --verify "refs/tags/$tag^{commit}" || true)
+    if [ -n "$local_commit" ] && [ "$local_commit" != "$head" ]; then
+        echo "error: the local tag $tag marks $(printf '%.7s' "$local_commit"), not HEAD. Delete it with git tag -d $tag." >&2
+        exit 1
+    fi
+    if [ "$mode" = dry-run ]; then
+        echo "would tag $(git rev-parse --short HEAD) as $tag and push it to $remote"
+    else
+        [ -n "$local_commit" ] || git tag --annotate "$tag" --message "rshell $version"
+        git push "$remote" "refs/tags/$tag"
+    fi
+fi
+
+if page=$(gh api "repos/$repo/releases/tags/$tag" --jq .html_url 2>&1); then
+    echo "The $tag release page already exists: $page"
+elif printf '%s\n' "$page" | grep -q 'HTTP 404'; then
+    if [ "$mode" = dry-run ]; then
+        echo "would publish the $tag release page on $repo"
+    else
+        gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag
+    fi
+else
+    echo "error: cannot check the $tag release page on $repo: $page" >&2
+    exit 1
 fi
