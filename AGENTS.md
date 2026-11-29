@@ -2,8 +2,11 @@
 
 ## Version increments
 
-- Increment the rshell version once per completed implementation commit. Skip version increments for documentation-only and repository-instruction changes.
-- Keep the patch number between 0 and 9. If it is less than 9, add 1 to it. If it is 9, add 1 to the minor number and reset the patch number to 0. For example, `0.1.8` becomes `0.1.9`, then `0.2.0`.
+- Increment the rshell version once per completed implementation commit, following Semantic Versioning (<https://semver.org>). Skip version increments for documentation-only and repository-instruction changes.
+- rshell's public interface is its command line, the command socket protocol, the configuration file format, and the behavior people see. Pick the increment by what the commit does to that interface:
+  - A new feature, or while the major number is 0 a breaking change, increments the minor number and resets the patch number to 0. For example, `0.1.6` becomes `0.2.0`.
+  - A fix or an internal change increments the patch number, which has no upper limit. For example, `0.2.9` becomes `0.2.10`.
+  - From `1.0.0` on, a breaking change increments the major number and resets the other two.
 - Keep the rshell version in `Cargo.toml`, the `rshell` package entry in `Cargo.lock`, and the Nix package definition in `flake.nix` in sync.
 
 ## Rust conventions
