@@ -1,0 +1,41 @@
+# Notifications
+
+rshell is the session's notification server. When an application posts a notification, a toast with the app name, summary, body, and a close button appears under the right end of the bar for five seconds, and the notification joins the history. When the application closes the notification, the toast goes away.
+
+## Sub-features
+
+- `notify-server` owns `org.freedesktop.Notifications` and identifies itself as `rshell`.
+- `notify-toast` shows a toast for a new notification.
+- `notify-app-close` removes the toast when the application calls `CloseNotification`.
+- `notify-expire` removes the toast after five seconds.
+- `notify-history` lists past notifications with unread state in the history panel. Unreachable with this harness.
+- `notify-dismiss` dismisses a toast or history entry with its close button. Unreachable with this harness.
+
+## How to get to it (user POV)
+
+- Any application posts a notification over D-Bus. `notify-send` is the simplest such application.
+- Open notification history from the bar's notification button.
+- Click the toast's close button.
+
+## Driving it with verify-rshell
+
+Preconditions:
+
+- A fresh run from the baseline, and `V doctor` prints no `FAIL`. Doctor already checks that rshell owns `org.freedesktop.Notifications`.
+- No toast is showing: `V run -- hyprctl -j layers` lists no `rshell-notification-toast`.
+
+- **Server identity.** Run `V run -- gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.GetServerInformation`. Exit code `0` and stdout `('rshell', 'rshell', '0.1', '1.2')`.
+- **Post.** Run `V run -- notify-send -p -a verify-rshell "Build finished" "rshell verification toast"`. Exit code `0`, and stdout is the new notification ID, such as `1`.
+- **Toast shown.** Run `V wait-layer rshell-notification-toast`, then `V shot notify-toast --settle rshell-notification-toast`. The layer is 352x132 at 916,44. The screenshot shows `verify-rshell`, `Build finished`, `rshell verification toast`, and a close button.
+- **App closes it.** Post a second notification with `V run -- notify-send -p -a verify-rshell "Second notice" "closed by the app"` and note the printed ID. Run `V wait-layer rshell-notification-toast`, then right away run `V run -- gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.CloseNotification <ID>`. Exit code `0` and stdout `()`. Then `V wait-layer rshell-notification-toast --absent --timeout 2` reports 0 layer surfaces, well inside the five-second expiry.
+- **Expiry.** Post a third notification and leave it alone. `V wait-layer rshell-notification-toast --absent --timeout 8` reports 0 layer surfaces about five seconds after the toast mapped.
+- **Proof.** Keep `notify-toast.png`, its `layers.json`, and the `.run.txt` files for each step. The `notify-send` files carry the IDs, and the `gdbus` files carry the replies.
+- **History and dismiss.** Report these as unreachable. Both need a click.
+
+## Gotchas
+
+- The toast also expires on its own after five seconds. Close-path proof only counts when the toast disappears within about two seconds of `CloseNotification`.
+- Opening Settings, the system menu, or notification history closes the toast.
+- A toast appears only while rshell has a live compositor session. If doctor fails its Hyprland checks, no toast appears even though `Notify` still returns an ID.
+- `notify-send` without `-p` prints nothing, so pass `-p` when a later step needs the ID.
+- The private bus has no other notification daemon, so nothing can take the name from rshell. Never run these commands outside `V run`, because the host bus has its own notification server.
