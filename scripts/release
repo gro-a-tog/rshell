@@ -1,0 +1,34 @@
+#!/bin/sh
+# Publishes the version in Cargo.toml as a release: the tag vX.Y.Z and its
+# GitHub Release page. CI runs it after every push to main. Locally, preview
+# with --dry-run and set RELEASE_REMOTE to the remote of the main repository.
+set -eu
+cd "$(dirname "$0")/.."
+
+remote=${RELEASE_REMOTE:-origin}
+dry_run=false
+if [ "${1:-}" = "--dry-run" ]; then
+    dry_run=true
+fi
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+tag="v$version"
+repo=$(git remote get-url "$remote" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
+
+git fetch --quiet --tags "$remote"
+if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+    echo "$tag already exists."
+elif [ "$dry_run" = true ]; then
+    echo "would tag $(git rev-parse --short HEAD) as $tag and push it to $remote"
+else
+    git tag --annotate "$tag" --message "rshell $version"
+    git push "$remote" "$tag"
+fi
+
+if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+    echo "The $tag release page already exists."
+elif [ "$dry_run" = true ]; then
+    echo "would publish the $tag release page on $repo"
+else
+    gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag
+fi
