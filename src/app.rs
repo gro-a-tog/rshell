@@ -715,38 +715,7 @@ impl ShellApp {
                     // Poll the shell configuration runtime (non-blocking).
                     shell.poll_shell_config_result(cx);
                     // Poll volume worker (non-blocking).
-                    if let Some(worker) = &shell.volume_worker {
-                        while let Ok(result) = worker.result_rx.try_recv() {
-                            let adjusted = matches!(&result, crate::services::volume_worker::VolumeResult::Adjusted(_));
-                            match result {
-                                crate::services::volume_worker::VolumeResult::Reading(r)
-                                | crate::services::volume_worker::VolumeResult::Adjusted(r) => {
-                                    let pct = r.percentage();
-                                    let changed = shell.device_state.volumes().next()
-                                        .is_some_and(|volume| volume.volume != pct || volume.is_muted() != r.muted);
-                                    shell
-                                        .device_state
-                                        .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
-                                    shell
-                                        .device_state
-                                        .set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
-                                    if adjusted || changed {
-                                        shell.control_feedback.show_volume(std::time::Instant::now());
-                                    }
-                                    shell.volume_error = None;
-                                    cx.notify();
-                                }
-                                crate::services::volume_worker::VolumeResult::Error(e) => {
-                                    shell.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
-                                    shell.volume_error = Some(e.clone());
-                                    shell.failure_history
-                                        .record("Read or adjust volume", e.clone());
-                                    shell.osd.set(format!("Volume error: {e}"));
-                                    cx.notify();
-                                }
-                            }
-                        }
-                    }
+                    shell.poll_volume_results(cx);
                     // Poll tray worker (non-blocking).
                     if let Some(worker) = &shell.tray_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
@@ -1747,6 +1716,54 @@ impl ShellApp {
                     delta: steps.saturating_mul(10),
                 },
             );
+        }
+    }
+
+    /// Apply every result the volume worker has published since the last poll.
+    fn poll_volume_results(&mut self, cx: &mut Context<Self>) {
+        let Some(worker) = &self.volume_worker else {
+            return;
+        };
+        while let Ok(result) = worker.result_rx.try_recv() {
+            let adjusted = matches!(
+                &result,
+                crate::services::volume_worker::VolumeResult::Adjusted(_)
+            );
+            match result {
+                crate::services::volume_worker::VolumeResult::Reading(r)
+                | crate::services::volume_worker::VolumeResult::Adjusted(r) => {
+                    let pct = r.percentage();
+                    let changed =
+                        self.device_state.volumes().next().is_some_and(|volume| {
+                            volume.volume != pct || volume.is_muted() != r.muted
+                        });
+                    self.device_state
+                        .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
+                    self.device_state.set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
+                    if adjusted || changed {
+                        self.control_feedback.show_volume(std::time::Instant::now());
+                    }
+                    self.volume_error = None;
+                    cx.notify();
+                }
+                // The volume indicator and Diagnostics show this state. The
+                // worker reports it on every poll, so it never reaches the OSD.
+                crate::services::volume_worker::VolumeResult::Unavailable(error) => {
+                    let message = error.to_string();
+                    self.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
+                    self.failure_history
+                        .record("Read or adjust volume", message.clone());
+                    self.volume_error = Some(message);
+                    cx.notify();
+                }
+                // The backend's own output stays in Diagnostics.
+                crate::services::volume_worker::VolumeResult::AdjustFailed(error) => {
+                    self.failure_history
+                        .record("Read or adjust volume", error.to_string());
+                    self.osd.set("Volume error");
+                    cx.notify();
+                }
+            }
         }
     }
 
