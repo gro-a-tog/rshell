@@ -56,14 +56,18 @@ nix run
 
 ## Offline checks
 
-Run the local Rust checks:
+Run every enforced check. CI runs the same script:
 
 ```console
-cargo fmt --all -- --check
-cargo clippy --locked --offline --all-targets -- -D warnings
-cargo test --locked --offline
-dbus-run-session -- cargo test --locked --offline -- --ignored
-cargo build --locked --offline
+scripts/check
+```
+
+It runs `cargo fmt`, `cargo clippy` with warnings as errors, `cargo test`, the limit on `Result<_, String>`, and `nix flake check` when Nix is installed. Fetch crates once with `cargo fetch --locked` before the first offline run.
+
+The session-bus tests need a private D-Bus session:
+
+```console
+dbus-run-session -- cargo test --locked --offline -- --ignored --test-threads=1
 ```
 
 ## Optional integrations
