@@ -7,7 +7,7 @@
   - A new feature, or while the major number is 0 a breaking change, increments the minor number and resets the patch number to 0. For example, `0.1.6` becomes `0.2.0`.
   - A fix or an internal change increments the patch number, which has no upper limit. For example, `0.2.9` becomes `0.2.10`.
   - From `1.0.0` on, a breaking change increments the major number and resets the other two.
-- Keep the rshell version in `Cargo.toml`, the `rshell` package entry in `Cargo.lock`, and the Nix package definition in `flake.nix` in sync.
+- Change the version only in the `[package]` table of `Cargo.toml`. `flake.nix` reads it from there, and running `cargo update -p rshell --offline` (or any build without `--locked`) updates `Cargo.lock`. Builds with `--locked` fail while `Cargo.lock` is stale.
 
 ## Rust conventions
 
