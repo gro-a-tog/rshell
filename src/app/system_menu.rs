@@ -266,7 +266,7 @@ impl ShellApp {
             self.hide_overview(cx);
         }
 
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.system_menu_request = Some(request.clone());
         self.system_menu_entry = Some(entry);
         let shell = cx.entity();

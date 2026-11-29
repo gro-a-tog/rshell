@@ -78,7 +78,7 @@ fn resolve_dispatch_syntax(paths: &SocketPaths, known: &AtomicU8) -> DispatchSyn
     }
 
     let syntax = match hyprland::compositor_version(paths) {
-        Ok(version) => DispatchSyntax::for_version(&version),
+        Ok(version) => DispatchSyntax::from_version(&version),
         Err(_) => DispatchSyntax::Legacy,
     };
     let _ = known.compare_exchange(
@@ -97,28 +97,33 @@ pub enum SessionUpdate {
     Connected {
         session: u64,
     },
+
     /// The first confirmed picture of the new connection.
     Snapshot {
         session: u64,
         snapshot: Snapshot,
     },
+
     /// One compositor event that followed the snapshot.
     Event {
         session: u64,
         event: Event,
     },
+
     /// The connection ended. `retrying` says whether another attempt follows.
     Disconnected {
         session: u64,
         reason: String,
         retrying: bool,
     },
+
     /// A typed command finished, successfully or not.
     CommandFinished {
         session: u64,
         action: ActionId,
         result: Result<(), Failure>,
     },
+
     /// The confirmed main keyboard layout after a switch attempt.
     KeyboardLayoutChanged {
         session: u64,
@@ -142,6 +147,7 @@ pub enum SessionUpdate {
         session: u64,
         reason: String,
     },
+
     /// A refreshed monitor snapshot, or the reason the refresh failed.
     MonitorSnapshot {
         session: u64,
@@ -1078,7 +1084,7 @@ mod tests {
         }
 
         fn paths(&self) -> SocketPaths {
-            SocketPaths::for_instance(&self.root, "fixture")
+            SocketPaths::new(&self.root, "fixture")
         }
 
         /// Wait until the runtime subscribed to the event stream.

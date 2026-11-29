@@ -199,7 +199,7 @@ pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>)> {
 fn session_action(action: SessionAction) -> Result<()> {
     let paths = SocketPaths::from_env().ok_or("Hyprland session unavailable")?;
     let version = hyprland::compositor_version(&paths)?;
-    let command = match (action, DispatchSyntax::for_version(&version)) {
+    let command = match (action, DispatchSyntax::from_version(&version)) {
         (SessionAction::Lock, DispatchSyntax::Lua) => "dispatch hl.dsp.exec_cmd(\"hyprlock\")",
         (SessionAction::Lock, DispatchSyntax::Legacy) => "dispatch exec hyprlock",
         (SessionAction::LogOut, DispatchSyntax::Lua) => "dispatch hl.dsp.exit()",

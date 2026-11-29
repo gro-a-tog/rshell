@@ -20,10 +20,13 @@ pub struct DockApp {
     /// The desktop entry id when the class maps to an entry. Otherwise the
     /// window class.
     pub key: String,
+
     /// The shown name. It is the entry name or the window class.
     pub name: String,
+
     /// The desktop entry id, when one is known.
     pub desktop_entry: Option<String>,
+
     /// The running windows of this application.
     pub windows: Vec<DockWindow>,
 }
@@ -46,6 +49,7 @@ impl DockApp {
 pub struct CompositorWindow {
     /// The window class that the compositor reports.
     pub class: String,
+
     /// The compositor window address.
     pub address: String,
 }

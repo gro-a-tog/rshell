@@ -85,13 +85,15 @@ struct DeferredWindowRequest {
     active: Rc<Cell<bool>>,
 }
 
-impl DeferredWindowRequest {
-    fn new() -> Self {
+impl Default for DeferredWindowRequest {
+    fn default() -> Self {
         Self {
             active: Rc::new(Cell::new(true)),
         }
     }
+}
 
+impl DeferredWindowRequest {
     fn is_active(&self) -> bool {
         self.active.get()
     }
@@ -166,20 +168,27 @@ pub struct ShellApp {
     system_menu_entry: Option<system_menu::MenuEntry>,
     system_menu_request: Option<DeferredWindowRequest>,
     system_scroll: system_menu::SystemScroll,
+
     /// The optional Wayland clipboard selection worker.
     clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
+
     /// Bounded clipboard entries kept only in memory.
     clipboard_history: crate::services::clipboard_history::ClipboardHistory,
+
     /// Current clipboard service status.
     clipboard_status: crate::services::clipboard_history::ClipboardStatus,
+
     /// Whether a worker clear is waiting for its ordered acknowledgement.
     clipboard_clear_pending: bool,
+
     /// The clipboard history window, when it is open.
     clipboard_window: Option<AnyWindowHandle>,
     clipboard_entity: Option<Entity<ClipboardHistoryView>>,
+
     /// The pending clipboard history window request, if any.
     clipboard_window_request: Option<DeferredWindowRequest>,
     wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
+
     /// The latest user wallpaper request. Save results use its generation to
     /// avoid clearing the status of a newer request.
     wallpaper_user_apply_generation: Option<u64>,
@@ -211,31 +220,40 @@ pub struct ShellApp {
         std::sync::Arc<gpui_kit::RenderImage>,
     >,
     tray_worker: Option<crate::services::tray_worker::TrayWorker>,
+
     /// Runtime status of the StatusNotifierWatcher registration.
     tray_status: crate::services::diagnostics::RuntimeStatus,
     tray_dock: crate::services::tray_dock_state::TrayDockState,
+
     /// The desktop entries that the shell can launch.
     app_catalog: crate::services::app_launcher::AppCatalog,
+
     /// Whether the launcher worker has published its desktop-entry catalog.
     launcher_catalog_loaded: bool,
+
     /// The serialized launcher worker. It owns the catalog and starts apps.
     launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
     next_launch_id: u64,
     pending_picker_launch: Option<u64>,
+
     /// The launcher window, when it is open.
     launcher_window: Option<AnyWindowHandle>,
     launcher_entity: Option<Entity<LauncherView>>,
+
     /// The pending launcher window request, if any.
     launcher_window_request: Option<DeferredWindowRequest>,
+
     /// The running applications, grouped for the dock.
     dock_apps: Vec<crate::services::dock::DockApp>,
     dock_window: Option<AnyWindowHandle>,
     dock_request: Option<DeferredWindowRequest>,
     dock_target: Option<(DisplayId, u32, dock::Surface, bool)>,
     dock_reveal: dock::EdgeReveal,
+
     /// The accepted shell configuration. It owns the appearance preferences and
     /// the bar layout choices.
     shell_config: crate::services::shell_config::ShellConfig,
+
     /// The runtime that persists configuration updates off the UI thread.
     shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
@@ -246,18 +264,23 @@ pub struct ShellApp {
     toast_request: Option<DeferredWindowRequest>,
     notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     notification_server_thread: Option<std::thread::JoinHandle<()>>,
+
     /// Runtime status of the notification service.
     notification_status:
         std::sync::Arc<std::sync::Mutex<crate::services::diagnostics::RuntimeStatus>>,
+
     /// The last volume service error.
     volume_error: Option<String>,
+
     /// Whether the battery service confirmed that no battery is available.
     battery_unavailable: bool,
+
     /// Bounded history of failed user actions.
     failure_history: crate::services::diagnostics::FailureHistory,
     notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
     >,
+
     /// Capture instance counter, incremented on every capture start or
     /// retarget. The poller captures this value at spawn time and rejects
     /// frames and statuses from replaced workers.
@@ -267,11 +290,13 @@ pub struct ShellApp {
     workspace_drag: workspace_drag::WorkspaceDrag,
     drag_elasticity: u8,
     bar_target: Option<BarTarget>,
+
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces: std::collections::BTreeMap<
         String,
         (AnyWindowHandle, Entity<BackgroundSurface>, WallpaperOutput),
     >,
+
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
     wallpaper_border_queued: bool,
@@ -280,6 +305,7 @@ pub struct ShellApp {
     monitor_refresh_in_flight: bool,
     monitor_refresh_needed: bool,
     preferred_output: Option<String>,
+
     /// Whether this state runs without compositor-backed runtime surfaces.
     offline_mode: bool,
     _display_subscription: Option<Subscription>,
@@ -558,7 +584,7 @@ impl ShellApp {
                 let status = shell.notification_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 let handle = std::thread::spawn(move || {
-                    match crate::services::dbus_notification::NotificationServer::with_coordinator(
+                    match crate::services::dbus_notification::NotificationServer::from_coordinator(
                         coord,
                     ) {
                         Ok(server) => {
@@ -715,7 +741,7 @@ impl ShellApp {
                                     shell.volume_error = Some(e.clone());
                                     shell.failure_history
                                         .record("Read or adjust volume", e.clone());
-                                    shell.osd.set(format!("Volume error: {}", e));
+                                    shell.osd.set(format!("Volume error: {e}"));
                                     cx.notify();
                                 }
                             }
@@ -913,7 +939,7 @@ impl ShellApp {
                                 ) => {
                                     shell.failure_history
                                         .record("Control media playback", error.clone());
-                                    shell.osd.set(format!("Media error: {}", error));
+                                    shell.osd.set(format!("Media error: {error}"));
                                     cx.notify();
                                 }
                             }
@@ -964,7 +990,7 @@ impl ShellApp {
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
                                     shell.failure_history
                                         .record("Adjust screen brightness", e.clone());
-                                    shell.osd.set(format!("Brightness error: {}", e));
+                                    shell.osd.set(format!("Brightness error: {e}"));
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Output { name, value } => {
@@ -1076,7 +1102,7 @@ impl ShellApp {
     #[cfg(test)]
     fn new_for_test(cx: &mut Context<Self>, config_path: std::path::PathBuf) -> Self {
         let shell_config = crate::services::shell_config::ShellConfig::default();
-        let shell_config_runtime = crate::services::shell_config::ShellConfigRuntime::with_path(
+        let shell_config_runtime = crate::services::shell_config::ShellConfigRuntime::from_path(
             shell_config.clone(),
             config_path,
         );
@@ -1120,13 +1146,13 @@ impl ShellApp {
 
         Self {
             tokens,
-            coordinator: Coordinator::new(),
+            coordinator: Coordinator::default(),
             session,
             status: ConnectionStatus::Connecting,
             availability: SessionAvailability::default(),
             generation: SessionGeneration::INITIAL,
             clock,
-            overview: OverviewConfirmedState::new(),
+            overview: OverviewConfirmedState::default(),
             capture_controller: None,
             overview_panel: None,
             overview_panel_entity: None,
@@ -1156,7 +1182,7 @@ impl ShellApp {
             display_brightness: Default::default(),
             keyboard_layout: None,
             keyboard_switch_pending: false,
-            device_state: crate::services::device_state::DeviceServiceState::new(),
+            device_state: crate::services::device_state::DeviceServiceState::default(),
             network_status: crate::services::network::NetworkStatus::default(),
             weather: None,
             sensors: Default::default(),
@@ -1175,7 +1201,7 @@ impl ShellApp {
             tray_menu_request: 0,
             tray_images: Default::default(),
             tray_status: crate::services::diagnostics::RuntimeStatus::Pending,
-            tray_dock: crate::services::tray_dock_state::TrayDockState::new(),
+            tray_dock: crate::services::tray_dock_state::TrayDockState::default(),
             app_catalog: crate::services::app_launcher::AppCatalog::default(),
             launcher_catalog_loaded: false,
             launcher_worker: None,
@@ -1204,9 +1230,9 @@ impl ShellApp {
             )),
             volume_error: None,
             battery_unavailable: false,
-            failure_history: crate::services::diagnostics::FailureHistory::new(),
+            failure_history: crate::services::diagnostics::FailureHistory::default(),
             notification_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::services::notification_state::NotificationCoordinator::new(),
+                crate::services::notification_state::NotificationCoordinator::default(),
             )),
             capture_instance: 0,
             bar_window: None,
@@ -1574,7 +1600,7 @@ impl ShellApp {
         }
         self.close_system_menu(cx);
         self.close_clipboard_history(cx);
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.clipboard_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let mut options = WindowOptions {
@@ -2404,7 +2430,7 @@ impl ShellApp {
         }
         self.close_system_menu(cx);
         self.close_launcher(cx);
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.launcher_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let mut options = WindowOptions {
@@ -2674,7 +2700,7 @@ impl ShellApp {
             self.close_clipboard_history(cx);
         }
         self.close_system_menu(cx);
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.overview_window_request = Some(request.clone());
         let shell_entity = cx.entity();
         let display_id = self.focused_display_id(cx);
@@ -4276,6 +4302,7 @@ pub struct ClipboardHistoryView {
     tokens: crate::theme::Tokens,
     selected_index: usize,
     focus_handle: FocusHandle,
+
     /// Keeps the keyboard interception alive while the window is open.
     _key_subscription: Subscription,
 }
@@ -4538,6 +4565,7 @@ pub struct LauncherView {
     query: String,
     selected_id: Option<String>,
     scroll: gpui_kit::UniformListScrollHandle,
+
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
 }

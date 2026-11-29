@@ -8,13 +8,15 @@
 use wayland_client;
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::*;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::*;
+use wayland_scanner::generate_client_code;
 
 mod __interfaces {
     use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::*;
     use wayland_protocols_wlr::foreign_toplevel::v1::client::__interfaces::*;
+    use wayland_scanner::generate_interfaces;
 
-    wayland_scanner::generate_interfaces!("protocols/hyprland-toplevel-mapping-v1.xml");
+    generate_interfaces!("protocols/hyprland-toplevel-mapping-v1.xml");
 }
 
 use self::__interfaces::*;
-wayland_scanner::generate_client_code!("protocols/hyprland-toplevel-mapping-v1.xml");
+generate_client_code!("protocols/hyprland-toplevel-mapping-v1.xml");

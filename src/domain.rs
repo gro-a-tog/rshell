@@ -339,10 +339,6 @@ impl Default for ShellState {
 }
 
 impl ShellState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn session(&self) -> SessionGeneration {
         self.session
     }
@@ -670,7 +666,7 @@ mod tests {
 
     #[test]
     fn removing_an_output_removes_its_windows_without_a_new_session() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
 
@@ -694,7 +690,7 @@ mod tests {
 
     #[test]
     fn removing_a_workspace_clears_its_windows_and_float_owner() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let workspace = Workspace::new(WorkspaceId::new(1), 1);
         state.add_workspace(workspace.clone());
         state.add_window(Window::new(
@@ -714,7 +710,7 @@ mod tests {
 
     #[test]
     fn reset_for_new_session_advances_the_generation_and_drops_compositor_state() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let output = Output::new(OutputIdentity::new("output-a"));
         state.add_output(output.clone());
         let workspace = Workspace::new(WorkspaceId::new(1), 1);

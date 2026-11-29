@@ -13,12 +13,16 @@ pub const MAX_CLIPBOARD_ENTRY_BYTES: usize = 256 * 1024;
 pub enum ClipboardStatus {
     /// The user has not enabled clipboard history.
     Disabled,
+
     /// The compositor clipboard worker is starting.
     Starting,
+
     /// The compositor clipboard worker is available.
     Ready,
+
     /// The compositor does not expose the required clipboard protocol.
     Unavailable(String),
+
     /// The worker remains available, but one clipboard transfer failed.
     TransferFailed(String),
 }

@@ -44,10 +44,10 @@ impl SocketPaths {
         if signature.is_empty() {
             return None;
         }
-        Some(Self::for_instance(Path::new(&runtime_dir), &signature))
+        Some(Self::new(Path::new(&runtime_dir), &signature))
     }
 
-    pub fn for_instance(runtime_dir: &Path, signature: &str) -> Self {
+    pub fn new(runtime_dir: &Path, signature: &str) -> Self {
         let base = runtime_dir.join("hypr").join(signature);
         Self {
             command: base.join(".socket.sock"),
@@ -144,8 +144,10 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 struct RawKeyboardDevice {
     name: String,
+
     #[serde(default)]
     main: bool,
+
     #[serde(default, rename = "activeKeymap", alias = "active_keymap")]
     active_keymap: Option<String>,
     layout: Option<String>,
@@ -510,6 +512,7 @@ pub enum Event {
     ActiveWindow {
         address: Option<String>,
     },
+
     /// The legacy focused-window event. It carries the class and the title.
     ActiveWindowLegacy {
         class: String,
@@ -543,6 +546,7 @@ pub enum Event {
     MonitorRemoved {
         name: String,
     },
+
     /// The compositor configuration changed. Monitor geometry may have changed.
     ConfigReloaded,
     WorkspaceDragStarted {
@@ -753,13 +757,14 @@ pub fn parse_event(line: &str) -> Option<Event> {
 pub enum DispatchSyntax {
     /// Hyprland before 0.57: `dispatch workspace 3`.
     Legacy,
+
     /// Hyprland 0.57 and newer: `dispatch hl.dsp.focus({ workspace = 3 })`.
     Lua,
 }
 
 impl DispatchSyntax {
     /// Pick the syntax for a reported version such as `0.57.2`.
-    pub fn for_version(version: &str) -> Self {
+    pub fn from_version(version: &str) -> Self {
         let mut parts = version.trim().split('.');
         let major = parts.next().and_then(|part| part.parse::<u32>().ok());
         let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
@@ -1066,6 +1071,7 @@ struct RawVersion {
 struct RawWorkspace {
     #[serde(default)]
     id: i64,
+
     #[serde(default)]
     name: String,
 }
@@ -1075,18 +1081,25 @@ struct RawWorkspace {
 struct RawMonitor {
     #[serde(default)]
     id: i64,
+
     #[serde(default)]
     name: String,
+
     #[serde(default)]
     focused: bool,
+
     #[serde(default)]
     x: i64,
+
     #[serde(default)]
     y: i64,
+
     #[serde(default)]
     width: i64,
+
     #[serde(default)]
     height: i64,
+
     #[serde(default = "default_scale")]
     scale: f64,
 }
@@ -1099,6 +1112,7 @@ fn default_scale() -> f64 {
 struct RawWorkspaceId {
     #[serde(default)]
     id: i64,
+
     #[serde(default)]
     name: String,
 }
@@ -1108,18 +1122,25 @@ struct RawWorkspaceId {
 struct RawClient {
     #[serde(default)]
     at: [i64; 2],
+
     #[serde(default)]
     size: [i64; 2],
+
     #[serde(default)]
     address: String,
+
     #[serde(default)]
     title: String,
+
     #[serde(default)]
     class: String,
+
     #[serde(default)]
     workspace: Option<RawWorkspaceId>,
+
     #[serde(default)]
     monitor: Option<i64>,
+
     #[serde(default)]
     floating: bool,
 }
@@ -1309,7 +1330,7 @@ mod tests {
         use std::os::unix::net::UnixListener;
 
         let root = std::env::temp_dir().join(format!("rshell-border-test-{}", std::process::id()));
-        let paths = SocketPaths::for_instance(&root, "fixture");
+        let paths = SocketPaths::new(&root, "fixture");
         std::fs::create_dir_all(paths.command().parent().unwrap()).unwrap();
         let server = UnixListener::bind(paths.command()).unwrap();
         let thread = std::thread::spawn(move || {
@@ -1347,7 +1368,7 @@ mod tests {
             }
         });
         let mut lease = None;
-        let accent = crate::theme::Color::opaque(200, 100, 50);
+        let accent = crate::theme::Color::from_rgb(200, 100, 50);
         update_wallpaper_borders(&paths, Some(accent), &mut lease).unwrap();
         assert!(lease.is_some());
         update_wallpaper_borders(&paths, None, &mut lease).unwrap();
@@ -1518,7 +1539,7 @@ mod tests {
 
     #[test]
     fn socket_paths_follow_the_instance_signature() {
-        let paths = SocketPaths::for_instance(Path::new("/run/user/1000"), "abc_123");
+        let paths = SocketPaths::new(Path::new("/run/user/1000"), "abc_123");
         assert_eq!(
             paths.command(),
             Path::new("/run/user/1000/hypr/abc_123/.socket.sock")
@@ -1532,14 +1553,14 @@ mod tests {
     #[test]
     fn dispatch_syntax_follows_the_compositor_version() {
         assert_eq!(
-            DispatchSyntax::for_version("0.56.1"),
+            DispatchSyntax::from_version("0.56.1"),
             DispatchSyntax::Legacy
         );
-        assert_eq!(DispatchSyntax::for_version("0.57.2"), DispatchSyntax::Lua);
-        assert_eq!(DispatchSyntax::for_version("0.60.0"), DispatchSyntax::Lua);
-        assert_eq!(DispatchSyntax::for_version("1.0.0"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::from_version("0.57.2"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::from_version("0.60.0"), DispatchSyntax::Lua);
+        assert_eq!(DispatchSyntax::from_version("1.0.0"), DispatchSyntax::Lua);
         assert_eq!(
-            DispatchSyntax::for_version("not a version"),
+            DispatchSyntax::from_version("not a version"),
             DispatchSyntax::Legacy
         );
     }

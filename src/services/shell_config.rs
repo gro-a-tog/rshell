@@ -36,10 +36,13 @@ pub enum DateDisplay {
 pub struct AppearanceSettings {
     /// Replace translucent glass with solid tints.
     pub reduced_transparency: bool,
+
     /// Use solid surfaces with strong edges.
     pub high_contrast: bool,
+
     /// Keep the tint but ask the compositor for no blur.
     pub power_saver: bool,
+
     /// Suppress non-essential motion.
     pub reduced_motion: bool,
     pub wallpaper_accent: bool,
@@ -75,8 +78,10 @@ impl AppearanceSettings {
 pub struct ShellSettings {
     pub clock_format: ClockFormat,
     pub date_display: DateDisplay,
+
     /// The preferred output for the bar. Empty means automatic placement.
     pub bar_output: Option<String>,
+
     /// The number of dock applications that the bar shows.
     pub dock_max_items: u32,
     pub dock_pins: Vec<String>,
@@ -89,11 +94,13 @@ pub struct ShellSettings {
     pub show_tray: bool,
     pub show_dock: bool,
     pub show_launcher: bool,
+
     /// Keep a bounded clipboard history in memory and show its shell entry point.
     pub clipboard_history: bool,
     pub show_weather: bool,
     pub show_lock_keys: bool,
     pub dock_edge_reveal: bool,
+
     // Accept settings written by older versions.
     #[serde(rename = "night_light_schedule", skip_serializing)]
     _night_light_schedule: bool,
@@ -210,6 +217,7 @@ pub fn load() -> ShellConfig {
 pub enum ConfigResult {
     /// The configuration was validated, saved, and accepted.
     Accepted(ShellConfig),
+
     /// The configuration was rejected.
     Rejected(String),
 }
@@ -231,11 +239,12 @@ impl ShellConfigRuntime {
     ///
     /// The updates are saved to the XDG config directory.
     pub fn new(settings: ShellConfig) -> Self {
-        Self::with_path(settings, config_path())
+        Self::from_path(settings, config_path())
     }
 
     /// Build the runtime with an explicit save path. Fixture tests use this.
-    pub fn with_path(settings: ShellConfig, path: PathBuf) -> Self {
+    pub fn from_path(settings: ShellConfig, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
         let (work_tx, work_rx) = mpsc::channel::<(u64, ShellConfig)>();
         let (result_tx, result_rx) = mpsc::channel::<(u64, ConfigResult)>();
         std::thread::spawn(move || {
@@ -346,7 +355,7 @@ mod tests {
         config.shell.dock_pins.push("org.example.Editor".to_owned());
 
         let path = temp_path("dock-favorites");
-        let mut runtime = ShellConfigRuntime::with_path(ShellConfig::default(), path.clone());
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone());
         let mut invalid = config.clone();
         invalid
             .shell
@@ -470,7 +479,7 @@ mod tests {
     #[test]
     fn the_runtime_rejects_an_invalid_update() {
         let mut runtime =
-            ShellConfigRuntime::with_path(ShellConfig::default(), temp_path("runtime-invalid"));
+            ShellConfigRuntime::from_path(ShellConfig::default(), temp_path("runtime-invalid"));
         let mut config = ShellConfig::default();
         config.shell.dock_max_items = 0;
         assert!(runtime.apply(config).is_err());
@@ -479,7 +488,7 @@ mod tests {
     #[test]
     fn the_runtime_accepts_a_valid_update() {
         let path = temp_path("runtime-valid");
-        let mut runtime = ShellConfigRuntime::with_path(ShellConfig::default(), path.clone());
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone());
         let mut config = ShellConfig::default();
         config.shell.show_tray = false;
         let generation = runtime.apply(config).expect("apply config");
@@ -508,7 +517,7 @@ mod tests {
         // A directory in place of the file makes the save fail.
         let path = dir.join("shell.json");
         std::fs::create_dir_all(&path).expect("create directory in place of the file");
-        let mut runtime = ShellConfigRuntime::with_path(ShellConfig::default(), path);
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path);
         let mut config = ShellConfig::default();
         config.shell.show_dock = false;
         runtime.apply(config).expect("apply config");

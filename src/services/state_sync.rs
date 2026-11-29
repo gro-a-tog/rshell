@@ -16,8 +16,10 @@ pub enum ConnectionStatus {
     /// The first connection attempt is in progress.
     #[default]
     Connecting,
+
     /// A snapshot and the event stream are live.
     Connected,
+
     /// No usable connection. `retrying` says whether the runtime keeps trying.
     Unavailable { reason: String, retrying: bool },
 }
@@ -416,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_monitor_snapshot_removes_outputs_and_updates_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         state.add_output(Output::new(OutputIdentity::new("DP-2")));
 
@@ -438,7 +440,7 @@ mod tests {
 
     #[test]
     fn snapshot_replaces_state_and_selects_confirmed_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         assert_eq!(state.output_count(), 1);
@@ -461,7 +463,7 @@ mod tests {
 
     #[test]
     fn snapshot_replaces_previous_compositor_state() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         let mut empty = snapshot();
@@ -479,7 +481,7 @@ mod tests {
 
     #[test]
     fn special_workspaces_are_not_inserted() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         let mut snapshot = snapshot();
         snapshot.workspaces.push(SnapshotWorkspace {
             id: -99,
@@ -491,7 +493,7 @@ mod tests {
 
     #[test]
     fn workspace_activation_updates_selection_from_events() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -516,7 +518,7 @@ mod tests {
             snapshot.workspaces[1].name = name.to_owned();
             snapshot.clients[0].workspace = Some(5);
             snapshot.active_workspace = Some(5);
-            let mut state = ShellState::new();
+            let mut state = ShellState::default();
             apply_snapshot(&mut state, &snapshot);
             assert!(state.toggle_float(old_id));
 
@@ -542,7 +544,7 @@ mod tests {
         snapshot.workspaces[1].name = "3".to_owned();
         snapshot.clients[0].workspace = Some(3);
         snapshot.active_workspace = Some(3);
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot);
         let event = crate::services::hyprland::parse_event("changeworkspaceid>>5,3").unwrap();
 
@@ -566,7 +568,7 @@ mod tests {
 
     #[test]
     fn workspace_create_and_destroy_events_change_the_strip() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -589,7 +591,7 @@ mod tests {
 
     #[test]
     fn window_title_and_focus_follow_events() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
 
         apply_event(
@@ -621,7 +623,7 @@ mod tests {
 
     #[test]
     fn closing_the_focused_window_clears_focus() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -635,7 +637,7 @@ mod tests {
 
     #[test]
     fn open_window_event_adds_a_real_window() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -653,7 +655,7 @@ mod tests {
 
     #[test]
     fn monitor_removal_drops_its_windows() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_snapshot(&mut state, &snapshot());
         apply_event(
             &mut state,
@@ -667,7 +669,7 @@ mod tests {
 
     #[test]
     fn unknown_workspace_names_do_not_create_objects() {
-        let mut state = ShellState::new();
+        let mut state = ShellState::default();
         apply_event(
             &mut state,
             &Event::WorkspaceActivated {

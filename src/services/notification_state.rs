@@ -28,8 +28,10 @@ pub struct TrackedNotification {
     pub notification: Notification,
     pub unread: bool,
     pub close_reason: Option<CloseReason>,
+
     /// Version changes whenever the notification is replaced.
     pub version: u64,
+
     /// Optional expiry deadline for this version.
     pub expiry: Option<NotificationExpiry>,
 }
@@ -56,10 +58,6 @@ pub struct NotificationServerState {
 }
 
 impl NotificationServerState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn tracked_count(&self) -> usize {
         self.tracked.len()
     }
@@ -261,12 +259,6 @@ pub struct NotificationCoordinator {
 }
 
 impl NotificationCoordinator {
-    pub fn new() -> Self {
-        Self {
-            state: NotificationServerState::new(),
-        }
-    }
-
     pub fn state(&self) -> &NotificationServerState {
         &self.state
     }
@@ -288,7 +280,7 @@ mod tests {
 
     #[test]
     fn upsert_inserts_and_replaces_by_identity() {
-        let mut state = NotificationServerState::new();
+        let mut state = NotificationServerState::default();
         let id = NotificationId::new("app", 1);
         let n = Notification::new(id.clone(), "App", "One", "");
         state.upsert(id.clone(), n);
@@ -303,7 +295,7 @@ mod tests {
 
     #[test]
     fn close_records_reason_and_decrements() {
-        let mut state = NotificationServerState::new();
+        let mut state = NotificationServerState::default();
         let id = NotificationId::new("app", 1);
         state.upsert(id.clone(), Notification::new(id.clone(), "App", "One", ""));
         assert!(state.close(&id, CloseReason::DismissedByUser));

@@ -75,7 +75,7 @@ impl ShellApp {
     }
 
     fn open_notification_toast(&mut self, cx: &mut Context<Self>) {
-        let request = DeferredWindowRequest::new();
+        let request = DeferredWindowRequest::default();
         self.toast_request = Some(request.clone());
         let shell = cx.entity();
         let options = WindowOptions {

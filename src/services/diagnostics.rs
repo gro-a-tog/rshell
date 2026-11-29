@@ -17,12 +17,16 @@ pub const MAX_RECENT_FAILURES: usize = 20;
 pub enum Availability {
     /// The service is starting or has not produced a result yet.
     Pending,
+
     /// The service is available.
     Ready,
+
     /// The user disabled the feature.
     Disabled,
+
     /// The service works with a reduced capability or a failed transfer.
     Degraded,
+
     /// The service cannot run in the current environment.
     Unavailable,
 }
@@ -45,8 +49,10 @@ impl Availability {
 pub enum RuntimeStatus {
     /// The service is starting.
     Pending,
+
     /// The service started and is usable.
     Ready,
+
     /// The service could not start.
     Unavailable(String),
 }
@@ -58,6 +64,7 @@ pub struct OutputReport {
     pub focused: bool,
     pub carries_bar: bool,
     pub logical_width: Option<u32>,
+
     /// The output belongs to an older or incomplete compositor session.
     pub stale: bool,
 }
@@ -101,10 +108,6 @@ pub struct FailureHistory {
 }
 
 impl FailureHistory {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Record a failed action.
     pub fn record(&mut self, action: impl Into<String>, message: impl Into<String>) {
         let action = action.into();
@@ -188,7 +191,7 @@ mod tests {
 
     #[test]
     fn failure_history_keeps_the_newest_entries_first() {
-        let mut history = FailureHistory::new();
+        let mut history = FailureHistory::default();
         history.record("First", "one");
         history.record("Second", "two");
 
@@ -200,7 +203,7 @@ mod tests {
 
     #[test]
     fn failure_history_is_bounded() {
-        let mut history = FailureHistory::new();
+        let mut history = FailureHistory::default();
         for index in 0..(MAX_RECENT_FAILURES + 5) {
             history.record(format!("Action {index}"), "failed");
         }
@@ -213,7 +216,7 @@ mod tests {
 
     #[test]
     fn repeated_failures_do_not_fill_the_history() {
-        let mut history = FailureHistory::new();
+        let mut history = FailureHistory::default();
         history.record("Read volume", "no sink");
         history.record("Read volume", "no sink");
         history.record("Read volume", "no sink");

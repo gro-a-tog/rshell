@@ -11,15 +11,17 @@ use wayland_client::{
 mod protocol {
     use wayland_client;
     use wayland_client::protocol::*;
+    use wayland_scanner::generate_client_code;
 
     mod __interfaces {
         use wayland_client::protocol::__interfaces::*;
+        use wayland_scanner::generate_interfaces;
 
-        wayland_scanner::generate_interfaces!("protocols/hyprland-ctm-control-v1.xml");
+        generate_interfaces!("protocols/hyprland-ctm-control-v1.xml");
     }
 
     use self::__interfaces::*;
-    wayland_scanner::generate_client_code!("protocols/hyprland-ctm-control-v1.xml");
+    generate_client_code!("protocols/hyprland-ctm-control-v1.xml");
 }
 
 use protocol::hyprland_ctm_control_manager_v1::{self as ctm, HyprlandCtmControlManagerV1};

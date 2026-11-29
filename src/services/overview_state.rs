@@ -17,12 +17,6 @@ pub struct OverviewConfirmedState {
 }
 
 impl OverviewConfirmedState {
-    pub fn new() -> Self {
-        Self {
-            state: OverviewState::Hidden,
-        }
-    }
-
     pub fn is_visible(&self) -> bool {
         matches!(self.state, OverviewState::Visible)
     }
@@ -42,7 +36,7 @@ mod tests {
 
     #[test]
     fn overview_show_hide_toggles_visibility() {
-        let mut state = OverviewConfirmedState::new();
+        let mut state = OverviewConfirmedState::default();
         assert!(!state.is_visible());
         state.set_visible(true);
         assert!(state.is_visible());

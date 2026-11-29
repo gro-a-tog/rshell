@@ -18,21 +18,28 @@ pub struct DesktopEntry {
     pub name: String,
     pub exec: String,
     pub icon: Option<String>,
+
     /// The resolved icon file, when the icon theme contains one.
     pub icon_path: Option<PathBuf>,
+
     /// The desktop file that owns this entry.
     pub desktop_file: Option<PathBuf>,
     pub terminal: bool,
     pub no_display: bool,
     pub hidden: bool,
+
     /// The window class that the entry owns.
     pub startup_wm_class: Option<String>,
+
     /// Search keywords for the launcher.
     pub keywords: Vec<String>,
+
     /// Desktop environments that may show this entry.
     pub only_show_in: Vec<String>,
+
     /// Desktop environments that must not show this entry.
     pub not_show_in: Vec<String>,
+
     /// An executable that must exist before the entry can be shown.
     pub try_exec: Option<String>,
 }

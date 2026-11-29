@@ -24,12 +24,16 @@ pub(super) struct SettingsPanel {
     interval_state: Entity<gpui_kit::component::input::InputState>,
     dock_limit_state: Entity<gpui_kit::component::input::InputState>,
     bar_output_state: Entity<gpui_kit::component::input::InputState>,
+
     /// The pending wallpaper fit.
     wallpaper_fit: crate::services::wallpaper::WallpaperFit,
+
     /// The pending slideshow shuffle setting.
     wallpaper_shuffle: bool,
+
     /// The pending appearance settings.
     pub(super) appearance: crate::services::shell_config::AppearanceSettings,
+
     /// The pending shell settings.
     shell_settings: crate::services::shell_config::ShellSettings,
     pub(super) status: Option<String>,

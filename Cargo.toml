@@ -33,9 +33,17 @@ unused_imports = "forbid"
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+collapsible_if = "deny"
 dbg_macro = "deny"
+derivable_impls = "deny"
 expect_used = "deny"
+manual_pattern_char_comparison = "deny"
+new_without_default = "deny"
+ref_patterns = "deny"
+should_implement_trait = "deny"
+uninlined_format_args = "deny"
 unwrap_used = "deny"
+wrong_self_convention = "deny"
 
 [dev-dependencies]
 gpui-test-support = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }

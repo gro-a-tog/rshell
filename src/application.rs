@@ -58,7 +58,7 @@ impl PendingActions {
 }
 
 /// Coordinates user actions and confirmed state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Coordinator {
     state: ShellState,
     pending: PendingActions,
@@ -67,17 +67,19 @@ pub struct Coordinator {
     last_failed_action: Option<Action>,
 }
 
-impl Coordinator {
-    pub fn new() -> Self {
+impl Default for Coordinator {
+    fn default() -> Self {
         Self {
-            state: ShellState::new(),
+            state: ShellState::default(),
             pending: PendingActions::default(),
             next_action_id: 1,
             last_error: None,
             last_failed_action: None,
         }
     }
+}
 
+impl Coordinator {
     pub fn state(&self) -> &ShellState {
         &self.state
     }
@@ -226,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_result_from_an_old_session_is_ignored() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         let request = coordinator
             .begin_action(Action::FocusWorkspace(workspace))
@@ -247,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_failed_command_records_an_error_and_leaves_state_unchanged() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         let before = coordinator.state().workspace_count();
         let request = coordinator
@@ -272,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_confirmed_result_clears_the_previous_error() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         let failed = coordinator
             .begin_action(Action::FocusWorkspace(workspace))
@@ -296,7 +298,7 @@ mod tests {
 
     #[test]
     fn an_action_for_a_removed_window_is_rejected() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (_, window) = seed(&mut coordinator);
         coordinator.state_mut().remove_window(&window);
 
@@ -314,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_failed_request_does_not_move_the_confirmed_workspace() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         coordinator.state_mut().set_active_workspace(workspace);
 
@@ -327,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_disconnect_resolves_pending_actions_as_failed() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         coordinator
             .begin_action(Action::FocusWorkspace(workspace))
@@ -348,7 +350,7 @@ mod tests {
 
     #[test]
     fn reconnecting_clears_obsolete_references_and_pending_actions() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, window) = seed(&mut coordinator);
         assert!(coordinator.state_mut().focus_window(&window));
         let request = coordinator
@@ -373,7 +375,7 @@ mod tests {
 
     #[test]
     fn an_action_that_is_not_pending_is_not_applied() {
-        let mut coordinator = Coordinator::new();
+        let mut coordinator = Coordinator::default();
         let (workspace, _) = seed(&mut coordinator);
         let request = coordinator
             .begin_action(Action::FocusWorkspace(workspace))

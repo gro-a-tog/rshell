@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
 use zbus::blocking::Connection;
+use zbus::interface;
 use zbus::zvariant::Value;
 
 use crate::Result;
@@ -34,6 +35,7 @@ pub struct NotifierItem {
     pub icon_path: Option<PathBuf>,
     pub pixmap: Option<(u32, u32, Vec<u8>)>,
     pub menu_only: bool,
+
     /// The object path of the item menu, when the item publishes one.
     pub menu_path: Option<String>,
 }
@@ -56,7 +58,7 @@ pub struct WatcherInterface {
     registry: Registry,
 }
 
-#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+#[interface(name = "org.kde.StatusNotifierWatcher")]
 impl WatcherInterface {
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
@@ -419,7 +421,7 @@ pub fn activate_item_with_identity(conn: &Connection, identity: &TrayItemIdentit
 
 /// Convert a notifier item into the shell tray entry shape.
 pub fn to_tray_entry(item: &NotifierItem) -> crate::services::tray_dock_state::TrayEntry {
-    let mut entry = crate::services::tray_dock_state::TrayEntry::with_identity(item.identity());
+    let mut entry = crate::services::tray_dock_state::TrayEntry::new(item.identity());
     if !item.title.is_empty() {
         entry.title = Some(item.title.clone());
     }

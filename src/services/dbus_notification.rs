@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::Connection;
+use zbus::interface;
 use zbus::object_server::SignalEmitter;
 
 /// Bus name of the notification service.
@@ -26,7 +27,7 @@ struct NotificationInterface {
     coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
 }
 
-#[zbus::interface(name = "org.freedesktop.Notifications")]
+#[interface(name = "org.freedesktop.Notifications")]
 impl NotificationInterface {
     fn get_capabilities(&self) -> Vec<String> {
         vec!["body".to_string()]
@@ -122,7 +123,7 @@ impl NotificationInterface {
 
 impl NotificationServer {
     /// Create a new notification server sharing an existing coordinator.
-    pub fn with_coordinator(
+    pub fn from_coordinator(
         coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
     ) -> zbus::Result<Self> {
         let conn = Connection::session()?;
@@ -132,14 +133,6 @@ impl NotificationServer {
         conn.object_server().at(NOTIFICATION_PATH, interface)?;
         conn.request_name(NOTIFICATION_BUS_NAME)?;
         Ok(Self { conn, coordinator })
-    }
-
-    /// Create a new notification server on the session bus.
-    #[cfg(test)]
-    pub fn new() -> zbus::Result<Self> {
-        Self::with_coordinator(Arc::new(Mutex::new(
-            crate::services::notification_state::NotificationCoordinator::new(),
-        )))
     }
 
     /// Access the coordinator (for testing).
@@ -224,7 +217,7 @@ mod tests {
     #[ignore = "requires dbus-run-session"]
     fn notify_round_trip_private_bus() {
         let _guard = NOTIFICATION_TEST_LOCK.lock().unwrap();
-        let server = NotificationServer::new().expect("server");
+        let server = NotificationServer::from_coordinator(Arc::default()).expect("server");
         let conn = Connection::session().expect("client conn");
         // Call Notify via proxy
         let proxy = zbus::blocking::Proxy::new(
@@ -281,7 +274,7 @@ mod tests {
 
     #[test]
     fn replacing_a_notification_resets_its_expiry_deadline() {
-        let mut state = NotificationServerState::new();
+        let mut state = NotificationServerState::default();
         let id = NotificationId::new("app", 1);
         state.upsert(
             id.clone(),
@@ -324,11 +317,11 @@ mod tests {
     #[ignore = "requires dbus-run-session"]
     fn private_bus_replacement_expiry_and_shutdown_release_the_name() {
         let _guard = NOTIFICATION_TEST_LOCK.lock().unwrap();
-        let coordinator = Arc::new(Mutex::new(NotificationCoordinator::new()));
+        let coordinator = Arc::new(Mutex::new(NotificationCoordinator::default()));
         let worker_coordinator = coordinator.clone();
         let (shutdown_tx, shutdown_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let server = NotificationServer::with_coordinator(worker_coordinator)
+            let server = NotificationServer::from_coordinator(worker_coordinator)
                 .expect("create notification server");
             server.run_scheduler(shutdown_rx)
         });

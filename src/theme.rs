@@ -26,7 +26,7 @@ impl Color {
         }
     }
 
-    pub const fn opaque(red: u8, green: u8, blue: u8) -> Self {
+    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
         Self {
             red,
             green,
@@ -36,11 +36,11 @@ impl Color {
     }
 
     pub const fn black() -> Self {
-        Self::opaque(0, 0, 0)
+        Self::from_rgb(0, 0, 0)
     }
 
     pub const fn white() -> Self {
-        Self::opaque(255, 255, 255)
+        Self::from_rgb(255, 255, 255)
     }
 
     /// Relative luminance per WCAG (sRGB linearized).
@@ -84,6 +84,7 @@ impl fmt::Display for Color {
 pub enum Shape {
     /// Slightly rounded.
     Rounded,
+
     /// Fully rounded / pill-shaped.
     Pill,
 }
@@ -93,12 +94,16 @@ pub enum Shape {
 pub enum MaterialType {
     /// Background dock frame, quiet indicators.
     Ambient,
+
     /// Launcher navigation and quick-setting lists.
     Utility,
+
     /// Search fields, sustained reading, detailed configuration.
     Paper,
+
     /// One main action in the current panel.
     Droplet,
+
     /// Toasts, menus, popovers, OSD.
     Frost,
 }
@@ -122,10 +127,13 @@ pub enum ControlState {
 pub struct Preferences {
     /// Replace translucent glass with solid tints.
     pub reduced_transparency: bool,
+
     /// Use solid surfaces with strong edges.
     pub high_contrast: bool,
+
     /// Keep the tint but ask the compositor for no blur.
     pub power_saver: bool,
+
     /// Suppress non-essential motion.
     pub reduced_motion: bool,
 }
@@ -164,10 +172,10 @@ pub struct Fallbacks {
 impl Fallbacks {
     pub fn meniscus() -> Self {
         Self {
-            glass: Color::opaque(0xEC, 0xEE, 0xF2),
-            utility: Color::opaque(0xE6, 0xE9, 0xEE),
-            frost: Color::opaque(0xF6, 0xF8, 0xFB),
-            edge: Color::opaque(0x2E, 0x34, 0x36),
+            glass: Color::from_rgb(0xEC, 0xEE, 0xF2),
+            utility: Color::from_rgb(0xE6, 0xE9, 0xEE),
+            frost: Color::from_rgb(0xF6, 0xF8, 0xFB),
+            edge: Color::from_rgb(0x2E, 0x34, 0x36),
         }
     }
 }
@@ -200,15 +208,19 @@ pub struct Tokens {
     pub focus: FocusToken,
     pub preferences: Preferences,
     pub fallbacks: Fallbacks,
+
     /// Primary ink for glass surfaces (`#4B5052`).
     pub ink_glass: Color,
+
     /// Secondary ink for glass surfaces (`#656769`).
     ///
     /// The Meniscus foundation names `#656769` as Ink 2. It carries the
     /// secondary text on both paper and glass.
     pub ink_glass_secondary: Color,
+
     /// Accent (`#3584E4`).
     pub accent: Color,
+
     /// Accent ink (`#1A5FB4`).
     pub accent_ink: Color,
 }
@@ -219,11 +231,11 @@ impl Tokens {
     /// Values come from the Meniscus design extract: ambient glass tint, the
     /// utility layer, paper, frost, droplet, and the inks used on each.
     pub fn built_in() -> Self {
-        let ink_primary = Color::opaque(0x2E, 0x34, 0x36);
-        let ink_glass = Color::opaque(0x4B, 0x50, 0x52);
-        let ink_glass_secondary = Color::opaque(0x65, 0x67, 0x69);
-        let accent = Color::opaque(0x35, 0x84, 0xE4);
-        let accent_ink = Color::opaque(0x1A, 0x5F, 0xB4);
+        let ink_primary = Color::from_rgb(0x2E, 0x34, 0x36);
+        let ink_glass = Color::from_rgb(0x4B, 0x50, 0x52);
+        let ink_glass_secondary = Color::from_rgb(0x65, 0x67, 0x69);
+        let accent = Color::from_rgb(0x35, 0x84, 0xE4);
+        let accent_ink = Color::from_rgb(0x1A, 0x5F, 0xB4);
         let edge = Color::new(0, 0, 0, 20);
 
         Self {
@@ -246,7 +258,7 @@ impl Tokens {
             paper: MaterialToken {
                 shape: Shape::Rounded,
                 radius: 14.0,
-                background: Color::opaque(0xFF, 0xFE, 0xFC),
+                background: Color::from_rgb(0xFF, 0xFE, 0xFC),
                 border: Some(edge),
                 border_width: 1.0,
                 text: ink_primary,
@@ -256,7 +268,7 @@ impl Tokens {
                 radius: 9999.0,
                 // The droplet body is a white underlay with the accent wash
                 // over it. It reads as tinted water, not as clear glass.
-                background: Color::opaque(0xCF, 0xE2, 0xF9),
+                background: Color::from_rgb(0xCF, 0xE2, 0xF9),
                 // A one pixel refraction edge in the accent ink at 12%.
                 border: Some(Color::new(0x1A, 0x5F, 0xB4, 31)),
                 border_width: 1.0,
@@ -297,13 +309,13 @@ impl Tokens {
             return;
         };
         let tint = |channel| (u16::from(channel) / 5 + 204) as u8;
-        let background = Color::opaque(tint(color.red), tint(color.green), tint(color.blue));
+        let background = Color::from_rgb(tint(color.red), tint(color.green), tint(color.blue));
         let mut ink = color;
         while ink.contrast_ratio(background) < 4.5
             || ink.contrast_ratio(self.paper.background) < 4.5
         {
             let darken = |channel| (u16::from(channel) * 3 / 4) as u8;
-            ink = Color::opaque(darken(ink.red), darken(ink.green), darken(ink.blue));
+            ink = Color::from_rgb(darken(ink.red), darken(ink.green), darken(ink.blue));
         }
         self.accent_ink = ink;
         self.droplet.background = background;
@@ -329,7 +341,7 @@ mod wallpaper_accent_tests {
     #[test]
     fn wallpaper_accent_keeps_ink_readable_and_restores_the_default() {
         let mut tokens = Tokens::built_in();
-        let color = Color::opaque(250, 240, 20);
+        let color = Color::from_rgb(250, 240, 20);
         tokens.set_wallpaper_accent(Some(color));
         assert_eq!(tokens.focus.color, color);
         assert!(tokens.accent_ink.contrast_ratio(tokens.droplet.background) >= 4.5);
@@ -384,7 +396,7 @@ mod tests {
 
     #[test]
     fn contrast_ratio_is_symmetric_and_self_is_one() {
-        let red = Color::opaque(255, 0, 0);
+        let red = Color::from_rgb(255, 0, 0);
         let white = Color::white();
         assert!((red.contrast_ratio(white) - white.contrast_ratio(red)).abs() < 0.001);
         assert!((white.contrast_ratio(white) - 1.0).abs() < 0.001);
@@ -393,7 +405,7 @@ mod tests {
     #[test]
     fn luminance_and_contrast_detect_unreadable_pairs() {
         let black = Color::black();
-        let dark_gray = Color::opaque(40, 40, 40);
+        let dark_gray = Color::from_rgb(40, 40, 40);
         // Black on dark gray fails minimum contrast.
         assert!(!text_readable(black, dark_gray, 1.0));
         let white = Color::white();

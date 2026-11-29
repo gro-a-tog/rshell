@@ -418,7 +418,7 @@ fn render_status(
         } else if artist.is_empty() {
             title.clone()
         } else {
-            format!("{} - {}", title, artist)
+            format!("{title} - {artist}")
         };
         let action_label = if playing { "Pause" } else { "Play" };
         let player_name = player.clone();

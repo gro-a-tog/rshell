@@ -30,6 +30,7 @@ const CAPTURE_PREVIEW_SIZE: (f32, f32) = (720., 400.);
 pub enum CaptureRoute {
     /// Hyprland's per-window image copy capture protocol.
     ImageCopy,
+
     /// The deprecated output screencopy protocol.
     ScreencopyOutput,
 }
@@ -48,6 +49,7 @@ impl fmt::Display for CaptureRoute {
 pub enum CapturePixelFormat {
     /// Wayland `WL_SHM_FORMAT_ARGB8888`.
     Argb8888,
+
     /// Wayland `WL_SHM_FORMAT_XRGB8888`.
     Xrgb8888,
 }
@@ -76,11 +78,13 @@ pub enum CaptureStatus {
         title: Option<String>,
         identifier: Option<String>,
     },
+
     /// One toplevel has been discovered.
     ToplevelDiscovered,
     Warning(String),
     SourceClosed,
     Error(String),
+
     /// Capture cannot proceed because the compositor does not expose a usable
     /// per-window capture route or the selected toplevel is not available.
     Unavailable {
@@ -93,6 +97,7 @@ pub enum CaptureStatus {
 pub struct CaptureOptions {
     /// Select a toplevel by its exact Wayland app ID.
     pub target_app_id: Option<String>,
+
     /// Require a compositor-issued mapping to this window address.
     pub target_address: Option<u64>,
 }
@@ -254,8 +259,8 @@ impl CaptureTestApp {
                 self.frame_count += 1;
                 self.last_size = Some((width, height));
                 self.status = format!(
-                    "Live frame {} received ({}x{}, dropped {})",
-                    self.frame_count, width, height, self.dropped_frames
+                    "Live frame {} received ({width}x{height}, dropped {})",
+                    self.frame_count, self.dropped_frames
                 );
                 self.received_frame.store(true, Ordering::Release);
                 eprintln!("rshell capture test: {}", self.status);
@@ -671,8 +676,8 @@ mod tests {
             reason: "no capture route".to_owned(),
         };
         assert!(matches!(
-            status,
-            CaptureStatus::Unavailable { ref reason }
+            &status,
+            CaptureStatus::Unavailable { reason }
             if reason == "no capture route"
         ));
     }

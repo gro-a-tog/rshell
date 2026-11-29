@@ -274,7 +274,7 @@ fn readable_glass_inks(tint: Rgba, tokens: &Tokens) -> (Rgba, Rgba) {
     };
     (
         readable(tokens.ink_glass, Color::black()),
-        readable(tokens.ink_glass_secondary, Color::opaque(20, 22, 23)),
+        readable(tokens.ink_glass_secondary, Color::from_rgb(20, 22, 23)),
     )
 }
 
@@ -464,7 +464,7 @@ mod tests {
         let tokens = Tokens::built_in();
         let tint = bar_background(&tokens);
         assert!(tint.a < 1.0);
-        let background = Color::opaque(130, 130, 129);
+        let background = Color::from_rgb(130, 130, 129);
         let (primary, secondary) = bar_inks(&tokens);
         assert_ne!(primary, secondary);
         for ink in [primary, secondary] {

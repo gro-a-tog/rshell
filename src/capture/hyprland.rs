@@ -18,7 +18,7 @@ use rustix::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::ObjectId,
-    delegate_noop,
+    delegate_noop, event_created_child,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
 };
@@ -910,7 +910,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CaptureState {
 }
 
 impl Dispatch<ExtToplevelManager, ()> for CaptureState {
-    wayland_client::event_created_child!(CaptureState, ExtToplevelManager, [
+    event_created_child!(CaptureState, ExtToplevelManager, [
         ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtToplevelHandle, ())
     ]);
 

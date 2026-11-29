@@ -25,10 +25,13 @@ pub enum WallpaperFit {
     /// Stretch the image to the output size.
     #[default]
     Fill,
+
     /// Scale the image to fit inside the output.
     Fit,
+
     /// Scale the image to cover the output and crop the overflow.
     Cover,
+
     /// Keep the image at its own size in the center of the output.
     Center,
 }
@@ -39,14 +42,19 @@ pub enum WallpaperFit {
 pub struct WallpaperSettings {
     /// Static image path.
     pub static_path: Option<String>,
+
     /// Slideshow folder path.
     pub slideshow_folder: Option<String>,
+
     /// Slideshow interval in seconds (must be positive).
     pub interval_seconds: u64,
+
     /// Current mode.
     pub mode: WallpaperMode,
+
     /// How the image fills the output.
     pub fit: WallpaperFit,
+
     /// Shuffle the slideshow order.
     pub shuffle: bool,
 }
@@ -65,10 +73,6 @@ impl Default for WallpaperSettings {
 }
 
 impl WallpaperSettings {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Validate the settings. Returns an error message if invalid.
     pub fn validate(&self) -> Result<()> {
         match self.mode {
@@ -128,11 +132,11 @@ pub fn settings_path() -> PathBuf {
 pub fn load_settings() -> WallpaperSettings {
     let path = settings_path();
     if !path.exists() {
-        return WallpaperSettings::new();
+        return WallpaperSettings::default();
     }
     match fs::read_to_string(&path) {
         Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => WallpaperSettings::new(),
+        Err(_) => WallpaperSettings::default(),
     }
 }
 
@@ -230,7 +234,7 @@ mod tests {
 
     #[test]
     fn settings_default_is_valid() {
-        let s = WallpaperSettings::new();
+        let s = WallpaperSettings::default();
         // Default has no paths, should validate (no paths to check)
         assert!(s.validate().is_ok());
     }
@@ -240,7 +244,7 @@ mod tests {
         let s = WallpaperSettings {
             mode: WallpaperMode::Static,
             static_path: Some(String::new()),
-            ..WallpaperSettings::new()
+            ..WallpaperSettings::default()
         };
         assert!(s.validate().is_err());
     }
@@ -251,7 +255,7 @@ mod tests {
             mode: WallpaperMode::Slideshow,
             slideshow_folder: Some("/tmp".to_owned()),
             interval_seconds: 0,
-            ..WallpaperSettings::new()
+            ..WallpaperSettings::default()
         };
         assert!(s.validate().is_err());
     }

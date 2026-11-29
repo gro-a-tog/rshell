@@ -1,4 +1,5 @@
 allow-expect-in-tests = true
+allow-mixed-uninlined-format-args = false
 allow-unwrap-in-tests = true
 disallowed-macros = [
     { path = "std::eprintln", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },

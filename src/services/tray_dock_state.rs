@@ -33,7 +33,7 @@ pub struct TrayEntry {
 }
 
 impl TrayEntry {
-    pub fn with_identity(identity: TrayItemIdentity) -> Self {
+    pub fn new(identity: TrayItemIdentity) -> Self {
         Self {
             app_id: identity.bus_name,
             object_path: identity.object_path,
@@ -57,10 +57,6 @@ pub struct TrayDockState {
 }
 
 impl TrayDockState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     // --- Tray ---
 
     pub fn trays(&self) -> impl Iterator<Item = &TrayEntry> {
@@ -89,11 +85,11 @@ mod tests {
 
     #[test]
     fn tray_entries_with_the_same_service_keep_distinct_paths() {
-        let mut state = TrayDockState::new();
+        let mut state = TrayDockState::default();
         let first = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/First");
         let second = TrayItemIdentity::new("org.kde.StatusNotifierItem-1-1", "/Second");
-        state.register_tray(TrayEntry::with_identity(first.clone()));
-        state.register_tray(TrayEntry::with_identity(second.clone()));
+        state.register_tray(TrayEntry::new(first.clone()));
+        state.register_tray(TrayEntry::new(second.clone()));
 
         assert_eq!(state.trays().count(), 2);
         assert_eq!(

@@ -14,7 +14,9 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use wayland_client::backend::ObjectId;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
+};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
 };
@@ -51,12 +53,16 @@ pub enum ClipboardWorkerCommand {
 pub enum ClipboardWorkerResult {
     /// The compositor selection protocol is available.
     Ready,
+
     /// The compositor published new clipboard text.
     Text(String),
+
     /// One transfer failed, but the worker remains available.
     TransferFailed(String),
+
     /// The worker acknowledged a history clear.
     Cleared,
+
     /// The compositor does not expose a supported clipboard selection path.
     Unavailable(String),
 }
@@ -383,7 +389,7 @@ impl Dispatch<ExtDevice, ()> for ClipboardState {
         }
     }
 
-    wayland_client::event_created_child!(ClipboardState, ExtDevice, [
+    event_created_child!(ClipboardState, ExtDevice, [
         ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtOffer, ()),
     ]);
 }
