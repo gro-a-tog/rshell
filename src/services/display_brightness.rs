@@ -8,6 +8,9 @@ use std::{
 
 use super::backlight::{self, BacklightBackend, BacklightDevice};
 
+// A bus-specific ddcutil command can take several seconds to initialize the display.
+const DDC_TIMEOUT: Duration = Duration::from_secs(15);
+
 enum Target {
     Native(BacklightDevice),
     Ddc(u32),
@@ -121,7 +124,7 @@ fn ddc(bus: u32, operation: &[&str]) -> Result<String, String> {
         .chain(operation.iter().copied())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    super::volume::run_bounded("ddcutil", &args, Duration::from_secs(3)).map_err(|error| {
+    super::volume::run_bounded("ddcutil", &args, DDC_TIMEOUT).map_err(|error| {
         let detail = error
             .lines()
             .find(|line| !line.trim().is_empty())
