@@ -25,7 +25,7 @@ Preconditions:
 - `V run -- hyprctl -j layers` lists only `rshell.wallpaper` and `rshell-bar`.
 
 - **Open.** Toggle the launcher from the CLI. Run `V run -- rshell launcher`. Exit code `0` and stdout `opened`.
-- **Surface mapped.** Run `V wait-layer rshell-launcher`. It reports 1 layer surface. `hyprctl -j layers` now also lists `rshell-popup-backdrop` (full output) and `rshell-popup-blur` (520x440 at 380,140 on the 1280x720 output).
+- **Surface mapped.** Run `V wait-layer rshell-launcher`. It reports 1 layer surface. `hyprctl -j layers` lists `rshell-launcher` and `rshell-popup-blur`, both 520x440 at 380,140 on the 1280x720 output, and `rshell-popup-backdrop` over the full output.
 - **Catalog visible.** Run `V shot launcher-open --settle rshell-launcher`. The screenshot shows the `Search applications` field, a list of installed applications with the first row highlighted, and the hint row `Enter launch · Right-click pin · Escape close`.
 - **Close.** Toggle again. Run `V run -- rshell launcher`. Exit code `0` and stdout `closed`.
 - **Surface gone.** Run `V wait-layer rshell-launcher --absent` and `V wait-layer rshell-popup-backdrop --absent`. Both report 0 layer surfaces.
@@ -34,7 +34,6 @@ Preconditions:
 
 ## Gotchas
 
-- The launcher's own layer surface reports a larger geometry than the visible panel (1280x684 at 380,140). Use `rshell-popup-blur` for the panel's visible bounds.
 - The panel animates in. A shot taken without `--settle rshell-launcher` can catch it partly drawn.
 - The catalog comes from the host's XDG data dirs, such as `/usr/share/applications`, because the run only isolates `XDG_DATA_HOME`. Its contents differ between machines. Assert the panel's structure, not specific application names.
 - Opening the launcher closes Settings and the system menu.

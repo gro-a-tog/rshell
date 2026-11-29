@@ -471,6 +471,12 @@ impl Emerge {
         };
         if self.size_limit.is_some() && self.input_size != Some((viewport, size)) {
             self.input_size = Some((viewport, size));
+            // Hyprland configures a layer with the usable area when another
+            // layer maps before this one's first commit arrives. Layer shell
+            // lets a client take a smaller size than configured.
+            if size != viewport {
+                window.resize(size);
+            }
             window.set_input_region(Some(&[Bounds::new(
                 point(px(0.), content_top),
                 gpui_kit::size(size.width, (size.height - self.top_inset).max(px(0.))),

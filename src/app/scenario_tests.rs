@@ -711,6 +711,49 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
     });
 }
 
+#[gpui_kit::test]
+fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let panel = size(px(520.), px(440.));
+        let window = cx.update(|cx| -> Result<_> {
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::point(px(240.), px(160.)),
+                    panel,
+                ))),
+                ..Default::default()
+            };
+            let display = cx.primary_display().ok_or("Should have a test display")?;
+            let motion =
+                emerge::Emerge::centered(&mut options, &*display, size(px(1280.), px(720.)))
+                    .without_blur();
+            let window = cx.open_window(options, |_, cx| {
+                cx.new(|_| EmptyPanel {
+                    motion,
+                    tokens: Tokens::built_in(),
+                })
+            })?;
+            Ok(AnyWindowHandle::from(window))
+        })?;
+        let surface_size =
+            |cx: &mut TestAppContext| cx.update_window(window, |_, window, _| window.bounds().size);
+        assert_eq!(surface_size(cx)?, panel);
+
+        // -- Exec
+        // Hyprland configures a layer with the output's whole usable area
+        // when another layer maps before this one's first commit arrives.
+        cx.simulate_window_resize(window, size(px(1280.), px(684.)));
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(surface_size(cx)?, panel);
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.
@@ -819,6 +862,18 @@ fn poll_volume_until(
 
 fn shows_wpctl_stderr(text: &str) -> bool {
     text.contains("rtkit_get_bus") || text.contains("Could not connect to PipeWire")
+}
+
+/// A frost panel window with nothing inside.
+struct EmptyPanel {
+    motion: emerge::Emerge,
+    tokens: Tokens,
+}
+
+impl Render for EmptyPanel {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.motion.panel(window, &self.tokens, gpui_kit::div())
+    }
 }
 
 // endregion: --- Test Support
