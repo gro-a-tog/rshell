@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Local command server.
 //!
 //! Exposes a small versioned Unix socket for in-process actions. The socket
@@ -85,18 +83,6 @@ pub fn socket_path() -> PathBuf {
             PathBuf::from(format!("/tmp/rshell-{uid}"))
         });
     base.join("rshell.sock")
-}
-
-/// Ensure the runtime directory exists with restrictive permissions.
-pub fn ensure_runtime_dir() -> io::Result<PathBuf> {
-    let base = socket_path().parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(&base)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(base)
 }
 
 /// Remove a stale socket file if present, only if it is a socket.
@@ -202,6 +188,7 @@ impl CommandServer {
     /// Accept one connection, handle it with dispatch, and return.
     /// Returns Ok even on per-client errors (listener stays alive).
     /// Each request gets a dedicated reply channel to avoid late-reply races.
+    #[cfg(test)]
     pub fn accept_one_with_dispatch(
         &self,
         tx: &async_channel::Sender<DispatchRequest>,
@@ -279,11 +266,6 @@ impl CommandServer {
             }
         }
     }
-
-    /// Get the socket path.
-    pub fn path(&self) -> &Path {
-        &self.socket_path
-    }
 }
 
 impl Drop for CommandServer {
@@ -304,25 +286,6 @@ impl Drop for CommandServer {
             let _ = cleanup_socket(&self.socket_path);
         }
     }
-}
-
-fn handle_connection(mut stream: UnixStream) -> io::Result<()> {
-    let msg = match read_message(&mut stream) {
-        Ok(Some(m)) => m,
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            let resp = CommandMessage::new(1, b"error: malformed request");
-            let _ = write_message(&mut stream, &resp);
-            return Err(e);
-        }
-    };
-    let cmd = String::from_utf8_lossy(&msg.payload);
-    let response = match cmd.as_ref() {
-        "ping" => CommandMessage::new(1, b"pong"),
-        "settings" => CommandMessage::new(1, b"settings toggled"),
-        _ => CommandMessage::new(1, b"error: unknown command"),
-    };
-    write_message(&mut stream, &response)
 }
 
 /// Connect to the command server and send a message.

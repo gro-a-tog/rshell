@@ -1,6 +1,4 @@
 //! Serialized MPRIS worker.
-//!
-#![allow(dead_code)]
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -13,8 +11,8 @@ pub enum MediaCommand {
 #[derive(Debug)]
 pub enum MediaResult {
     Players(Vec<crate::services::mpris::MediaInfo>),
-    ActionConfirmed(String, crate::services::mpris::MediaAction),
-    ActionFailed(String, crate::services::mpris::MediaAction, String),
+    ActionConfirmed,
+    ActionFailed(String),
 }
 
 pub struct MediaWorker {
@@ -46,11 +44,10 @@ impl MediaWorker {
                     Ok(MediaCommand::Action(player, action)) => {
                         match crate::services::mpris::action(&*backend, &player, action) {
                             Ok(()) => {
-                                let _ = res_tx.send(MediaResult::ActionConfirmed(player, action));
+                                let _ = res_tx.send(MediaResult::ActionConfirmed);
                             }
                             Err(error) => {
-                                let _ =
-                                    res_tx.send(MediaResult::ActionFailed(player, action, error));
+                                let _ = res_tx.send(MediaResult::ActionFailed(error));
                             }
                         }
                     }

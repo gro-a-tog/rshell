@@ -1,6 +1,4 @@
 //! MPRIS media adapter.
-//!
-#![allow(dead_code)]
 
 #[cfg(test)]
 use std::collections::HashMap;
@@ -40,16 +38,12 @@ pub struct MediaInfo {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaAction {
     PlayPause,
-    Next,
-    Previous,
 }
 
 impl MediaAction {
     pub fn method_name(self) -> &'static str {
         match self {
             Self::PlayPause => "PlayPause",
-            Self::Next => "Next",
-            Self::Previous => "Previous",
         }
     }
 }
@@ -276,8 +270,6 @@ mod tests {
     #[test]
     fn method_names_match_mpris() {
         assert_eq!(MediaAction::PlayPause.method_name(), "PlayPause");
-        assert_eq!(MediaAction::Next.method_name(), "Next");
-        assert_eq!(MediaAction::Previous.method_name(), "Previous");
     }
 }
 

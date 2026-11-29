@@ -4,8 +4,6 @@
 //! Every update is validated before it is accepted, and the accepted settings
 //! are persisted off the UI thread.
 
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +47,7 @@ pub struct AppearanceSettings {
 
 impl AppearanceSettings {
     /// Build the appearance settings from the theme preferences.
+    #[cfg(test)]
     pub fn from_preferences(preferences: &Preferences) -> Self {
         Self {
             reduced_transparency: preferences.reduced_transparency,
@@ -205,11 +204,6 @@ pub fn load() -> ShellConfig {
     load_from_path(&config_path()).unwrap_or_default()
 }
 
-/// Save the configuration to the XDG config directory.
-pub fn save(config: &ShellConfig) -> Result<(), String> {
-    save_to_path(config, &config_path())
-}
-
 /// Result of one configuration apply.
 #[derive(Clone, Debug)]
 pub enum ConfigResult {
@@ -267,6 +261,7 @@ impl ShellConfigRuntime {
     }
 
     /// The accepted configuration.
+    #[cfg(test)]
     pub fn settings(&self) -> &ShellConfig {
         &self.accepted
     }

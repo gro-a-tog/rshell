@@ -4,8 +4,6 @@
 //! for tray items and runs tray activations. Both happen on the worker thread,
 //! so the UI thread never waits for the bus.
 
-#![allow(dead_code)]
-
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
@@ -38,10 +36,10 @@ pub enum TrayResult {
     /// The confirmed tray items after a scan.
     Items(Vec<TrayItem>),
     /// The item service confirmed the activation.
-    Activated(TrayItemIdentity),
+    Activated,
     Menu(u64, Result<Vec<super::status_notifier::MenuItem>, String>),
     /// The activation failed.
-    ActivateFailed(TrayItemIdentity, String),
+    ActivateFailed(String),
 }
 
 /// Tray state with ready-to-upload pixmap data.
@@ -91,8 +89,8 @@ impl TrayWorker {
                     match cmd_rx.recv_timeout(SCAN_INTERVAL) {
                         Ok(TrayCommand::Activate(identity)) => {
                             let result = match notifier.activate(&identity) {
-                                Ok(()) => TrayResult::Activated(identity),
-                                Err(message) => TrayResult::ActivateFailed(identity, message),
+                                Ok(()) => TrayResult::Activated,
+                                Err(message) => TrayResult::ActivateFailed(message),
                             };
                             if result_tx.send(result).is_err() {
                                 break;
@@ -104,7 +102,7 @@ impl TrayWorker {
                         }
                         Ok(TrayCommand::Choose(item, id)) => {
                             if let Err(error) = notifier.choose_menu(&item, id) {
-                                let _ = result_tx.send(TrayResult::ActivateFailed(item, error));
+                                let _ = result_tx.send(TrayResult::ActivateFailed(error));
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {

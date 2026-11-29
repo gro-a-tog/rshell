@@ -1,7 +1,5 @@
 //! Wallpaper runtime: worker-based decode, stale-result rejection,
 //! last-image preservation, and slideshow scheduling.
-#![allow(dead_code)]
-#![allow(unused_imports)]
 //!
 //! The worker decodes images and prepares render data on a background thread;
 //! results are published through a channel and consumed on the UI thread.
@@ -39,7 +37,6 @@ enum WorkItem {
 /// A decoded wallpaper image ready for display.
 #[derive(Clone, Debug)]
 pub struct DecodedWallpaper {
-    pub path: String,
     pub render_image: std::sync::Arc<gpui_kit::RenderImage>,
     pub width: u32,
     pub height: u32,
@@ -167,7 +164,7 @@ impl WallpaperRuntime {
         match image::open(p) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
-                let wallpaper = match prepare_wallpaper(path.to_owned(), rgba) {
+                let wallpaper = match prepare_wallpaper(rgba) {
                     Ok(wallpaper) => wallpaper,
                     Err(error) => return ApplyResult::Failure(error),
                 };
@@ -196,10 +193,7 @@ impl WallpaperRuntime {
                     let pp = std::path::Path::new(first);
                     match image::open(pp) {
                         Ok(img) => {
-                            let wallpaper = match prepare_wallpaper(
-                                first.to_string_lossy().into_owned(),
-                                img.to_rgba8(),
-                            ) {
+                            let wallpaper = match prepare_wallpaper(img.to_rgba8()) {
                                 Ok(wallpaper) => wallpaper,
                                 Err(error) => return ApplyResult::Failure(error),
                             };
@@ -421,15 +415,13 @@ impl WallpaperRuntime {
     }
 
     /// Get the last accepted image.
+    #[cfg(test)]
     pub fn last_image(&self) -> Option<&DecodedWallpaper> {
         self.accepted.image.as_ref()
     }
 }
 
-fn prepare_wallpaper(
-    path: String,
-    mut pixels: image::RgbaImage,
-) -> Result<DecodedWallpaper, String> {
+fn prepare_wallpaper(mut pixels: image::RgbaImage) -> Result<DecodedWallpaper, String> {
     let (width, height) = pixels.dimensions();
     if width == 0 || height == 0 {
         return Err("wallpaper is empty".to_owned());
@@ -440,7 +432,6 @@ fn prepare_wallpaper(
         pixel.0.swap(0, 2);
     }
     Ok(DecodedWallpaper {
-        path,
         render_image: std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(
             pixels,
         )])),
@@ -503,10 +494,6 @@ mod tests {
         assert!(matches!(result2, Some(ApplyResult::Failure(_))));
         // Last image should still be the valid one
         assert!(runtime.last_image().is_some());
-        assert_eq!(
-            runtime.last_image().unwrap().path,
-            img_path.to_string_lossy().to_string()
-        );
         // Settings should be unchanged (still the valid image's path... wait, no)
         // Actually settings should preserve the last accepted config
         // Since the first apply succeeded, settings should have the valid path
@@ -546,9 +533,7 @@ mod tests {
         bytes[4 + 2] = 255;
         bytes[4 + 3] = 255;
         let pixels = image::RgbaImage::from_raw(2, 2, bytes).unwrap();
-        let render_image = prepare_wallpaper("/tmp/test.png".into(), pixels)
-            .unwrap()
-            .render_image;
+        let render_image = prepare_wallpaper(pixels).unwrap().render_image;
         let bytes = render_image.as_bytes(0).expect("should have frame bytes");
         assert_eq!(&bytes[..4], &[0, 0, 255, 255], "red pixel in BGRA");
         assert_eq!(&bytes[4..8], &[255, 0, 0, 255], "blue pixel in BGRA");
@@ -556,7 +541,7 @@ mod tests {
 
     #[test]
     fn wallpaper_preparation_rejects_empty_images() {
-        assert!(prepare_wallpaper("/tmp/test.png".into(), image::RgbaImage::new(0, 0)).is_err());
+        assert!(prepare_wallpaper(image::RgbaImage::new(0, 0)).is_err());
     }
 
     #[test]

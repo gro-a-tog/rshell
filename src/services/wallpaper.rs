@@ -1,14 +1,11 @@
 //! Wallpaper settings, persistence, and slideshow scheduling.
-#![allow(dead_code)]
 //!
 //! Pure Rust state (no GPUI). Handles wallpaper mode selection, file
-//! scanning, image validation, settings persistence to the XDG config
-//! directory, and slideshow time progression.
+//! scanning, and settings persistence to the XDG config directory.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 /// Wallpaper display mode.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -183,19 +180,6 @@ pub fn scan_images(folder: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(images)
 }
 
-/// Validate that an image file can be decoded.
-pub fn validate_image(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Err(format!("file does not exist: {}", path.display()));
-    }
-    if !path.is_file() {
-        return Err(format!("not a file: {}", path.display()));
-    }
-    image::open(path)
-        .map(|_| ())
-        .map_err(|e| format!("failed to decode image: {e}"))
-}
-
 /// A stable hash of one value.
 ///
 /// The hash never changes between runs, so a shuffled order stays the same
@@ -235,46 +219,6 @@ pub fn shuffle_images(images: &[PathBuf], seed: u64) -> Vec<PathBuf> {
         .collect();
     shuffled.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     shuffled.into_iter().map(|(_, path)| path).collect()
-}
-
-/// Slideshow state for time-based progression.
-#[derive(Clone, Debug)]
-pub struct SlideshowState {
-    pub images: Vec<PathBuf>,
-    pub current_index: usize,
-    pub interval: Duration,
-    pub last_advance: SystemTime,
-}
-
-impl SlideshowState {
-    pub fn new(images: Vec<PathBuf>, interval: Duration) -> Self {
-        Self {
-            images,
-            current_index: 0,
-            interval,
-            last_advance: SystemTime::now(),
-        }
-    }
-
-    /// Advance the slideshow if enough time has passed. Returns the new
-    /// current path if advanced.
-    pub fn advance_if_due(&mut self) -> Option<PathBuf> {
-        let now = SystemTime::now();
-        let elapsed = now
-            .duration_since(self.last_advance)
-            .unwrap_or(Duration::ZERO);
-        if elapsed >= self.interval && !self.images.is_empty() {
-            self.current_index = (self.current_index + 1) % self.images.len();
-            self.last_advance = now;
-            Some(self.images[self.current_index].clone())
-        } else {
-            None
-        }
-    }
-
-    pub fn current_path(&self) -> Option<&PathBuf> {
-        self.images.get(self.current_index)
-    }
 }
 
 #[cfg(test)]
@@ -335,48 +279,6 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let result = scan_images(&dir);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn validate_image_rejects_missing() {
-        let result = validate_image(Path::new("/nonexistent/image.png"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn slideshow_advance_respects_interval() {
-        let dir =
-            std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
-        let _ = fs::create_dir_all(&dir);
-        let p1 = dir.join("a.png");
-        let p2 = dir.join("b.png");
-        fs::write(&p1, b"fake").unwrap();
-        fs::write(&p2, b"fake").unwrap();
-        let images = vec![p1.clone(), p2.clone()];
-        let mut state = SlideshowState::new(images, Duration::from_secs(3600));
-        // Should not advance immediately (interval not elapsed)
-        assert!(state.advance_if_due().is_none());
-        assert_eq!(state.current_index, 0);
-    }
-
-    #[test]
-    fn slideshow_advance_wraps_around() {
-        let dir =
-            std::env::temp_dir().join(format!("rshell-wp-test-{}-{}", std::process::id(), line!()));
-        let _ = fs::create_dir_all(&dir);
-        let p1 = dir.join("a.png");
-        let p2 = dir.join("b.png");
-        fs::write(&p1, b"fake").unwrap();
-        fs::write(&p2, b"fake").unwrap();
-        let images = vec![p1.clone(), p2.clone()];
-        let mut state = SlideshowState::new(images, Duration::ZERO);
-        let advanced = state.advance_if_due();
-        assert!(advanced.is_some());
-        assert_eq!(state.current_index, 1);
-        // Advance again should wrap
-        let advanced2 = state.advance_if_due();
-        assert!(advanced2.is_some());
-        assert_eq!(state.current_index, 0);
     }
 
     #[test]

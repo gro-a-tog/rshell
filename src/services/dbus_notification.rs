@@ -1,6 +1,4 @@
 //! D-Bus notification server using zbus blocking API.
-//!
-#![allow(dead_code)]
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -47,7 +45,7 @@ impl NotificationInterface {
         _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
-        use crate::domain::{Notification, NotificationId, Urgency};
+        use crate::domain::{Notification, NotificationId};
 
         let deadline = (expire_timeout > 0)
             .then(|| Instant::now() + Duration::from_millis(expire_timeout as u64));
@@ -65,7 +63,7 @@ impl NotificationInterface {
             let serial = coord.state_mut().allocate_serial();
             NotificationId::new(app_name, serial)
         };
-        let notif = Notification::new(id.clone(), app_name, summary, body, Urgency::Normal);
+        let notif = Notification::new(id.clone(), app_name, summary, body);
         coord.state_mut().upsert(id.clone(), notif);
         let _ = coord
             .state_mut()
@@ -131,6 +129,7 @@ impl NotificationServer {
     }
 
     /// Create a new notification server on the session bus.
+    #[cfg(test)]
     pub fn new() -> zbus::Result<Self> {
         Self::with_coordinator(Arc::new(Mutex::new(
             crate::services::notification_state::NotificationCoordinator::new(),
@@ -138,6 +137,7 @@ impl NotificationServer {
     }
 
     /// Access the coordinator (for testing).
+    #[cfg(test)]
     pub fn coordinator(
         &self,
     ) -> std::sync::MutexGuard<'_, crate::services::notification_state::NotificationCoordinator>
@@ -272,13 +272,7 @@ mod tests {
         let id = NotificationId::new("app", 1);
         state.upsert(
             id.clone(),
-            crate::domain::Notification::new(
-                id.clone(),
-                "App",
-                "First",
-                "",
-                crate::domain::Urgency::Normal,
-            ),
+            crate::domain::Notification::new(id.clone(), "App", "First", ""),
         );
         let first_version = state.tracked(&id).expect("tracked").version;
         let first_deadline = Instant::now() + Duration::from_secs(1);
@@ -287,13 +281,7 @@ mod tests {
 
         state.upsert(
             id.clone(),
-            crate::domain::Notification::new(
-                id.clone(),
-                "App",
-                "Second",
-                "",
-                crate::domain::Urgency::Normal,
-            ),
+            crate::domain::Notification::new(id.clone(), "App", "Second", ""),
         );
         let replaced = state.tracked(&id).expect("tracked");
         assert_ne!(replaced.version, first_version);

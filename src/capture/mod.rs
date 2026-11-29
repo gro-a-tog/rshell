@@ -69,20 +69,13 @@ pub enum CaptureStatus {
         route: CaptureRoute,
         label: String,
     },
-    #[allow(dead_code)]
     TargetSelected {
         app_id: Option<String>,
         title: Option<String>,
         identifier: Option<String>,
     },
-    /// One toplevel has been discovered with its unique identifier. Used to
-    /// map a compositor window address to a capture toplevel.
-    #[allow(dead_code)]
-    ToplevelDiscovered {
-        app_id: Option<String>,
-        title: Option<String>,
-        identifier: Option<String>,
-    },
+    /// One toplevel has been discovered.
+    ToplevelDiscovered,
     Warning(String),
     SourceClosed,
     Error(String),
@@ -311,7 +304,7 @@ impl CaptureTestApp {
                 self.failed.store(true, Ordering::Release);
                 return true;
             }
-            CaptureStatus::ToplevelDiscovered { .. } => {
+            CaptureStatus::ToplevelDiscovered => {
                 // The test app does not use discovery events directly.
             }
             CaptureStatus::Unavailable { reason } => {
@@ -682,20 +675,6 @@ mod tests {
             CaptureStatus::Unavailable { ref reason }
             if reason == "no capture route"
         ));
-
-        let discovered = CaptureStatus::ToplevelDiscovered {
-            app_id: Some("kitty".to_owned()),
-            title: Some("terminal".to_owned()),
-            identifier: Some("0x1234".to_owned()),
-        };
-        assert!(matches!(
-            discovered,
-            CaptureStatus::ToplevelDiscovered {
-                app_id: Some(_),
-                title: Some(_),
-                identifier: Some(_),
-            }
-        ));
     }
 
     #[test]
@@ -755,37 +734,5 @@ mod tests {
                 )
             });
         assert!(frame.width > 0 && frame.height > 0);
-    }
-
-    #[test]
-    fn metadata_match_without_authoritative_identity_fails_closed() {
-        // Two windows share app_id + title. The IPC snapshot shows exactly one
-        // match, so metadata matching would suggest a unique binding. But a
-        // metadata match alone cannot prove that a Wayland toplevel event
-        // describes the same window, so no address→identifier binding is
-        // created and capture remains fail-closed.
-        let discovered = CaptureStatus::ToplevelDiscovered {
-            app_id: Some("kitty".to_owned()),
-            title: Some("terminal".to_owned()),
-            identifier: Some("0x1234".to_owned()),
-        };
-
-        // The discovery event carries metadata, but no binding is derived from
-        // it. The fields are data only; nothing authorizes capture.
-        let CaptureStatus::ToplevelDiscovered {
-            app_id,
-            title,
-            identifier,
-        } = discovered
-        else {
-            panic!("expected ToplevelDiscovered");
-        };
-        assert_eq!(app_id, Some("kitty".to_owned()));
-        assert_eq!(title, Some("terminal".to_owned()));
-        assert_eq!(identifier, Some("0x1234".to_owned()));
-
-        // Fail-closed: without a compositor-supplied cross-protocol identity,
-        // no capture request is made and no pixels are displayed. The absence
-        // of any binding map here is the regression guard.
     }
 }

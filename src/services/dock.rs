@@ -4,8 +4,6 @@
 //! knows its desktop entry, so a click can either activate a running window or
 //! start the application again.
 
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use crate::services::app_launcher::AppCatalog;
@@ -40,6 +38,7 @@ impl DockApp {
     }
 
     /// The number of running windows.
+    #[cfg(test)]
     pub fn window_count(&self) -> usize {
         self.windows.len()
     }

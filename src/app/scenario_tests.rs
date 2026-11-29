@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AppContext, Entity, TestAppContext};
 
 use super::*;
-use crate::domain::{Notification, NotificationId, Urgency};
+use crate::domain::{Notification, NotificationId};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::shell_config::ConfigResult;
 use crate::services::state_sync::ConnectionStatus;
@@ -329,7 +329,6 @@ fn notification_history_survives_window_close_and_reopen(cx: &mut TestAppContext
                     "Scenario App",
                     "Build finished",
                     "The offline scenario completed.",
-                    Urgency::Normal,
                 ),
             );
         });

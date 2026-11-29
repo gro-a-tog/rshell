@@ -124,8 +124,6 @@ pub fn apply_monitors(state: &mut ShellState, monitors: &[Monitor]) {
 }
 
 /// Replace the compositor-scoped picture with a fresh snapshot.
-///
-/// Notifications survive because they belong to the notification server.
 pub fn apply_snapshot(state: &mut ShellState, snapshot: &Snapshot) {
     state.clear_compositor_state();
     apply_monitors(state, &snapshot.monitors);
@@ -339,7 +337,6 @@ fn workspace_number(id: WorkspaceId) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Notification, NotificationId, Urgency};
     use crate::services::hyprland::{Client, Workspace as SnapshotWorkspace};
 
     fn snapshot() -> Snapshot {
@@ -471,20 +468,6 @@ mod tests {
             window.output().map(OutputIdentity::as_str),
             Some("WAYLAND-1")
         );
-    }
-
-    #[test]
-    fn snapshot_keeps_notifications() {
-        let mut state = ShellState::new();
-        state.add_notification(Notification::new(
-            NotificationId::new("app", 1),
-            "App",
-            "Summary",
-            "",
-            Urgency::Normal,
-        ));
-        apply_snapshot(&mut state, &snapshot());
-        assert_eq!(state.notifications().len(), 1);
     }
 
     #[test]
