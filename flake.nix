@@ -23,7 +23,6 @@
           wayland
         ];
       intelVulkanManifest = pkgs: "${pkgs.mesa}/share/vulkan/icd.d/intel_icd.x86_64.json";
-      # Cargo.toml holds the one copy of the version.
       cargoPackage = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
     in
     {

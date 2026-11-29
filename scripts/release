@@ -1,7 +1,4 @@
 #!/bin/sh
-# Publishes the version in Cargo.toml as a release: the tag vX.Y.Z and its
-# GitHub Release page. CI runs it after every push to main. Locally, preview
-# with --dry-run and set RELEASE_REMOTE to the remote of the main repository.
 set -eu
 cd "$(dirname "$0")/.."
 
