@@ -26,81 +26,86 @@ pub struct VolumeWorker {
 }
 
 impl VolumeWorker {
-    pub fn spawn() -> Self {
+    pub fn spawn() -> crate::Result<Self> {
         Self::spawn_with(std::sync::Arc::new(crate::services::volume::WpctlBackend))
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
-    pub fn spawn_with(backend: crate::services::volume::SharedBackend) -> Self {
+    pub fn spawn_with(backend: crate::services::volume::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<VolumeCommand>();
         let (res_tx, result_rx) = mpsc::channel::<VolumeResult>();
-        std::thread::spawn(move || {
-            let mut last: Option<crate::services::volume::VolumeReading> = None;
-            loop {
-                match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                    Ok(VolumeCommand::Read) => {
-                        match crate::services::volume::read_default_with(&*backend) {
-                            Ok(r) => {
-                                last = Some(r.clone());
-                                let _ = res_tx.send(VolumeResult::Reading(r));
-                            }
-                            Err(e) => {
-                                last = None;
-                                let _ = res_tx.send(VolumeResult::Unavailable(e));
-                            }
-                        }
-                    }
-                    Ok(VolumeCommand::Adjust(delta)) => {
-                        if last.is_none() {
+        std::thread::Builder::new()
+            .name("rshell-volume".into())
+            .spawn(move || {
+                let mut last: Option<crate::services::volume::VolumeReading> = None;
+                loop {
+                    match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                        Ok(VolumeCommand::Read) => {
                             match crate::services::volume::read_default_with(&*backend) {
-                                Ok(r) => last = Some(r),
-                                Err(e) => {
-                                    let _ = res_tx.send(VolumeResult::Unavailable(e));
-                                    continue;
-                                }
-                            }
-                        }
-                        let Some(base_reading) = last.as_ref() else {
-                            let _ = res_tx.send(VolumeResult::Unavailable(crate::Error::custom(
-                                "no current reading",
-                            )));
-                            continue;
-                        };
-                        let base = base_reading.volume;
-                        let new_pct = ((base * 100.0) as i16 + delta as i16).clamp(0, 100) as u8;
-                        match crate::services::volume::set_percentage(&*backend, new_pct) {
-                            Ok(()) => match crate::services::volume::read_default_with(&*backend) {
                                 Ok(r) => {
                                     last = Some(r.clone());
-                                    let _ = res_tx.send(VolumeResult::Adjusted(r));
+                                    let _ = res_tx.send(VolumeResult::Reading(r));
                                 }
                                 Err(e) => {
                                     last = None;
                                     let _ = res_tx.send(VolumeResult::Unavailable(e));
                                 }
-                            },
-                            Err(e) => {
-                                let _ = res_tx.send(VolumeResult::AdjustFailed(e));
                             }
                         }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        match crate::services::volume::read_default_with(&*backend) {
-                            Ok(r) => {
-                                last = Some(r.clone());
-                                let _ = res_tx.send(VolumeResult::Reading(r));
+                        Ok(VolumeCommand::Adjust(delta)) => {
+                            if last.is_none() {
+                                match crate::services::volume::read_default_with(&*backend) {
+                                    Ok(r) => last = Some(r),
+                                    Err(e) => {
+                                        let _ = res_tx.send(VolumeResult::Unavailable(e));
+                                        continue;
+                                    }
+                                }
                             }
-                            Err(e) => {
-                                last = None;
-                                let _ = res_tx.send(VolumeResult::Unavailable(e));
+                            let Some(base_reading) = last.as_ref() else {
+                                let _ = res_tx.send(VolumeResult::Unavailable(
+                                    crate::Error::custom("no current reading"),
+                                ));
+                                continue;
+                            };
+                            let base = base_reading.volume;
+                            let new_pct =
+                                ((base * 100.0) as i16 + delta as i16).clamp(0, 100) as u8;
+                            match crate::services::volume::set_percentage(&*backend, new_pct) {
+                                Ok(()) => {
+                                    match crate::services::volume::read_default_with(&*backend) {
+                                        Ok(r) => {
+                                            last = Some(r.clone());
+                                            let _ = res_tx.send(VolumeResult::Adjusted(r));
+                                        }
+                                        Err(e) => {
+                                            last = None;
+                                            let _ = res_tx.send(VolumeResult::Unavailable(e));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = res_tx.send(VolumeResult::AdjustFailed(e));
+                                }
                             }
                         }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            match crate::services::volume::read_default_with(&*backend) {
+                                Ok(r) => {
+                                    last = Some(r.clone());
+                                    let _ = res_tx.send(VolumeResult::Reading(r));
+                                }
+                                Err(e) => {
+                                    last = None;
+                                    let _ = res_tx.send(VolumeResult::Unavailable(e));
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-        });
-        Self { cmd_tx, result_rx }
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 }
 
@@ -118,7 +123,7 @@ mod tests {
     fn test_services_volume_worker_spawn_with_two_fast_adjustments_accumulate() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.40);
-        let worker = VolumeWorker::spawn_with(backend.clone());
+        let worker = VolumeWorker::spawn_with(backend.clone())?;
         worker.cmd_tx.send(VolumeCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
 
@@ -142,7 +147,7 @@ mod tests {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.50);
         backend.set_write_fails(true);
-        let worker = VolumeWorker::spawn_with(backend.clone());
+        let worker = VolumeWorker::spawn_with(backend.clone())?;
         worker.cmd_tx.send(VolumeCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
 
@@ -165,7 +170,7 @@ mod tests {
     {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.30);
-        let worker = VolumeWorker::spawn_with(backend.clone());
+        let worker = VolumeWorker::spawn_with(backend.clone())?;
 
         // -- Exec
         worker.cmd_tx.send(VolumeCommand::Adjust(10))?;
@@ -185,7 +190,7 @@ mod tests {
     {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.50);
-        let worker = VolumeWorker::spawn_with(backend.clone());
+        let worker = VolumeWorker::spawn_with(backend.clone())?;
         worker.cmd_tx.send(VolumeCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, VolumeResult::Reading(_)));
 
@@ -211,7 +216,7 @@ mod tests {
     fn test_services_volume_worker_spawn_with_reading_reports_mute_state() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.25);
-        let worker = VolumeWorker::spawn_with(backend);
+        let worker = VolumeWorker::spawn_with(backend)?;
 
         // -- Exec
         worker.cmd_tx.send(VolumeCommand::Read)?;

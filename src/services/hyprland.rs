@@ -1389,7 +1389,7 @@ mod tests {
                 .ok_or("Should have a socket directory")?,
         )?;
         let server = UnixListener::bind(paths.command())?;
-        let thread = std::thread::spawn(move || -> crate::Result<()> {
+        let thread = std::thread::Builder::new().spawn(move || -> crate::Result<()> {
             for (expected, reply) in [
                 (
                     "getoption general:col.active_border",
@@ -1423,7 +1423,7 @@ mod tests {
                 connection.write_all(reply.as_bytes())?;
             }
             Ok(())
-        });
+        })?;
         let mut lease = None;
         let accent = crate::theme::Color::from_rgb(200, 100, 50);
 

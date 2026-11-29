@@ -126,25 +126,28 @@ pub struct WallpaperRuntime {
 }
 
 impl WallpaperRuntime {
-    pub fn new(settings: WallpaperSettings) -> Self {
+    /// Start the decode worker. Fails when the OS refuses the worker thread.
+    pub fn new(settings: WallpaperSettings) -> crate::Result<Self> {
         let (work_tx, work_rx): WorkPair = mpsc::channel();
         let (result_tx, result_rx): ResultPair = mpsc::channel();
 
-        thread::spawn(move || {
-            while let Ok((generation, item)) = work_rx.recv() {
-                let result = match item {
-                    WorkItem::DecodeImage { path, settings } => {
-                        Self::decode_image(&path, &settings)
-                    }
-                    WorkItem::ScanAndDecode { folder, settings } => {
-                        Self::scan_and_decode(&folder, &settings)
-                    }
-                };
-                let _ = result_tx.send((generation, result));
-            }
-        });
+        thread::Builder::new()
+            .name("rshell-wallpaper".into())
+            .spawn(move || {
+                while let Ok((generation, item)) = work_rx.recv() {
+                    let result = match item {
+                        WorkItem::DecodeImage { path, settings } => {
+                            Self::decode_image(&path, &settings)
+                        }
+                        WorkItem::ScanAndDecode { folder, settings } => {
+                            Self::scan_and_decode(&folder, &settings)
+                        }
+                    };
+                    let _ = result_tx.send((generation, result));
+                }
+            })?;
 
-        Self {
+        Ok(Self {
             accepted: AcceptedState {
                 settings: settings.clone(),
                 slideshow_images: Vec::new(),
@@ -160,7 +163,7 @@ impl WallpaperRuntime {
             pending_slideshow_advance: false,
             pending_slideshow_index: None,
             last_slideshow_advance: None,
-        }
+        })
     }
 
     fn decode_image(path: &str, settings: &WallpaperSettings) -> ApplyResult {
@@ -460,7 +463,7 @@ mod tests {
     fn test_services_wallpaper_runtime_apply_static_rejects_stale_result() -> Result<()> {
         // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec
         let _gen1 = runtime.apply_static("/nonexistent/image.png".to_owned());
@@ -491,7 +494,7 @@ mod tests {
         img.save(&img_path)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec & Check
         // Apply valid image
@@ -520,7 +523,7 @@ mod tests {
     fn test_services_wallpaper_runtime_apply_slideshow_empty_folder_errors() -> Result<()> {
         // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec
         let result = runtime.apply_slideshow("/nonexistent/folder".to_owned(), 30);
@@ -593,7 +596,7 @@ mod tests {
         img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec
         let result = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30);
@@ -613,7 +616,7 @@ mod tests {
     fn test_services_wallpaper_runtime_apply_slideshow_rejects_invalid_interval() -> Result<()> {
         // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec
         let result = runtime.apply_slideshow("/tmp".to_owned(), 0);
@@ -642,7 +645,7 @@ mod tests {
         img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         // Start slideshow
         let _g1 = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
@@ -679,7 +682,7 @@ mod tests {
         img2.save(&p2)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
@@ -719,7 +722,7 @@ mod tests {
         img2.save(&static_img)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
@@ -751,7 +754,7 @@ mod tests {
         img.save(&p1)?;
 
         let settings = WallpaperSettings::default();
-        let mut runtime = WallpaperRuntime::new(settings);
+        let mut runtime = WallpaperRuntime::new(settings)?;
 
         let _g = runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
@@ -781,7 +784,7 @@ mod tests {
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]));
         image.save(dir.join("one.png"))?;
 
-        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default())?;
         runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
@@ -805,7 +808,7 @@ mod tests {
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([4, 5, 6]));
         image.save(dir.join("one.png"))?;
 
-        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default())?;
         runtime.apply_slideshow(dir.to_string_lossy().to_string(), 30)?;
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(
@@ -837,7 +840,7 @@ mod tests {
             image.save(dir.join(name))?;
         }
 
-        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default())?;
 
         // -- Exec
         runtime.apply_slideshow_with(
@@ -879,7 +882,7 @@ mod tests {
         let image = image::RgbImage::from_pixel(1, 1, image::Rgb([10, 11, 12]));
         image.save(&path)?;
 
-        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default());
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default())?;
 
         // -- Exec
         runtime.apply_static_with(path.to_string_lossy().to_string(), WallpaperFit::Fit);

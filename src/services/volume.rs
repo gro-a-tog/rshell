@@ -49,24 +49,17 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_handle = stdout.map(|pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let mut reader = std::io::BufReader::new(pipe);
-            let _ = reader.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_handle = stderr.map(|pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let mut reader = std::io::BufReader::new(pipe);
-            let _ = reader.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let out_handle = read_to_end_on_thread("rshell-child-stdout", child.stdout.take());
+    let err_handle = read_to_end_on_thread("rshell-child-stderr", child.stderr.take());
+    let (out_handle, err_handle) = match (out_handle, err_handle) {
+        (Ok(out_handle), Ok(err_handle)) => (out_handle, err_handle),
+        (Err(error), _) | (_, Err(error)) => {
+            // Killing the child closes its pipes, so a reader that started ends.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -99,6 +92,24 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
         }
         None => Err(format!("{program} timed out").into()),
     }
+}
+
+/// Read a child pipe to its end on a named thread.
+fn read_to_end_on_thread(
+    name: &str,
+    pipe: Option<impl Read + Send + 'static>,
+) -> std::io::Result<Option<std::thread::JoinHandle<Vec<u8>>>> {
+    pipe.map(|pipe| {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let mut reader = std::io::BufReader::new(pipe);
+                let _ = reader.read_to_end(&mut buf);
+                buf
+            })
+    })
+    .transpose()
 }
 
 /// Real backend that runs wpctl with a bounded child lifetime.

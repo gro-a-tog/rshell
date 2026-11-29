@@ -354,10 +354,10 @@ mod tests {
         let coordinator = Arc::new(Mutex::new(NotificationCoordinator::default()));
         let worker_coordinator = coordinator.clone();
         let (shutdown_tx, shutdown_rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
+        let handle = std::thread::Builder::new().spawn(move || {
             let server = NotificationServer::from_coordinator(worker_coordinator)?;
             server.run_scheduler(shutdown_rx)
-        });
+        })?;
 
         let client = Connection::session()?;
         let bus = zbus::blocking::Proxy::new(
@@ -387,7 +387,7 @@ mod tests {
         )?;
         let mut signals = proxy.receive_signal("NotificationClosed")?;
         let (signal_tx, signal_rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let result = (|| -> crate::Result<(u32, u32)> {
                 let message = signals
                     .next()
@@ -395,7 +395,7 @@ mod tests {
                 Ok(message.body().deserialize::<(u32, u32)>()?)
             })();
             let _ = signal_tx.send(result);
-        });
+        })?;
 
         // -- Exec & Check
         let id: u32 = proxy.call(

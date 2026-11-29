@@ -328,10 +328,55 @@ impl StartupSettings {
     }
 }
 
+/// The background runtimes that the shell cannot run without.
+///
+/// They start before the shell entity, so a failure stops startup the way a
+/// failed [`Session::start`] does.
+struct StartupRuntimes {
+    shell_config: crate::services::shell_config::ShellConfigRuntime,
+    wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime,
+}
+
+impl StartupRuntimes {
+    /// Start the runtimes with the saved settings. Fails when the OS refuses a
+    /// worker thread.
+    fn start(settings: &StartupSettings) -> crate::Result<Self> {
+        Ok(Self {
+            shell_config: crate::services::shell_config::ShellConfigRuntime::new(
+                settings.shell.clone(),
+            )?,
+            wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime::new(
+                settings.wallpaper.clone(),
+            )?,
+        })
+    }
+
+    /// Start the runtimes with default settings for an offline scenario. The
+    /// shell configuration runtime saves to `config_path`. Fails when the OS
+    /// refuses a worker thread.
+    #[cfg(test)]
+    fn start_for_test(config_path: impl Into<std::path::PathBuf>) -> crate::Result<Self> {
+        Ok(Self {
+            shell_config: crate::services::shell_config::ShellConfigRuntime::from_path(
+                crate::services::shell_config::ShellConfig::default(),
+                config_path,
+            )?,
+            wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime::new(
+                Default::default(),
+            )?,
+        })
+    }
+}
+
 impl ShellApp {
     /// Build the application state on a started session and start the
     /// background runtime.
-    fn new(cx: &mut Context<Self>, startup: StartupSettings, session: Session) -> Self {
+    fn new(
+        cx: &mut Context<Self>,
+        startup: StartupSettings,
+        session: Session,
+        runtimes: StartupRuntimes,
+    ) -> Self {
         let shell_config = &startup.shell;
         let mut tokens = Tokens::from_environment();
         // The saved appearance settings win over the environment defaults.
@@ -416,23 +461,27 @@ impl ShellApp {
         })
         .detach();
 
-        let sensor_updates = crate::services::sensors::watch();
-        cx.spawn(async move |weak, cx| {
-            while let Ok(sample) = sensor_updates.recv().await {
-                if weak
-                    .update(cx, |shell, cx| {
-                        if shell.sensors != sample {
-                            shell.sensors = sample;
-                            cx.notify();
+        match crate::services::sensors::watch() {
+            Ok(sensor_updates) => {
+                cx.spawn(async move |weak, cx| {
+                    while let Ok(sample) = sensor_updates.recv().await {
+                        if weak
+                            .update(cx, |shell, cx| {
+                                if shell.sensors != sample {
+                                    shell.sensors = sample;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+                    }
+                })
+                .detach();
             }
-        })
-        .detach();
+            Err(error) => error!("failed to start the sensors thread: {error}"),
+        }
 
         cx.spawn(async move |weak, cx| {
             let mut next_weather = None;
@@ -583,27 +632,42 @@ impl ShellApp {
                 let coord = shell.notification_coordinator.clone();
                 let status = shell.notification_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
-                let handle = std::thread::spawn(move || {
-                    match crate::services::dbus_notification::NotificationServer::from_coordinator(
-                        coord,
-                    ) {
-                        Ok(server) => {
-                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                crate::services::diagnostics::RuntimeStatus::Ready;
-                            if let Err(error) = server.run_scheduler(rx) {
-                                error!("notification scheduler failed: {error}");
+                let spawned = std::thread::Builder::new()
+                    .name("rshell-notifications".into())
+                    .spawn(move || {
+                        match crate::services::dbus_notification::NotificationServer::from_coordinator(
+                            coord,
+                        ) {
+                            Ok(server) => {
+                                *status.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    crate::services::diagnostics::RuntimeStatus::Ready;
+                                if let Err(error) = server.run_scheduler(rx) {
+                                    error!("notification scheduler failed: {error}");
+                                }
+                            }
+                            Err(e) => {
+                                let e = crate::Error::from(e);
+                                *status.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    crate::services::diagnostics::RuntimeStatus::Unavailable((&e).into());
+                                error!("notification server failed: {e}");
                             }
                         }
-                        Err(e) => {
-                            let e = crate::Error::from(e);
-                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                crate::services::diagnostics::RuntimeStatus::Unavailable((&e).into());
-                            error!("notification server failed: {e}");
-                        }
+                    });
+                match spawned {
+                    Ok(handle) => {
+                        shell.notification_shutdown_tx = Some(tx);
+                        shell.notification_server_thread = Some(handle);
                     }
-                });
-                shell.notification_shutdown_tx = Some(tx);
-                shell.notification_server_thread = Some(handle);
+                    Err(error) => {
+                        let error = crate::Error::from(error);
+                        error!("failed to start the notification server thread: {error}");
+                        *shell
+                            .notification_status
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) =
+                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.into());
+                    }
+                }
             });
 
             // Startup: spawn tray worker.
@@ -625,8 +689,10 @@ impl ShellApp {
             // Startup: spawn the launcher worker. It discovers the desktop
             // entries on its own thread and publishes the catalog.
             let _ = weak.update(cx, |shell, _cx| {
-                shell.launcher_worker =
-                    Some(crate::services::app_launcher::LauncherWorker::spawn());
+                match crate::services::app_launcher::LauncherWorker::spawn() {
+                    Ok(worker) => shell.launcher_worker = Some(worker),
+                    Err(error) => error!("failed to start the launcher worker: {error}"),
+                }
             });
 
             // Startup: spawn the clipboard worker only when the user opted in.
@@ -636,53 +702,73 @@ impl ShellApp {
                 }
             });
 
-            let network_updates = crate::services::network::watch();
-            let network_shell = weak.clone();
-            cx.spawn(async move |cx| {
-                while let Ok(status) = network_updates.recv().await {
-                    if network_shell.update(cx, |shell, cx| {
-                        shell.network_status = status;
-                        cx.notify();
-                    }).is_err() {
-                        break;
-                    }
+            match crate::services::network::watch() {
+                Ok(network_updates) => {
+                    let network_shell = weak.clone();
+                    cx.spawn(async move |cx| {
+                        while let Ok(status) = network_updates.recv().await {
+                            if network_shell.update(cx, |shell, cx| {
+                                shell.network_status = status;
+                                cx.notify();
+                            }).is_err() {
+                                break;
+                            }
+                        }
+                    }).detach();
                 }
-            }).detach();
+                Err(error) => error!("failed to start the network watcher: {error}"),
+            }
 
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::mpris_worker::MediaWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::mpris_worker::MediaCommand::Refresh);
-                shell.media_worker = Some(worker);
+                match crate::services::mpris_worker::MediaWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::mpris_worker::MediaCommand::Refresh);
+                        shell.media_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the media worker: {error}"),
+                }
             });
 
             // Startup: spawn battery worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::battery_worker::BatteryWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::battery_worker::BatteryCommand::Read);
-                shell.battery_worker = Some(worker);
+                match crate::services::battery_worker::BatteryWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::battery_worker::BatteryCommand::Read);
+                        shell.battery_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the battery worker: {error}"),
+                }
             });
 
             // Startup: spawn backlight worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::backlight_worker::BacklightWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::backlight_worker::BacklightCommand::Read);
-                shell.backlight_worker = Some(worker);
+                match crate::services::backlight_worker::BacklightWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::backlight_worker::BacklightCommand::Read);
+                        shell.backlight_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the backlight worker: {error}"),
+                }
             });
 
             // Startup: spawn serialized volume worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::volume_worker::VolumeWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::volume_worker::VolumeCommand::Read);
-                shell.volume_worker = Some(worker);
+                match crate::services::volume_worker::VolumeWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::volume_worker::VolumeCommand::Read);
+                        shell.volume_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the volume worker: {error}"),
+                }
             });
 
             // Startup: apply saved static wallpaper if configured.
@@ -1024,40 +1110,28 @@ impl ShellApp {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
-        let shell_config_runtime =
-            crate::services::shell_config::ShellConfigRuntime::new(shell_config.clone());
 
-        Self::build_state(
-            cx,
-            tokens,
-            startup,
-            shell_config_runtime,
-            session,
-            preferred_output,
-        )
+        Self::build_state(cx, tokens, startup, runtimes, session, preferred_output)
     }
 
-    /// Build the shell state without starting runtime services.
+    /// Build the shell state on `runtimes` without starting runtime services.
     ///
     /// The production constructor starts each service after this state is
     /// built. Offline scenario tests use this path so they never contact a
-    /// compositor, session bus, audio device, or power service.
+    /// compositor, session bus, audio device, or power service. They start
+    /// `runtimes` with [`StartupRuntimes::start_for_test`].
     #[cfg(test)]
-    fn new_for_test(cx: &mut Context<Self>, config_path: std::path::PathBuf) -> Self {
-        let shell_config = crate::services::shell_config::ShellConfig::default();
-        let shell_config_runtime = crate::services::shell_config::ShellConfigRuntime::from_path(
-            shell_config.clone(),
-            config_path,
-        );
+    fn new_for_test(cx: &mut Context<Self>, runtimes: StartupRuntimes) -> Self {
+        let startup = StartupSettings {
+            shell: runtimes.shell_config.settings().clone(),
+            wallpaper: runtimes.wallpaper.settings().clone(),
+            clock: chrono::Local::now(),
+        };
         Self::build_state(
             cx,
             Tokens::built_in(),
-            StartupSettings {
-                shell: shell_config,
-                wallpaper: Default::default(),
-                clock: chrono::Local::now(),
-            },
-            shell_config_runtime,
+            startup,
+            runtimes,
             Session::disabled(),
             None,
         )
@@ -1068,14 +1142,14 @@ impl ShellApp {
         cx: &mut Context<Self>,
         tokens: Tokens,
         startup: StartupSettings,
-        shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
+        runtimes: StartupRuntimes,
         session: Session,
         preferred_output: Option<String>,
     ) -> Self {
         let StartupSettings {
             shell: shell_config,
-            wallpaper: wallpaper_settings,
             clock,
+            ..
         } = startup;
         let offline_mode = session.is_inert();
         let subscription = if offline_mode {
@@ -1117,9 +1191,7 @@ impl ShellApp {
             clipboard_window: None,
             clipboard_entity: None,
             clipboard_window_request: None,
-            wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
-                wallpaper_settings,
-            ),
+            wallpaper_runtime: runtimes.wallpaper,
             wallpaper_user_apply_generation: None,
             brightness_level: None,
             display_brightness: Default::default(),
@@ -1159,7 +1231,7 @@ impl ShellApp {
             dock_target: None,
             dock_reveal: dock::EdgeReveal::default(),
             shell_config: shell_config.clone(),
-            shell_config_runtime,
+            shell_config_runtime: runtimes.shell_config,
             keyboard_name: None,
             last_notification_revision: 0,
             last_notification_arrival: 0,
@@ -1495,8 +1567,18 @@ impl ShellApp {
         if self.clipboard_worker.is_some() {
             return;
         }
-        self.clipboard_worker = Some(crate::services::clipboard_worker::ClipboardWorker::spawn());
-        self.clipboard_status = crate::services::clipboard_history::ClipboardStatus::Starting;
+        match crate::services::clipboard_worker::ClipboardWorker::spawn() {
+            Ok(worker) => {
+                self.clipboard_worker = Some(worker);
+                self.clipboard_status =
+                    crate::services::clipboard_history::ClipboardStatus::Starting;
+            }
+            Err(error) => {
+                error!("failed to start the clipboard worker: {error}");
+                self.clipboard_status =
+                    crate::services::clipboard_history::ClipboardStatus::Unavailable(error.into());
+            }
+        }
         self.clipboard_clear_pending = false;
     }
 
@@ -3989,7 +4071,14 @@ pub fn open_shell(
                 std::process::exit(1);
             }
         };
-        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup, session)));
+        let runtimes = match StartupRuntimes::start(&startup) {
+            Ok(runtimes) => runtimes,
+            Err(error) => {
+                error!("failed to start the shell runtimes: {error}");
+                std::process::exit(1);
+            }
+        };
+        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup, session, runtimes)));
         while let Ok((command, reply)) = commands.recv().await {
             shell.update(cx, |shell, cx| {
                 shell.dispatch_command_request(&command, reply, cx);
@@ -4027,9 +4116,16 @@ pub fn open_smoke_window(cx: &mut App, seconds: u64) {
                 std::process::exit(1);
             }
         };
+        let runtimes = match StartupRuntimes::start(&startup) {
+            Ok(runtimes) => runtimes,
+            Err(error) => {
+                eprintln!("failed to start the shell runtimes: {error}");
+                std::process::exit(1);
+            }
+        };
         cx.update(|cx| {
             if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| {
-                cx.new(|cx| ShellApp::new(cx, startup, session))
+                cx.new(|cx| ShellApp::new(cx, startup, session, runtimes))
             }) {
                 eprintln!("failed to open rshell window: {error:#}");
                 std::process::exit(1);

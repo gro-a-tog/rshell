@@ -184,18 +184,31 @@ fn main() {
                         // joins the worker.
                         let (cmd_tx, cmd_rx) = async_channel::bounded(1);
                         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
-                        let handle = std::thread::spawn(move || {
-                            match services::command_server::CommandServer::bind() {
-                                Ok(server) => {
-                                    if let Err(error) = server.serve(&cmd_tx, shutdown_rx) {
-                                        warn!("the command socket stopped: {error}");
+                        let worker = std::thread::Builder::new()
+                            .name("rshell-command-socket".into())
+                            .spawn(move || {
+                                match services::command_server::CommandServer::bind() {
+                                    Ok(server) => {
+                                        if let Err(error) = server.serve(&cmd_tx, shutdown_rx) {
+                                            warn!("the command socket stopped: {error}");
+                                        }
+                                    }
+                                    Err(error) => {
+                                        warn!("failed to open the command socket: {error}");
                                     }
                                 }
-                                Err(error) => warn!("failed to open the command socket: {error}"),
+                            });
+                        // Without the worker the command channel closes, as it
+                        // does when the socket cannot bind.
+                        match worker {
+                            Ok(handle) => {
+                                if let Ok(mut guard) = COMMAND_WORKER.lock() {
+                                    *guard = Some((shutdown_tx, handle));
+                                }
                             }
-                        });
-                        if let Ok(mut guard) = COMMAND_WORKER.lock() {
-                            *guard = Some((shutdown_tx, handle));
+                            Err(error) => {
+                                error!("failed to start the command socket thread: {error}");
+                            }
                         }
                         app::open_shell(cx, cmd_rx);
                     }

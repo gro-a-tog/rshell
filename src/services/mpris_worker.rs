@@ -21,49 +21,54 @@ pub struct MediaWorker {
 }
 
 impl MediaWorker {
-    pub fn spawn() -> Self {
+    /// Spawn the worker. Fails when the OS refuses the worker thread.
+    pub fn spawn() -> crate::Result<Self> {
         Self::spawn_with(std::sync::Arc::new(crate::services::mpris::DbusBackend))
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
-    pub fn spawn_with(backend: crate::services::mpris::SharedBackend) -> Self {
+    pub fn spawn_with(backend: crate::services::mpris::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<MediaCommand>();
         let (res_tx, result_rx) = mpsc::channel::<MediaResult>();
-        std::thread::spawn(move || {
-            loop {
-                match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                    Ok(MediaCommand::Refresh) => {
-                        let mut infos = Vec::new();
-                        for player in crate::services::mpris::players(&*backend) {
-                            if let Some(info) = crate::services::mpris::read(&*backend, &player) {
-                                infos.push(info);
+        std::thread::Builder::new()
+            .name("rshell-media".into())
+            .spawn(move || {
+                loop {
+                    match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                        Ok(MediaCommand::Refresh) => {
+                            let mut infos = Vec::new();
+                            for player in crate::services::mpris::players(&*backend) {
+                                if let Some(info) = crate::services::mpris::read(&*backend, &player)
+                                {
+                                    infos.push(info);
+                                }
+                            }
+                            let _ = res_tx.send(MediaResult::Players(infos));
+                        }
+                        Ok(MediaCommand::PlayPause(player)) => {
+                            match crate::services::mpris::play_pause(&*backend, &player) {
+                                Ok(()) => {
+                                    let _ = res_tx.send(MediaResult::ActionConfirmed);
+                                }
+                                Err(error) => {
+                                    let _ = res_tx.send(MediaResult::ActionFailed(error));
+                                }
                             }
                         }
-                        let _ = res_tx.send(MediaResult::Players(infos));
-                    }
-                    Ok(MediaCommand::PlayPause(player)) => {
-                        match crate::services::mpris::play_pause(&*backend, &player) {
-                            Ok(()) => {
-                                let _ = res_tx.send(MediaResult::ActionConfirmed);
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let mut infos = Vec::new();
+                            for player in crate::services::mpris::players(&*backend) {
+                                if let Some(info) = crate::services::mpris::read(&*backend, &player)
+                                {
+                                    infos.push(info);
+                                }
                             }
-                            Err(error) => {
-                                let _ = res_tx.send(MediaResult::ActionFailed(error));
-                            }
+                            let _ = res_tx.send(MediaResult::Players(infos));
                         }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let mut infos = Vec::new();
-                        for player in crate::services::mpris::players(&*backend) {
-                            if let Some(info) = crate::services::mpris::read(&*backend, &player) {
-                                infos.push(info);
-                            }
-                        }
-                        let _ = res_tx.send(MediaResult::Players(infos));
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-        });
-        Self { cmd_tx, result_rx }
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 }

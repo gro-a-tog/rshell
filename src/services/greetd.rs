@@ -179,7 +179,7 @@ mod tests {
         let (updates, update_rx) = async_channel::bounded(2);
         let (answers, answer_rx) = async_channel::bounded(1);
         answers.try_send("fixture".into())?;
-        let server = std::thread::spawn(move || -> crate::Result<()> {
+        let server = std::thread::Builder::new().spawn(move || -> crate::Result<()> {
             assert_eq!(
                 read_request(&mut server)?,
                 json!({"type":"create_session","username":"test"})
@@ -213,7 +213,7 @@ mod tests {
             );
             send_reply(&mut server, json!({"type":"success"}))?;
             Ok(())
-        });
+        })?;
         let cmd = ["start-hyprland".into(), "--fixture".into()];
 
         // -- Exec

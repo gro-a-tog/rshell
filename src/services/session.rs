@@ -1315,7 +1315,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let current_session = Arc::new(AtomicU64::new(1));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             command_worker(
                 SessionConfig { paths: None },
                 command_rx,
@@ -1324,7 +1324,7 @@ mod tests {
                 current_session,
                 dispatch_syntax,
             )
-        });
+        })?;
 
         // -- Exec
         command_tx.send_blocking(Command::FocusWorkspace {
@@ -1621,7 +1621,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let current_session = Arc::new(AtomicU64::new(1));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             command_worker(
                 SessionConfig { paths: None },
                 command_rx,
@@ -1630,7 +1630,7 @@ mod tests {
                 current_session,
                 dispatch_syntax,
             )
-        });
+        })?;
 
         // -- Exec
         command_tx.send_blocking(Command::ActivateWindow {
@@ -1706,21 +1706,21 @@ mod tests {
 
             {
                 let stop = Arc::clone(&stop);
-                thread::spawn(move || {
+                thread::Builder::new().spawn(move || {
                     if let Ok((stream, _)) = event_listener.accept() {
                         let _ = accepted_tx.send(stream);
                     }
                     while !stop.load(Ordering::Acquire) {
                         thread::sleep(Duration::from_millis(20));
                     }
-                });
+                })?;
             }
 
             let version = version.to_owned();
             let (request_tx, request_rx) = mpsc::channel();
             {
                 let stop = Arc::clone(&stop);
-                thread::spawn(move || {
+                thread::Builder::new().spawn(move || {
                     let mut switched = false;
                     let mut minimized = false;
                     for connection in command_listener.incoming() {
@@ -1812,7 +1812,7 @@ mod tests {
                         let _ = connection.write_all(reply.as_bytes());
                         let _ = connection.flush();
                     }
-                });
+                })?;
             }
 
             Ok(Self {

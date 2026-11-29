@@ -28,104 +28,108 @@ pub struct BacklightWorker {
 }
 
 impl BacklightWorker {
-    pub fn spawn() -> Self {
+    /// Spawn the worker. Fails when the OS refuses the worker thread.
+    pub fn spawn() -> crate::Result<Self> {
         Self::spawn_with(std::sync::Arc::new(
             crate::services::backlight::SysfsBackend,
         ))
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
-    pub fn spawn_with(backend: crate::services::backlight::SharedBackend) -> Self {
+    pub fn spawn_with(backend: crate::services::backlight::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BacklightCommand>();
         let (res_tx, result_rx) = mpsc::channel::<BacklightResult>();
-        std::thread::spawn(move || {
-            let mut last: Option<crate::services::backlight::BacklightDevice> = None;
-            let mut displays = super::display_brightness::DisplayBrightness::from_env();
-            loop {
-                match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                    Ok(BacklightCommand::ReadOutputs(outputs)) => {
-                        for name in outputs {
-                            let value = displays.read(&name, &*backend);
+        std::thread::Builder::new()
+            .name("rshell-backlight".into())
+            .spawn(move || {
+                let mut last: Option<crate::services::backlight::BacklightDevice> = None;
+                let mut displays = super::display_brightness::DisplayBrightness::from_env();
+                loop {
+                    match cmd_rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                        Ok(BacklightCommand::ReadOutputs(outputs)) => {
+                            for name in outputs {
+                                let value = displays.read(&name, &*backend);
+                                let _ = res_tx.send(BacklightResult::Output { name, value });
+                            }
+                        }
+                        Ok(BacklightCommand::AdjustOutput {
+                            output: name,
+                            delta,
+                        }) => {
+                            let value = displays.adjust(&name, &*backend, delta);
                             let _ = res_tx.send(BacklightResult::Output { name, value });
                         }
-                    }
-                    Ok(BacklightCommand::AdjustOutput {
-                        output: name,
-                        delta,
-                    }) => {
-                        let value = displays.adjust(&name, &*backend, delta);
-                        let _ = res_tx.send(BacklightResult::Output { name, value });
-                    }
-                    Ok(BacklightCommand::Read) => {
-                        let devices = crate::services::backlight::discover_with(&*backend);
-                        match devices.first() {
-                            Some(device) => {
-                                last = Some(device.clone());
-                                let _ = res_tx.send(BacklightResult::Reading(device.clone()));
-                            }
-                            None => {
-                                last = None;
-                                let _ = res_tx.send(BacklightResult::Unavailable);
-                            }
-                        }
-                    }
-                    Ok(BacklightCommand::Adjust(delta)) => {
-                        if last.is_none() {
+                        Ok(BacklightCommand::Read) => {
                             let devices = crate::services::backlight::discover_with(&*backend);
                             match devices.first() {
-                                Some(device) => last = Some(device.clone()),
+                                Some(device) => {
+                                    last = Some(device.clone());
+                                    let _ = res_tx.send(BacklightResult::Reading(device.clone()));
+                                }
                                 None => {
+                                    last = None;
                                     let _ = res_tx.send(BacklightResult::Unavailable);
-                                    continue;
                                 }
                             }
                         }
-                        let Some(device) = last.as_ref() else {
-                            let _ = res_tx.send(BacklightResult::Unavailable);
-                            continue;
-                        };
-                        let current = device.percentage() as i16;
-                        let new_pct = (current + delta as i16).clamp(0, 100) as u8;
-                        let level =
-                            crate::services::backlight::percentage_to_level(device, new_pct);
-                        match backend.write_level(&device.name, level) {
-                            Ok(()) => {
+                        Ok(BacklightCommand::Adjust(delta)) => {
+                            if last.is_none() {
                                 let devices = crate::services::backlight::discover_with(&*backend);
                                 match devices.first() {
-                                    Some(updated) => {
-                                        last = Some(updated.clone());
-                                        let _ =
-                                            res_tx.send(BacklightResult::Adjusted(updated.clone()));
-                                    }
+                                    Some(device) => last = Some(device.clone()),
                                     None => {
-                                        last = None;
                                         let _ = res_tx.send(BacklightResult::Unavailable);
+                                        continue;
                                     }
                                 }
                             }
-                            Err(e) => {
-                                let _ = res_tx.send(BacklightResult::Error(e));
-                            }
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let devices = crate::services::backlight::discover_with(&*backend);
-                        match devices.first() {
-                            Some(device) => {
-                                last = Some(device.clone());
-                                let _ = res_tx.send(BacklightResult::Reading(device.clone()));
-                            }
-                            None => {
-                                last = None;
+                            let Some(device) = last.as_ref() else {
                                 let _ = res_tx.send(BacklightResult::Unavailable);
+                                continue;
+                            };
+                            let current = device.percentage() as i16;
+                            let new_pct = (current + delta as i16).clamp(0, 100) as u8;
+                            let level =
+                                crate::services::backlight::percentage_to_level(device, new_pct);
+                            match backend.write_level(&device.name, level) {
+                                Ok(()) => {
+                                    let devices =
+                                        crate::services::backlight::discover_with(&*backend);
+                                    match devices.first() {
+                                        Some(updated) => {
+                                            last = Some(updated.clone());
+                                            let _ = res_tx
+                                                .send(BacklightResult::Adjusted(updated.clone()));
+                                        }
+                                        None => {
+                                            last = None;
+                                            let _ = res_tx.send(BacklightResult::Unavailable);
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = res_tx.send(BacklightResult::Error(e));
+                                }
                             }
                         }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let devices = crate::services::backlight::discover_with(&*backend);
+                            match devices.first() {
+                                Some(device) => {
+                                    last = Some(device.clone());
+                                    let _ = res_tx.send(BacklightResult::Reading(device.clone()));
+                                }
+                                None => {
+                                    last = None;
+                                    let _ = res_tx.send(BacklightResult::Unavailable);
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-        });
-        Self { cmd_tx, result_rx }
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 }
 
@@ -143,7 +147,7 @@ mod tests {
     fn test_services_backlight_worker_spawn_with_read_reports_current_percentage() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend);
+        let worker = BacklightWorker::spawn_with(backend)?;
 
         // -- Exec
         worker.cmd_tx.send(BacklightCommand::Read)?;
@@ -161,7 +165,7 @@ mod tests {
     fn test_services_backlight_worker_spawn_with_no_device_reports_unavailable() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(Vec::new());
-        let worker = BacklightWorker::spawn_with(backend);
+        let worker = BacklightWorker::spawn_with(backend)?;
 
         // -- Exec
         worker.cmd_tx.send(BacklightCommand::Read)?;
@@ -180,7 +184,7 @@ mod tests {
     -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
+        let worker = BacklightWorker::spawn_with(backend.clone())?;
         worker.cmd_tx.send(BacklightCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
 
@@ -202,7 +206,7 @@ mod tests {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
         backend.set_fail_write(true);
-        let worker = BacklightWorker::spawn_with(backend);
+        let worker = BacklightWorker::spawn_with(backend)?;
         worker.cmd_tx.send(BacklightCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
 
@@ -225,7 +229,7 @@ mod tests {
     -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 200)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
+        let worker = BacklightWorker::spawn_with(backend.clone())?;
 
         // -- Exec
         worker.cmd_tx.send(BacklightCommand::Adjust(10))?;
@@ -244,7 +248,7 @@ mod tests {
     {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(vec![("test".to_owned(), 1000, 400)]);
-        let worker = BacklightWorker::spawn_with(backend.clone());
+        let worker = BacklightWorker::spawn_with(backend.clone())?;
         worker.cmd_tx.send(BacklightCommand::Read)?;
         assert!(matches!(recv_result(&worker)?, BacklightResult::Reading(_)));
 

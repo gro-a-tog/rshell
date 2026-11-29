@@ -610,12 +610,12 @@ mod tests {
         let (started_sender, started_receiver) = channel();
         let (release_sender, release_receiver) = channel();
         let (done_sender, done_receiver) = channel();
-        let worker = thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             // A failed step drops `done_sender`, so the final receive fails the test.
             if started_sender.send(()).is_ok() && release_receiver.recv().is_ok() {
                 let _ = done_sender.send(());
             }
-        });
+        })?;
         started_receiver.recv_timeout(Duration::from_secs(1))?;
         let mut controller = CaptureController {
             stop,
@@ -701,12 +701,12 @@ mod tests {
         let visible = Arc::new(AtomicBool::new(true));
         let (release_sender, release_receiver) = channel();
         let (done_sender, done_receiver) = channel();
-        let worker = thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             // A failed receive drops `done_sender`, so the final receive fails the test.
             if release_receiver.recv().is_ok() {
                 let _ = done_sender.send(());
             }
-        });
+        })?;
         let mut controller = CaptureController {
             stop,
             visible,
