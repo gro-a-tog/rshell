@@ -6,3 +6,7 @@ disallowed-macros = [
     { path = "std::println", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
     { path = "std::print", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
 ]
+disallowed-methods = [
+    { path = "std::io::stderr", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+    { path = "std::io::stdout", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
+]

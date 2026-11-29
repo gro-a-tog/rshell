@@ -20,6 +20,20 @@ elif [ "$status" -ne 1 ]; then
     exit "$status"
 fi
 
+if file_allows=$(git grep -n '#!\[allow(' -- src); then
+    echo "error: a file-level #![allow] silences a lint for a whole file:" >&2
+    echo "$file_allows" >&2
+    echo "Put #[expect(lint, reason = \"...\")] on the narrowest item instead." >&2
+    exit 1
+fi
+
+if root_pub=$(grep -nE '^[[:space:]]*pub[[:space:](]' src/main.rs); then
+    echo "error: src/main.rs declares public items, which hides dead code from forbid(dead_code):" >&2
+    echo "$root_pub" >&2
+    echo "Keep crate-root items private: child modules still reach them through crate::." >&2
+    exit 1
+fi
+
 if command -v nix >/dev/null 2>&1; then
     nix flake check --no-build --no-write-lock-file
 else

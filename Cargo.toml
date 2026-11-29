@@ -33,6 +33,7 @@ unused_imports = "forbid"
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
 expect_used = "deny"
 unwrap_used = "deny"
 
