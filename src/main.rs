@@ -5,6 +5,7 @@ mod capture;
 mod domain;
 mod greeter;
 mod layer_shell;
+mod logging;
 mod services;
 // S05 Meniscus material tokens and motion. Consumed by S06+ views.
 mod theme;
@@ -22,6 +23,7 @@ use std::{
 };
 
 use gpui_kit::QuitMode;
+use log::error;
 
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
@@ -54,6 +56,8 @@ fn system_font(alias: &str) -> Option<String> {
 }
 
 fn main() {
+    logging::init();
+
     let mut mode = RunMode::Normal;
     let mut smoke_test_seconds = SMOKE_TEST_DEFAULT_SECONDS;
     let mut layer_shell_test_seconds = LAYER_SHELL_TEST_DEFAULT_SECONDS;
@@ -164,7 +168,7 @@ fn main() {
                         if let Some(config) = greeter
                             && let Err(error) = greeter::open(config, clock, cx)
                         {
-                            eprintln!("rshell greeter: {error}");
+                            error!("greeter: {error}");
                             greeter_failed.set(true);
                             cx.quit();
                         }

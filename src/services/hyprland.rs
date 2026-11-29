@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use log::warn;
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Maximum bytes read from one request-socket reply.
@@ -465,7 +466,7 @@ impl Drop for DragResize {
             return;
         }
         if let Err(error) = self.apply(self.original) {
-            eprintln!("rshell: could not restore drag window size: {error}");
+            warn!("could not restore drag window size: {error}");
         }
     }
 }

@@ -99,6 +99,8 @@ The overview does not treat matching application metadata as proof that a captur
 
 The shell uses fonts installed on the host. It does not bundle fonts.
 
+Runtime diagnostics go to stderr through `env_logger`. Set `RUST_LOG` to change the filter, for example `RUST_LOG=rshell=debug`.
+
 ## Task status
 
 See [STATUS.md](STATUS.md) for the current implementation, verification evidence, and pending live-acceptance state.
