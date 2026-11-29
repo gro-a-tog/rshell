@@ -32,15 +32,25 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
                 let workspace = crate::domain::WorkspaceId::new(1);
                 shell.coordinator.record_failure(
                     crate::domain::Action::FocusWorkspace(workspace),
-                    "protocol error",
+                    crate::Error::custom("protocol error"),
                 );
                 shell.record_last_coordinator_failure();
-                assert_eq!(shell.command_error(), Some("protocol error"));
+                assert_eq!(
+                    shell.command_error().map(ToString::to_string).as_deref(),
+                    Some("protocol error")
+                );
                 assert_eq!(shell.failed_workspace(), Some(workspace));
                 shell.command_feedback_until = Some(std::time::Instant::now());
                 assert_eq!(shell.command_error(), None);
                 assert_eq!(shell.failed_workspace(), None);
-                assert_eq!(shell.coordinator.last_error(), Some("protocol error"));
+                assert_eq!(
+                    shell
+                        .coordinator
+                        .last_error()
+                        .map(ToString::to_string)
+                        .as_deref(),
+                    Some("protocol error")
+                );
             })
         });
         remove_scenario_files(&config_path);
@@ -72,7 +82,8 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
                 shell.handle_update(
                     SessionUpdate::Disconnected {
                         session: 0,
-                        reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                        reason: crate::Error::custom("HYPRLAND_INSTANCE_SIGNATURE is not set")
+                            .into(),
                         retrying: false,
                     },
                     cx,
@@ -82,7 +93,7 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
             assert_eq!(
                 shell.status(),
                 &ConnectionStatus::Unavailable {
-                    reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                    reason: crate::Error::custom("HYPRLAND_INSTANCE_SIGNATURE is not set").into(),
                     retrying: false,
                 }
             );
@@ -701,7 +712,7 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
             report
                 .failures
                 .iter()
-                .any(|failure| shows_wpctl_stderr(&failure.message)),
+                .any(|failure| shows_wpctl_stderr(&failure.message.to_string())),
             "{:?}",
             report.failures
         );

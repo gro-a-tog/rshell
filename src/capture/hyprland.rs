@@ -312,10 +312,11 @@ impl CaptureState {
             .is_some_and(|started| started.elapsed() >= CONSTRAINT_TIMEOUT)
     }
 
-    fn constraint_wait_error(&self) -> String {
+    fn constraint_wait_error(&self) -> Error {
         format!(
             "the compositor did not provide new capture constraints after a buffer-constraints failure within {CONSTRAINT_TIMEOUT:?}"
         )
+        .into()
     }
 
     fn select_target(&self, toplevel: &Toplevel) -> bool {
@@ -461,7 +462,7 @@ impl CaptureState {
             && self.ext_constraints.generation < required_generation
             && self.constraint_wait_timed_out()
         {
-            return Err(self.constraint_wait_error().into());
+            return Err(self.constraint_wait_error());
         }
 
         if !self.visible.load(Ordering::Acquire) {
@@ -477,7 +478,7 @@ impl CaptureState {
                 if let Some(required_generation) = self.ext_required_generation {
                     if self.ext_constraints.generation < required_generation {
                         if self.constraint_wait_timed_out() {
-                            return Err(self.constraint_wait_error().into());
+                            return Err(self.constraint_wait_error());
                         }
                         return Ok(());
                     }
@@ -568,18 +569,19 @@ impl CaptureState {
         !self.sent_frame && self.started.elapsed() >= STARTUP_TIMEOUT
     }
 
-    fn startup_timeout_error(&self) -> String {
+    fn startup_timeout_error(&self) -> Error {
         if self.target.is_none() {
             if self.target_address.is_some() {
-                return "No Wayland toplevel mapped to the selected window".to_owned();
+                return "No Wayland toplevel mapped to the selected window".into();
             }
             if let Some(app_id) = &self.target_app_id {
                 return format!(
                     "no mapped toplevel matched app ID {app_id:?} within {STARTUP_TIMEOUT:?}"
-                );
+                )
+                .into();
             }
         }
-        format!("the compositor did not produce a capture frame within {STARTUP_TIMEOUT:?}")
+        format!("the compositor did not produce a capture frame within {STARTUP_TIMEOUT:?}").into()
     }
 }
 
@@ -609,7 +611,7 @@ pub(crate) fn run(
         Ok(route) => route,
         Err(reason) => {
             let _ = statuses.send(CaptureStatus::Unavailable {
-                reason: reason.to_string(),
+                reason: reason.into(),
             });
             return Ok(());
         }
@@ -618,7 +620,8 @@ pub(crate) fn run(
         && (state.mapping_manager.is_none() || route != CaptureRoute::ImageCopy)
     {
         state.send_status(CaptureStatus::Unavailable {
-            reason: "The compositor does not provide mapped per-window capture".to_owned(),
+            reason: Error::custom("The compositor does not provide mapped per-window capture")
+                .into(),
         });
         return Ok(());
     }
@@ -725,7 +728,7 @@ fn event_loop_inner(state: &mut CaptureState, queue: &mut EventQueue<CaptureStat
         state.try_select_target(&queue.handle())?;
         state.manage_capture(&queue.handle())?;
         if state.startup_timed_out() {
-            let reason = state.startup_timeout_error();
+            let reason = state.startup_timeout_error().into();
             let _ = state.statuses.send(CaptureStatus::Unavailable { reason });
             return Ok(());
         }

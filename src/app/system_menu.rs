@@ -613,7 +613,7 @@ pub(super) struct SystemMenu {
     quick_controls: Option<quick_controls::State>,
     quick_request: u64,
     quick_pending: bool,
-    quick_error: Option<String>,
+    quick_error: Option<crate::Error>,
     confirm_logout: bool,
     motion: emerge::Emerge,
     page_motion: emerge::Emerge,
@@ -806,7 +806,7 @@ impl SystemMenu {
                         }
                         view.quick_error = error;
                     }
-                    Err(error) => view.quick_error = Some(error.to_string()),
+                    Err(error) => view.quick_error = Some(error),
                 }
                 cx.notify();
             });
@@ -925,7 +925,7 @@ impl SystemMenu {
             );
         }
         if let Some(error) = &self.quick_error {
-            list = list.child(div().text_color(secondary).child(error.clone()));
+            list = list.child(div().text_color(secondary).child(error.to_string()));
         }
         list = list.child(
             div()

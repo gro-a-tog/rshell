@@ -245,7 +245,7 @@ pub enum LauncherResult {
     /// The entry did not start.
     Failed {
         id: String,
-        message: String,
+        message: crate::Failure,
         request: u64,
     },
 }
@@ -382,17 +382,17 @@ fn run_worker(
             None => LauncherResult::Failed {
                 id: id.clone(),
                 request,
-                message: format!("unknown desktop entry: {id}"),
+                message: crate::Error::custom(format!("unknown desktop entry: {id}")).into(),
             },
             Some(entry) => match backend.launch(entry, &args) {
                 Ok(_) => LauncherResult::Started {
                     id: id.clone(),
                     request,
                 },
-                Err(message) => LauncherResult::Failed {
+                Err(error) => LauncherResult::Failed {
                     id: id.clone(),
                     request,
-                    message: message.to_string(),
+                    message: error.into(),
                 },
             },
         };
@@ -652,7 +652,7 @@ mod tests {
             } => {
                 assert_eq!(request, 42);
                 assert_eq!(id, "missing");
-                assert!(message.contains("unknown desktop entry"));
+                assert!(message.to_string().contains("unknown desktop entry"));
             }
             other => panic!("unexpected result: {other:?}"),
         }
@@ -683,7 +683,7 @@ mod tests {
             } => {
                 assert_eq!(request, 42);
                 assert_eq!(id, "firefox");
-                assert_eq!(message, "spawn failed");
+                assert_eq!(message.to_string(), "spawn failed");
             }
             other => panic!("unexpected result: {other:?}"),
         }

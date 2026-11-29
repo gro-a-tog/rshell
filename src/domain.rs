@@ -642,7 +642,7 @@ pub enum ActionResult {
     Failed {
         action: ActionId,
         generation: SessionGeneration,
-        message: String,
+        message: crate::Failure,
     },
 }
 

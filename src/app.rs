@@ -270,7 +270,7 @@ pub struct ShellApp {
         std::sync::Arc<std::sync::Mutex<crate::services::diagnostics::RuntimeStatus>>,
 
     /// The last volume service error.
-    volume_error: Option<String>,
+    volume_error: Option<crate::Error>,
 
     /// Whether the battery service confirmed that no battery is available.
     battery_unavailable: bool,
@@ -530,8 +530,7 @@ impl ShellApp {
         let (saved, save_results) = async_channel::unbounded();
         let mut save_worker = Some(cx.background_executor().spawn(async move {
             while let Ok((generation, settings)) = save_requests.recv().await {
-                let result = crate::services::wallpaper::save_settings(&settings)
-                    .map_err(|error| error.to_string());
+                let result = crate::services::wallpaper::save_settings(&settings);
                 let _ = saved.try_send((generation, result));
             }
         }));
@@ -554,7 +553,7 @@ impl ShellApp {
                         if let Err(error) = &result {
                             shell
                                 .failure_history
-                                .record("Persist wallpaper settings", error.clone());
+                                .record("Persist wallpaper settings", error);
                         }
                         if shell.wallpaper_user_apply_generation == Some(generation)
                             && let Some(entity) = &shell.settings_entity
@@ -596,8 +595,9 @@ impl ShellApp {
                             }
                         }
                         Err(e) => {
+                            let e = crate::Error::from(e);
                             *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                crate::services::diagnostics::RuntimeStatus::Unavailable(e.to_string());
+                                crate::services::diagnostics::RuntimeStatus::Unavailable((&e).into());
                             error!("notification server failed: {e}");
                         }
                     }
@@ -615,9 +615,9 @@ impl ShellApp {
                     }
                     Err(error) => {
                         shell.tray_status =
-                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.to_string());
+                            crate::services::diagnostics::RuntimeStatus::Unavailable((&error).into());
                         shell.failure_history
-                            .record("Register system tray", error.to_string());
+                            .record("Register system tray", error);
                     }
                 }
             });
@@ -728,8 +728,10 @@ impl ShellApp {
                                         crate::services::diagnostics::RuntimeStatus::Ready
                                     } else {
                                         crate::services::diagnostics::RuntimeStatus::Unavailable(
-                                            "another StatusNotifierWatcher owns the bus name"
-                                                .to_owned(),
+                                            crate::Error::custom(
+                                                "another StatusNotifierWatcher owns the bus name",
+                                            )
+                                            .into(),
                                         )
                                     };
                                 }
@@ -908,7 +910,7 @@ impl ShellApp {
                                     error,
                                 ) => {
                                     shell.failure_history
-                                        .record("Control media playback", error.clone());
+                                        .record("Control media playback", &error);
                                     shell.osd.set(format!("Media error: {error}"));
                                     cx.notify();
                                 }
@@ -959,7 +961,7 @@ impl ShellApp {
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
                                     shell.failure_history
-                                        .record("Adjust screen brightness", e.clone());
+                                        .record("Adjust screen brightness", &e);
                                     shell.osd.set(format!("Brightness error: {e}"));
                                     cx.notify();
                                 }
@@ -1210,7 +1212,7 @@ impl ShellApp {
     }
 
     /// The most recent command failure shown in the status cluster.
-    pub fn command_error(&self) -> Option<&str> {
+    pub fn command_error(&self) -> Option<&crate::Failure> {
         self.command_feedback_until
             .filter(|until| std::time::Instant::now() < *until)
             .and(self.coordinator.last_error())
@@ -1234,7 +1236,7 @@ impl ShellApp {
             .map(|(action, message)| {
                 (
                     crate::services::diagnostics::action_label(action),
-                    message.to_owned(),
+                    message.clone(),
                 )
             });
         if let Some((action, message)) = failure {
@@ -1269,7 +1271,7 @@ impl ShellApp {
         let Some(runtime_session) = self.availability.command_session() else {
             self.coordinator.record_failure(
                 Action::ActivateWindow(id.clone()),
-                "the compositor snapshot is not live",
+                crate::Error::custom("the compositor snapshot is not live"),
             );
             self.record_last_coordinator_failure();
             return false;
@@ -1297,7 +1299,7 @@ impl ShellApp {
                 self.coordinator.apply_result(ActionResult::Failed {
                     action: request.id,
                     generation: request.generation,
-                    message: error.to_string(),
+                    message: crate::Error::custom_from_err(error).into(),
                 });
                 self.record_last_coordinator_failure();
                 false
@@ -1629,9 +1631,10 @@ impl ShellApp {
                 .send(crate::services::clipboard_worker::ClipboardWorkerCommand::Clear)
             {
                 Ok(()) => self.clipboard_clear_pending = true,
-                Err(error) => self
-                    .failure_history
-                    .record("Clear clipboard history", error.to_string()),
+                Err(error) => self.failure_history.record(
+                    "Clear clipboard history",
+                    crate::Error::custom_from_err(error),
+                ),
             }
         }
         if let Some(entity) = &self.clipboard_entity {
@@ -1667,13 +1670,15 @@ impl ShellApp {
                         delta,
                     ))
             {
-                self.failure_history
-                    .record("Adjust screen brightness", error.to_string());
+                self.failure_history.record(
+                    "Adjust screen brightness",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
             self.failure_history.record(
                 "Adjust screen brightness",
-                "the brightness worker is not running",
+                crate::Error::custom("the brightness worker is not running"),
             );
         }
     }
@@ -1754,17 +1759,14 @@ impl ShellApp {
                 // The volume indicator and Diagnostics show this state. The
                 // worker reports it on every poll, so it never reaches the OSD.
                 crate::services::volume_worker::VolumeResult::Unavailable(error) => {
-                    let message = error.to_string();
                     self.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
-                    self.failure_history
-                        .record("Read or adjust volume", message.clone());
-                    self.volume_error = Some(message);
+                    self.failure_history.record("Read or adjust volume", &error);
+                    self.volume_error = Some(error);
                     cx.notify();
                 }
                 // The backend's own output stays in Diagnostics.
                 crate::services::volume_worker::VolumeResult::AdjustFailed(error) => {
-                    self.failure_history
-                        .record("Read or adjust volume", error.to_string());
+                    self.failure_history.record("Read or adjust volume", &error);
                     self.osd.set("Volume error");
                     cx.notify();
                 }
@@ -1779,11 +1781,13 @@ impl ShellApp {
                 .send(crate::services::volume_worker::VolumeCommand::Adjust(delta))
             {
                 self.failure_history
-                    .record("Adjust volume", error.to_string());
+                    .record("Adjust volume", crate::Error::custom_from_err(error));
             }
         } else {
-            self.failure_history
-                .record("Adjust volume", "the volume worker is not running");
+            self.failure_history.record(
+                "Adjust volume",
+                crate::Error::custom("the volume worker is not running"),
+            );
         }
     }
 
@@ -1797,12 +1801,16 @@ impl ShellApp {
                         player,
                     ))
             {
-                self.failure_history
-                    .record("Control media playback", error.to_string());
+                self.failure_history.record(
+                    "Control media playback",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
-            self.failure_history
-                .record("Control media playback", "the media worker is not running");
+            self.failure_history.record(
+                "Control media playback",
+                crate::Error::custom("the media worker is not running"),
+            );
         }
     }
 
@@ -1917,9 +1925,8 @@ impl ShellApp {
                 match result {
                     Ok(inhibitor) => shell.keep_awake = Some(inhibitor),
                     Err(error) => {
-                        shell
-                            .failure_history
-                            .record("Keep Awake", error.to_string());
+                        let error = crate::Error::from(error);
+                        shell.failure_history.record("Keep Awake", &error);
                         shell.osd.set(format!("Keep Awake failed: {error}"));
                     }
                 }
@@ -1954,9 +1961,7 @@ impl ShellApp {
         match result {
             Ok(()) if from_picker => self.pending_picker_launch = Some(request),
             Ok(()) => {}
-            Err(error) => self
-                .failure_history
-                .record("Launch application", error.to_string()),
+            Err(error) => self.failure_history.record("Launch application", error),
         }
     }
 
@@ -1974,13 +1979,15 @@ impl ShellApp {
                         identity,
                     ))
             {
-                self.failure_history
-                    .record("Activate system tray item", error.to_string());
+                self.failure_history.record(
+                    "Activate system tray item",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
             self.failure_history.record(
                 "Activate system tray item",
-                "the system tray worker is not running",
+                crate::Error::custom("the system tray worker is not running"),
             );
         }
     }
@@ -2053,11 +2060,15 @@ impl ShellApp {
                 FeatureReport::new(
                     "Clipboard history",
                     Availability::Unavailable,
-                    reason.clone(),
+                    reason.to_string(),
                 )
             }
             crate::services::clipboard_history::ClipboardStatus::TransferFailed(reason) => {
-                FeatureReport::new("Clipboard history", Availability::Degraded, reason.clone())
+                FeatureReport::new(
+                    "Clipboard history",
+                    Availability::Degraded,
+                    reason.to_string(),
+                )
             }
         };
         features.push(clipboard);
@@ -2086,9 +2097,11 @@ impl ShellApp {
                 Availability::Ready,
                 format!("{tracked} tracked, {unread} unread"),
             ),
-            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
-                FeatureReport::new("Notifications", Availability::Unavailable, reason)
-            }
+            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => FeatureReport::new(
+                "Notifications",
+                Availability::Unavailable,
+                reason.to_string(),
+            ),
         };
         features.push(notification_feature);
 
@@ -2106,7 +2119,7 @@ impl ShellApp {
                     format!("{visible_trays} visible items"),
                 ),
                 crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
-                    FeatureReport::new("System tray", Availability::Unavailable, reason.clone())
+                    FeatureReport::new("System tray", Availability::Unavailable, reason.to_string())
                 }
             };
             features.push(tray_feature);
@@ -2174,7 +2187,7 @@ impl ShellApp {
                 features.push(FeatureReport::new(
                     "Volume",
                     Availability::Unavailable,
-                    error.clone(),
+                    error.to_string(),
                 ));
             } else {
                 features.push(FeatureReport::new(
@@ -2310,8 +2323,7 @@ impl ShellApp {
         match self.shell_config_runtime.apply(config) {
             Ok(generation) => Ok(generation),
             Err(error) => {
-                self.failure_history
-                    .record("Apply shell settings", error.to_string());
+                self.failure_history.record("Apply shell settings", &error);
                 Err(error)
             }
         }
@@ -2560,9 +2572,10 @@ impl ShellApp {
         {
             match self.session.set_wallpaper_border(session, accent) {
                 Ok(()) => self.wallpaper_border_queued = true,
-                Err(error) => self
-                    .failure_history
-                    .record("Apply wallpaper border", error.to_string()),
+                Err(error) => self.failure_history.record(
+                    "Apply wallpaper border",
+                    crate::Error::custom_from_err(error),
+                ),
             };
         }
     }
@@ -2605,7 +2618,7 @@ impl ShellApp {
             }
             Err(error) => {
                 self.failure_history
-                    .record("Apply wallpaper slideshow", error.to_string());
+                    .record("Apply wallpaper slideshow", &error);
                 Err(error)
             }
         }
@@ -2831,7 +2844,7 @@ impl ShellApp {
                     .await;
                 let terminal = statuses.try_iter().find_map(|status| match status {
                     CaptureStatus::Error(reason) | CaptureStatus::Unavailable { reason } => {
-                        Some(reason)
+                        Some(reason.to_string())
                     }
                     CaptureStatus::SourceClosed => Some("The window closed".into()),
                     _ => None,
@@ -2919,7 +2932,7 @@ impl ShellApp {
         let Some(runtime_session) = self.availability.command_session() else {
             self.coordinator.record_failure(
                 Action::FocusWorkspace(id),
-                "the compositor snapshot is not live",
+                crate::Error::custom("the compositor snapshot is not live"),
             );
             self.record_last_coordinator_failure();
             return false;
@@ -2942,7 +2955,7 @@ impl ShellApp {
                 self.coordinator.apply_result(ActionResult::Failed {
                     action: request.id,
                     generation: request.generation,
-                    message: error.to_string(),
+                    message: crate::Error::custom_from_err(error).into(),
                 });
                 self.record_last_coordinator_failure();
                 false
@@ -3123,13 +3136,12 @@ impl ShellApp {
                 // Keep the last visible snapshot, but mark it stale and stop
                 // accepting commands until a new snapshot arrives.
                 self.status = ConnectionStatus::Unavailable { reason, retrying };
-                let failed_requests = self
-                    .coordinator
-                    .fail_pending("the compositor connection ended");
+                let connection_ended = crate::Error::custom("the compositor connection ended");
+                let failed_requests = self.coordinator.fail_pending(&connection_ended);
                 for request in failed_requests {
                     self.failure_history.record(
                         crate::services::diagnostics::action_label(&request.action),
-                        "the compositor connection ended",
+                        &connection_ended,
                     );
                 }
                 self.monitor_refresh_in_flight = false;
@@ -3169,7 +3181,7 @@ impl ShellApp {
                     Err(failure) => ActionResult::Failed {
                         action,
                         generation,
-                        message: failure.to_string(),
+                        message: failure,
                     },
                 };
                 let applied = self.coordinator.apply_result(outcome);
@@ -3215,7 +3227,7 @@ impl ShellApp {
                         }
                         Err(error) => {
                             self.failure_history
-                                .record("Refresh compositor outputs", error.to_string());
+                                .record("Refresh compositor outputs", error.clone());
                             warn!("failed to refresh compositor monitors: {error}");
                         }
                     }
@@ -3246,8 +3258,10 @@ impl ShellApp {
         self.monitor_refresh_in_flight = true;
         if let Err(error) = self.session.refresh_monitors(runtime_session) {
             self.monitor_refresh_in_flight = false;
-            self.failure_history
-                .record("Refresh compositor outputs", error.to_string());
+            self.failure_history.record(
+                "Refresh compositor outputs",
+                crate::Error::custom_from_err(error),
+            );
             warn!("failed to queue a compositor monitor refresh: {error}");
         }
     }
@@ -4260,7 +4274,7 @@ impl Render for DiagnosticsView {
                             div()
                                 .text_color(accent)
                                 .text_size(px(11.0))
-                                .child(failure.message.clone()),
+                                .child(failure.message.to_string()),
                         ),
                 );
             }
@@ -4577,8 +4591,7 @@ impl Render for ClipboardHistoryView {
                 div().text_color(secondary).text_size(px(11.0)).child(
                     status
                         .detail()
-                        .unwrap_or("Stored only in memory")
-                        .to_owned(),
+                        .map_or_else(|| "Stored only in memory".to_owned(), ToString::to_string),
                 ),
             )
             .child(list)

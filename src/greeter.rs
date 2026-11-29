@@ -134,7 +134,7 @@ impl Greeter {
                                 view.answer = None;
                                 view.prompt = None;
                                 view.input = None;
-                                view.status = error;
+                                view.status = error.to_string();
                             }
                             Update::Started => cx.quit(),
                         }

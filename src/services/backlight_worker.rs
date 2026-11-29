@@ -15,7 +15,7 @@ pub enum BacklightResult {
     Reading(crate::services::backlight::BacklightDevice),
     Adjusted(crate::services::backlight::BacklightDevice),
     Unavailable,
-    Error(String),
+    Error(crate::Error),
     Output {
         name: String,
         value: crate::Result<super::display_brightness::Reading>,
@@ -104,7 +104,7 @@ impl BacklightWorker {
                                 }
                             }
                             Err(e) => {
-                                let _ = res_tx.send(BacklightResult::Error(e.to_string()));
+                                let _ = res_tx.send(BacklightResult::Error(e));
                             }
                         }
                     }
@@ -211,7 +211,9 @@ mod tests {
 
         // -- Check
         match recv_result(&worker)? {
-            BacklightResult::Error(message) => assert!(message.contains("permission denied")),
+            BacklightResult::Error(error) => {
+                assert!(error.to_string().contains("permission denied"));
+            }
             other => panic!("expected error, got {other:?}"),
         }
 

@@ -219,7 +219,7 @@ pub enum ConfigResult {
     Accepted(ShellConfig),
 
     /// The configuration was rejected.
-    Rejected(String),
+    Rejected(crate::Failure),
 }
 
 /// Runtime that persists configuration updates off the UI thread.
@@ -250,10 +250,10 @@ impl ShellConfigRuntime {
         std::thread::spawn(move || {
             while let Ok((generation, config)) = work_rx.recv() {
                 let result = match config.validate() {
-                    Err(message) => ConfigResult::Rejected(message.to_string()),
+                    Err(error) => ConfigResult::Rejected(error.into()),
                     Ok(()) => match save_to_path(&config, &path) {
                         Ok(()) => ConfigResult::Accepted(config),
-                        Err(error) => ConfigResult::Rejected(error.to_string()),
+                        Err(error) => ConfigResult::Rejected(error.into()),
                     },
                 };
                 if result_tx.send((generation, result)).is_err() {

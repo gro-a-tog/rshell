@@ -9,6 +9,7 @@
 //! accepted configuration and switches schedules. On failure the last
 //! accepted image, configuration, and schedule are preserved.
 
+use crate::Error;
 use crate::services::wallpaper::{
     WallpaperFit, WallpaperMode, WallpaperSettings, folder_seed, scan_images, shuffle_images,
 };
@@ -77,7 +78,7 @@ pub enum ApplyResult {
         settings: WallpaperSettings,
         images: Vec<String>,
     },
-    Failure(String),
+    Failure(crate::Failure),
 }
 
 /// Accepted wallpaper configuration (committed on success).
@@ -165,17 +166,19 @@ impl WallpaperRuntime {
     fn decode_image(path: &str, settings: &WallpaperSettings) -> ApplyResult {
         let p = std::path::Path::new(path);
         if !p.exists() {
-            return ApplyResult::Failure(format!("file does not exist: {path}"));
+            return ApplyResult::Failure(
+                Error::custom(format!("file does not exist: {path}")).into(),
+            );
         }
         if !p.is_file() {
-            return ApplyResult::Failure(format!("not a file: {path}"));
+            return ApplyResult::Failure(Error::custom(format!("not a file: {path}")).into());
         }
         match image::open(p) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 let wallpaper = match prepare_wallpaper(rgba) {
                     Ok(wallpaper) => wallpaper,
-                    Err(error) => return ApplyResult::Failure(error.to_string()),
+                    Err(error) => return ApplyResult::Failure(error.into()),
                 };
                 ApplyResult::Success {
                     wallpaper,
@@ -183,7 +186,7 @@ impl WallpaperRuntime {
                     images: Vec::new(),
                 }
             }
-            Err(e) => ApplyResult::Failure(format!("failed to decode: {e}")),
+            Err(e) => ApplyResult::Failure(Error::custom(format!("failed to decode: {e}")).into()),
         }
     }
 
@@ -204,7 +207,7 @@ impl WallpaperRuntime {
                         Ok(img) => {
                             let wallpaper = match prepare_wallpaper(img.to_rgba8()) {
                                 Ok(wallpaper) => wallpaper,
-                                Err(error) => return ApplyResult::Failure(error.to_string()),
+                                Err(error) => return ApplyResult::Failure(error.into()),
                             };
                             ApplyResult::Success {
                                 wallpaper,
@@ -215,15 +218,15 @@ impl WallpaperRuntime {
                                     .collect(),
                             }
                         }
-                        Err(e) => {
-                            ApplyResult::Failure(format!("failed to decode first image: {e}"))
-                        }
+                        Err(e) => ApplyResult::Failure(
+                            Error::custom(format!("failed to decode first image: {e}")).into(),
+                        ),
                     }
                 } else {
-                    ApplyResult::Failure("no images in folder".to_owned())
+                    ApplyResult::Failure(Error::custom("no images in folder").into())
                 }
             }
-            Err(e) => ApplyResult::Failure(e.to_string()),
+            Err(e) => ApplyResult::Failure(e.into()),
         }
     }
 
@@ -467,7 +470,8 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         let result = runtime.poll_results();
         // Only the latest (gen2) should be reported
-        if let Some(ApplyResult::Failure(msg)) = result {
+        if let Some(ApplyResult::Failure(failure)) = result {
+            let msg = failure.to_string();
             assert!(msg.contains("also") || msg.contains("nonexistent"));
         }
         // Settings should be unchanged (still default)

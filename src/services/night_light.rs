@@ -35,7 +35,7 @@ pub enum Update {
     Status(Reading),
     Completed {
         status: Reading,
-        error: Option<String>,
+        error: Option<Failure>,
     },
 }
 
@@ -93,7 +93,7 @@ fn parse_status(output: &str) -> Reading {
     }
 }
 
-fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<String>) {
+fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<Failure>) {
     let action = backend.set_enabled(enabled);
     let status = backend.read();
     let expected = if enabled {
@@ -102,15 +102,15 @@ fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<String>
         State::Inactive
     };
     let error = match action {
-        Err(error) => Some(error.to_string()),
+        Err(error) => Some(error),
         Ok(()) if status.as_ref() == Ok(&expected) => None,
-        Ok(()) => Some(if enabled {
-            "Could not confirm that Gammastep started".to_owned()
+        Ok(()) => Some(Error::custom(if enabled {
+            "Could not confirm that Gammastep started"
         } else {
-            "Could not confirm that Gammastep stopped".to_owned()
-        }),
+            "Could not confirm that Gammastep stopped"
+        })),
     };
-    (status, error)
+    (status, error.map(Failure::from))
 }
 
 pub fn watch() -> std::io::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
@@ -206,7 +206,10 @@ mod tests {
         // -- Exec & Check
         assert_eq!(
             transition(&backend, false),
-            (Ok(State::Active), Some("Service action failed".into()))
+            (
+                Ok(State::Active),
+                Some(Error::custom("Service action failed").into())
+            )
         );
 
         Ok(())

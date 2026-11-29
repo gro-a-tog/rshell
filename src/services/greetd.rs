@@ -45,7 +45,7 @@ enum MessageType {
 pub enum Update {
     Prompt { text: String, secret: bool },
     Notice(String),
-    Failed(String),
+    Failed(crate::Error),
     Started,
 }
 
@@ -78,7 +78,7 @@ pub fn authenticate(
     })();
     let update = match result {
         Ok(()) => Update::Started,
-        Err(error) => Update::Failed(error.to_string()),
+        Err(error) => Update::Failed(error.into()),
     };
     let _ = updates.send_blocking(update);
 }

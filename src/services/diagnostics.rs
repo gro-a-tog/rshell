@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use crate::Failure;
 use crate::domain::Action;
 use crate::services::state_sync::ConnectionStatus;
 
@@ -54,7 +55,7 @@ pub enum RuntimeStatus {
     Ready,
 
     /// The service could not start.
-    Unavailable(String),
+    Unavailable(Failure),
 }
 
 /// One confirmed compositor output.
@@ -95,7 +96,7 @@ impl FeatureReport {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FailureReport {
     pub action: String,
-    pub message: String,
+    pub message: Failure,
 }
 
 /// Bounded history of failed actions.
@@ -109,7 +110,7 @@ pub struct FailureHistory {
 
 impl FailureHistory {
     /// Record a failed action.
-    pub fn record(&mut self, action: impl Into<String>, message: impl Into<String>) {
+    pub fn record(&mut self, action: impl Into<String>, message: impl Into<Failure>) {
         let action = action.into();
         let message = message.into();
         if self
@@ -161,7 +162,7 @@ impl ConnectionReport {
                 retrying: false,
             } => Self {
                 availability: Availability::Unavailable,
-                detail: reason.clone(),
+                detail: reason.to_string(),
             },
         }
     }
@@ -191,6 +192,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::Error;
     use crate::domain::WorkspaceId;
 
     #[test]
@@ -199,8 +201,8 @@ mod tests {
         let mut history = FailureHistory::default();
 
         // -- Exec
-        history.record("First", "one");
-        history.record("Second", "two");
+        history.record("First", Error::custom("one"));
+        history.record("Second", Error::custom("two"));
 
         // -- Check
         let entries: Vec<_> = history.entries().collect();
@@ -218,7 +220,7 @@ mod tests {
 
         // -- Exec
         for index in 0..(MAX_RECENT_FAILURES + 5) {
-            history.record(format!("Action {index}"), "failed");
+            history.record(format!("Action {index}"), Error::custom("failed"));
         }
 
         // -- Check
@@ -236,9 +238,9 @@ mod tests {
         let mut history = FailureHistory::default();
 
         // -- Exec
-        history.record("Read volume", "no sink");
-        history.record("Read volume", "no sink");
-        history.record("Read volume", "no sink");
+        history.record("Read volume", Error::custom("no sink"));
+        history.record("Read volume", Error::custom("no sink"));
+        history.record("Read volume", Error::custom("no sink"));
 
         // -- Check
         assert_eq!(history.entries().count(), 1);
@@ -250,7 +252,7 @@ mod tests {
     fn test_services_diagnostics_connection_report_from_status_keeps_reason() -> Result<()> {
         // -- Exec
         let report = ConnectionReport::from_status(&ConnectionStatus::Unavailable {
-            reason: "socket closed".to_owned(),
+            reason: Error::custom("socket closed").into(),
             retrying: true,
         });
 

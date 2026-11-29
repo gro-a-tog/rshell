@@ -12,7 +12,7 @@ pub enum MediaCommand {
 pub enum MediaResult {
     Players(Vec<crate::services::mpris::MediaInfo>),
     ActionConfirmed,
-    ActionFailed(String),
+    ActionFailed(crate::Error),
 }
 
 pub struct MediaWorker {
@@ -47,7 +47,7 @@ impl MediaWorker {
                                 let _ = res_tx.send(MediaResult::ActionConfirmed);
                             }
                             Err(error) => {
-                                let _ = res_tx.send(MediaResult::ActionFailed(error.to_string()));
+                                let _ = res_tx.send(MediaResult::ActionFailed(error));
                             }
                         }
                     }

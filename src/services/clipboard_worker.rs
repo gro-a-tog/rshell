@@ -58,13 +58,13 @@ pub enum ClipboardWorkerResult {
     Text(String),
 
     /// One transfer failed, but the worker remains available.
-    TransferFailed(String),
+    TransferFailed(crate::Failure),
 
     /// The worker acknowledged a history clear.
     Cleared,
 
     /// The compositor does not expose a supported clipboard selection path.
-    Unavailable(String),
+    Unavailable(crate::Failure),
 }
 
 /// Clipboard selection worker.
@@ -87,7 +87,7 @@ impl ClipboardWorker {
         let worker_stop = stop.clone();
         let thread = std::thread::spawn(move || {
             if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
-                let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.to_string()));
+                let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.into()));
             }
         });
         Self {
@@ -161,7 +161,7 @@ impl ClipboardState {
             Err(error) => {
                 let _ = self
                     .results
-                    .send(ClipboardWorkerResult::TransferFailed(error.to_string()));
+                    .send(ClipboardWorkerResult::TransferFailed(error.into()));
             }
         }
     }
