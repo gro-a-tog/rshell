@@ -24,6 +24,10 @@ rshell follows Semantic Versioning 2.0.0 (<https://semver.org>) to the letter.
 - The whole codebase is moving to rust10x, one rule per pull request (`docs/adr/0001-rust10x-for-all-code.md`). Until a rule's restyle has landed, match the style around code you only touch lightly, so each restyle stays in its own pull request.
 - rshell departs from rust10x in one place. An error's `Display` prints its readable message, such as the `Custom` string, instead of `{self:?}`, because Diagnostics and other panels show error text to the user.
 
+## Design language
+
+- Before you change how a surface looks or moves, read `docs/design/meniscus/meniscus-design-language.md`. Section 1 decides which material an element gets, sections 2 to 5 hold the material, shape, droplet, colour, and type values, and section 6 holds the motion tokens.
+
 ## Rules and what enforces them
 
 Run `scripts/check` before you commit. CI runs the same script on every pull request and push to `main`.
