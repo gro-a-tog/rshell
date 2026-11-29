@@ -13,7 +13,11 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui_kit::{
+    Animation, AnimationExt, Context, Div, FontWeight, IntoElement, SharedString, TextRun, Window,
+    div, font, prelude::*, px,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::emerge;
 use crate::app::{ShellApp, system_menu};
@@ -27,6 +31,10 @@ pub const BAR_HEIGHT: f32 = 36.0;
 
 /// Maximum number of characters shown for the focused window title.
 pub const MAX_TITLE_CHARS: usize = 60;
+
+const MAX_MEDIA_CHARS: usize = 24;
+const MEDIA_SCROLL_PAUSE: Duration = Duration::from_millis(1500);
+const MEDIA_SCROLL_SPEED: f32 = 36.0;
 
 /// Corner radius of a workspace chip.
 pub const CHIP_RADIUS: f32 = 8.0;
@@ -47,7 +55,11 @@ struct Chip {
 }
 
 /// Render the bar.
-pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+pub fn render(
+    shell: &ShellApp,
+    window: &mut Window,
+    cx: &mut Context<ShellApp>,
+) -> impl IntoElement {
     let tokens = shell.tokens().clone();
     let settings = shell.shell_config().shell.clone();
     let chips = workspace_chips(shell);
@@ -100,6 +112,7 @@ pub fn render(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement 
                     osd,
                     media,
                     &tokens,
+                    window,
                     cx,
                 ))
                 .child(system_menu::render_trigger(shell, cx)),
@@ -320,6 +333,79 @@ fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl 
     )
 }
 
+fn media_prefix_end(label: &str) -> Option<usize> {
+    label
+        .grapheme_indices(true)
+        .nth(MAX_MEDIA_CHARS)
+        .map(|(index, _)| index)
+}
+
+fn media_scroll_progress(elapsed: f32, scroll_seconds: f32) -> f32 {
+    ((elapsed - MEDIA_SCROLL_PAUSE.as_secs_f32()) / scroll_seconds).clamp(0.0, 1.0)
+}
+
+fn render_media_label(
+    label: String,
+    reduced_motion: bool,
+    window: &Window,
+    cx: &Context<ShellApp>,
+) -> Div {
+    let label = label.replace(['\n', '\r'], " ");
+    let viewport = div().whitespace_nowrap().overflow_hidden();
+    let Some(prefix_end) = media_prefix_end(&label) else {
+        return viewport.child(label);
+    };
+    if reduced_motion {
+        return viewport.child(label[..prefix_end].to_owned());
+    }
+
+    let font = font(gpui_kit::component::Theme::global(cx).font_family.clone());
+    let measure = |text: SharedString| {
+        let len = text.len();
+        window
+            .text_system()
+            .shape_line(
+                text,
+                px(BODY_SIZE),
+                &[TextRun {
+                    len,
+                    font: font.clone(),
+                    color: Default::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width()
+    };
+    let viewport_width = measure(label[..prefix_end].to_owned().into());
+    let label = SharedString::from(label);
+    let label_width = measure(label.clone());
+    let distance = label_width - viewport_width;
+    if distance <= px(0.0) {
+        return viewport.child(label);
+    }
+    let scroll_seconds = f32::from(distance) / MEDIA_SCROLL_SPEED;
+    let cycle = MEDIA_SCROLL_PAUSE + Duration::from_secs_f32(scroll_seconds);
+    let animation = Animation::new(cycle)
+        .repeat()
+        .with_max_fps(30.0)
+        .with_easing(move |phase| {
+            media_scroll_progress(phase * cycle.as_secs_f32(), scroll_seconds)
+        });
+
+    viewport.w(viewport_width).flex_shrink_0().child(
+        div()
+            .relative()
+            .w(label_width)
+            .child(label.clone())
+            .with_animation(label, animation, move |text, progress| {
+                text.left(-(distance * progress))
+            }),
+    )
+}
+
 /// Render the status cluster.
 fn render_status(
     status: ConnectionStatus,
@@ -327,6 +413,7 @@ fn render_status(
     osd: Option<String>,
     media: Option<(String, String, String, bool)>,
     tokens: &Tokens,
+    window: &Window,
     cx: &mut Context<ShellApp>,
 ) -> impl IntoElement {
     let (ink, secondary) = materials::bar_inks(tokens);
@@ -393,7 +480,12 @@ fn render_status(
                             ink,
                         )),
                 )
-                .child(label),
+                .child(render_media_label(
+                    label,
+                    tokens.preferences.reduced_motion,
+                    window,
+                    cx,
+                )),
         );
     }
     if let Some(osd) = osd {
@@ -476,6 +568,21 @@ fn seconds_until_next_minute_from_second(second: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_limit_counts_visible_characters() {
+        let prefix = "e\u{301}".repeat(MAX_MEDIA_CHARS);
+        assert_eq!(media_prefix_end(&prefix), None);
+        assert_eq!(media_prefix_end(&format!("{prefix}x")), Some(prefix.len()));
+    }
+
+    #[test]
+    fn media_scroll_holds_at_the_start_then_moves_linearly() {
+        assert_eq!(media_scroll_progress(0.0, 2.0), 0.0);
+        assert_eq!(media_scroll_progress(1.5, 2.0), 0.0);
+        assert_eq!(media_scroll_progress(2.5, 2.0), 0.5);
+        assert_eq!(media_scroll_progress(3.5, 2.0), 1.0);
+    }
 
     #[test]
     fn truncate_title_keeps_short_titles() {

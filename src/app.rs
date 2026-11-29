@@ -3656,8 +3656,8 @@ impl ShellApp {
 }
 
 impl Render for ShellApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        top_bar::render(self, cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        top_bar::render(self, window, cx)
     }
 }
 
