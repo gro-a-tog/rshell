@@ -27,6 +27,13 @@ if file_allows=$(git grep -n '#!\[allow(' -- src); then
     exit 1
 fi
 
+if no_arg_new=$(git grep -nE 'fn new\(\)[[:space:]]*->[[:space:]]*Self\b' -- src); then
+    echo "error: a no-argument new() builds a value that Default should build:" >&2
+    echo "$no_arg_new" >&2
+    echo "Implement or derive Default and call T::default(). Keep new for constructors with arguments." >&2
+    exit 1
+fi
+
 if root_pub=$(grep -nE '^[[:space:]]*pub[[:space:](]' src/main.rs); then
     echo "error: src/main.rs declares public items, which hides dead code from forbid(dead_code):" >&2
     echo "$root_pub" >&2
