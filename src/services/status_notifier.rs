@@ -218,8 +218,11 @@ pub struct StatusNotifier {
 }
 
 impl StatusNotifier {
-    /// Register the watcher service and start tracking items.
-    pub fn register() -> zbus::Result<Self> {
+    /// Register the watcher service under `bus_name` and start tracking items.
+    ///
+    /// The shell passes [`WATCHER_BUS_NAME`]. Session-bus tests pass a name of
+    /// their own, so tests that run in parallel never compete for one name.
+    pub fn register(bus_name: &str) -> zbus::Result<Self> {
         let conn = zbus::blocking::connection::Builder::session()?
             .method_timeout(std::time::Duration::from_millis(750))
             .build()?;
@@ -228,7 +231,7 @@ impl StatusNotifier {
             registry: registry.clone(),
         };
         conn.object_server().at(WATCHER_PATH, interface)?;
-        let owns_service = conn.request_name(WATCHER_BUS_NAME).is_ok();
+        let owns_service = conn.request_name(bus_name).is_ok();
         let notifier = Self {
             conn,
             registry,
@@ -532,7 +535,7 @@ mod dbus_tests {
             )?
             .serve_at("/MenuBar", FixtureMenu(events.clone()))?
             .build()?;
-        let notifier = StatusNotifier::register()?;
+        let notifier = StatusNotifier::register(&unique_watcher_name("menu"))?;
         let identity = TrayItemIdentity::new(name, ITEM_PATH);
 
         // -- Exec & Check
@@ -550,6 +553,7 @@ mod dbus_tests {
     fn test_services_status_notifier_register_private_bus_watcher_finds_item() -> Result<()> {
         // -- Setup & Fixtures
         let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let watcher_name = unique_watcher_name("finds_item");
         let activate_calls = Arc::new(AtomicUsize::new(0));
         let item_conn = zbus::blocking::connection::Builder::session()?
             .name(item_name.clone())?
@@ -567,7 +571,7 @@ mod dbus_tests {
             .build()?;
 
         // -- Exec
-        let watcher = StatusNotifier::register()?;
+        let watcher = StatusNotifier::register(&watcher_name)?;
 
         // -- Check
         assert!(watcher.owns_service(), "watcher should own its bus name");
@@ -599,14 +603,14 @@ mod dbus_tests {
         )?;
         let names: Vec<String> = bus.call("ListNames", &())?;
         assert!(
-            names.contains(&WATCHER_BUS_NAME.to_owned()),
+            names.contains(&watcher_name),
             "watcher name missing: {names:?}"
         );
 
         // The watcher must publish its registered item list.
         let proxy = zbus::blocking::Proxy::new(
             &client,
-            WATCHER_BUS_NAME,
+            watcher_name.as_str(),
             WATCHER_PATH,
             "org.freedesktop.DBus.Properties",
         )?;
@@ -636,7 +640,8 @@ mod dbus_tests {
     fn test_services_status_notifier_register_custom_item_path_and_activates_on_private_bus()
     -> Result<()> {
         // -- Setup & Fixtures
-        let worker = TrayWorker::spawn()?;
+        let watcher_name = unique_watcher_name("custom_item_path");
+        let worker = TrayWorker::spawn_with(watcher_name.clone())?;
         assert!(matches!(
             worker.result_rx.recv_timeout(Duration::from_secs(5)),
             Ok(TrayResult::Registered { owns_service: true })
@@ -665,7 +670,7 @@ mod dbus_tests {
 
         let watcher_proxy = zbus::blocking::Proxy::new(
             &item_conn,
-            WATCHER_BUS_NAME,
+            watcher_name.as_str(),
             WATCHER_PATH,
             "org.kde.StatusNotifierWatcher",
         )?;
@@ -713,6 +718,14 @@ mod dbus_tests {
     }
 
     // -- Test Support
+
+    /// A watcher bus name that no other test or process on the bus uses.
+    ///
+    /// Tests run in parallel, so each one registers its watcher under its own
+    /// name instead of [`WATCHER_BUS_NAME`].
+    fn unique_watcher_name(test: &str) -> String {
+        format!("{WATCHER_BUS_NAME}.test_{}_{test}", std::process::id())
+    }
 
     /// A minimal StatusNotifierItem used as a private-bus fixture.
     struct FixtureItem {

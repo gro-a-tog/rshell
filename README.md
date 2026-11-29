@@ -64,10 +64,10 @@ scripts/check
 
 It runs `cargo fmt`, `cargo clippy` with warnings as errors, `cargo test`, the limit on `Result<_, String>`, and `nix flake check` when Nix is installed. Fetch crates once with `cargo fetch --locked` before the first offline run.
 
-The session-bus tests need a private D-Bus session:
+The session-bus tests need a private D-Bus session. They can run in parallel:
 
 ```console
-dbus-run-session -- cargo test --locked --offline -- --ignored --test-threads=1
+dbus-run-session -- cargo test --locked --offline -- --ignored
 ```
 
 ## Optional integrations
