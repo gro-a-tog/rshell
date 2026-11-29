@@ -1423,7 +1423,7 @@ impl Render for SystemMenu {
         let unread = shell.notification_unread_count();
         let showing_tray = shell.tray_menu.is_some();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
+        let (_, ink, secondary) = materials::frost_palette(&tokens);
         let showing_notifications = self.showing_notifications;
         let showing_sensors = self.sensor_task.is_some();
         let showing_quick_controls = self.quick_controls.is_some();
@@ -1439,19 +1439,7 @@ impl Render for SystemMenu {
         } else {
             Vec::new()
         };
-        let content = div()
-            .size_full()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .bg(tint)
-            .text_color(ink)
-            .text_size(px(13.))
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
+        let content = emerge::frost_content(&tokens, cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {

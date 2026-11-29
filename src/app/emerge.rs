@@ -21,6 +21,61 @@ const CLOSE_MS: f32 = 360.;
 const REDUCED_MS: f32 = 120.;
 const SEED: f32 = 24.;
 
+pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
+    let (tint, ink, _) = materials::frost_palette(tokens);
+    div()
+        .size_full()
+        .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+        .bg(tint)
+        .text_color(ink)
+        .text_size(px(13.))
+        .rounded(px(materials::radius(MaterialType::Frost, tokens)))
+        .border_1()
+        .border_color(materials::bar_edge(tokens))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+}
+
+pub(super) fn panel_header<V: 'static>(
+    title: &'static str,
+    symbol: gpui_kit::assets::IconName,
+    shell: &gpui_kit::Entity<super::ShellApp>,
+    tokens: &Tokens,
+    cx: &Context<V>,
+) -> Div {
+    use gpui_kit::assets::IconName;
+    let (_, ink, _) = materials::frost_palette(tokens);
+    let shell = shell.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(super::system_menu::icon(symbol, ink))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(17.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            materials::control(
+                format!("close-{title}"),
+                tokens,
+                crate::theme::ControlState::Resting,
+            )
+            .aria_label(format!("Close {title}"))
+            .child(super::system_menu::icon(IconName::X, ink))
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let popup = window.window_handle();
+                let shell = shell.clone();
+                cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_popup(popup, cx)));
+            })),
+        )
+}
+
 /// Use the laid-out control bounds for mouse and keyboard activation.
 pub(crate) fn trigger<V: 'static>(
     control: Stateful<Div>,

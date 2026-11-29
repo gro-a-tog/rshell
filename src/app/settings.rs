@@ -17,7 +17,6 @@ enum SettingsPage {
 
 pub(super) struct SettingsPanel {
     shell: Entity<ShellApp>,
-    tokens: crate::theme::Tokens,
     page: SettingsPage,
     static_path_state: Entity<gpui_kit::component::input::InputState>,
     slideshow_folder_state: Entity<gpui_kit::component::input::InputState>,
@@ -47,7 +46,6 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         settings: crate::services::wallpaper::WallpaperSettings,
         config: crate::services::shell_config::ShellConfig,
-        tokens: crate::theme::Tokens,
         motion: emerge::Emerge,
     ) -> Self {
         let static_path_state = cx.new(|cx| {
@@ -84,7 +82,6 @@ impl SettingsPanel {
             shell,
             motion,
             _key_subscription: key_subscription,
-            tokens,
             static_path_state,
             slideshow_folder_state,
             interval_state,
@@ -145,12 +142,9 @@ impl Render for SettingsPanel {
                 state.set_value(output, window, cx);
             });
         }
-        let tokens = self.tokens.clone();
+        let tokens = self.shell.read(cx).tokens().clone();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (ink, secondary) = (
-            materials::to_rgba(tokens.paper.text),
-            materials::to_rgba(tokens.ink_secondary),
-        );
+        let (_, ink, secondary) = materials::frost_palette(&tokens);
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
@@ -174,21 +168,14 @@ impl Render for SettingsPanel {
             SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
         };
 
-        let content = div()
-            .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .bg(materials::to_rgba(tokens.paper.background))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_color(ink)
-                    .text_size(px(18.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Settings"),
-            )
+        let content = emerge::frost_content(&tokens, cx)
+            .child(emerge::panel_header(
+                "Settings",
+                gpui_kit::assets::IconName::Settings,
+                &self.shell,
+                &tokens,
+                cx,
+            ))
             .child(
                 div()
                     .flex()
@@ -247,10 +234,7 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = (
-            materials::to_rgba(tokens.paper.text),
-            materials::to_rgba(tokens.ink_secondary),
-        );
+        let (_, ink, secondary) = materials::frost_palette(tokens);
 
         let on_browse = {
             cx.listener(move |_, _, _, cx| {
@@ -498,10 +482,7 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = (
-            materials::to_rgba(tokens.paper.text),
-            materials::to_rgba(tokens.ink_secondary),
-        );
+        let (_, ink, secondary) = materials::frost_palette(tokens);
         let on_apply = cx.listener(|panel, _, _, cx| {
             panel.apply_pending_config(cx);
         });
@@ -591,10 +572,7 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (ink, secondary) = (
-            materials::to_rgba(tokens.paper.text),
-            materials::to_rgba(tokens.ink_secondary),
-        );
+        let (_, ink, secondary) = materials::frost_palette(tokens);
         let on_apply = cx.listener(|panel, _, _, cx| {
             let limit = panel.dock_limit_state.read(cx).value().trim().to_string();
             match limit.parse::<u32>() {

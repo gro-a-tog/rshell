@@ -156,6 +156,79 @@ fn settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn externally_closed_settings_and_diagnostics_can_reopen(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let config_path = scenario_path("external-popup-close");
+    let shell = create_shell(cx, &config_path);
+    cx.update(|cx| shell.update(cx, |_, cx| ShellApp::observe_popup_closes(cx)));
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(shell.toggle_settings(cx), "opened");
+                shell.toggle_diagnostics(cx);
+            })
+        });
+        cx.update(|cx| {
+            let state = shell.read(cx);
+            let windows = [
+                state.settings_window.unwrap(),
+                state.diagnostics_window.unwrap(),
+            ];
+            for window in windows {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+        });
+        cx.read(|cx| {
+            let state = shell.read(cx);
+            assert!(state.settings_window.is_none());
+            assert!(state.diagnostics_window.is_none());
+            assert!(state.settings_entity.is_none());
+            assert!(state.diagnostics_entity.is_none());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn diagnostics_reports_brightness_for_the_correct_output(cx: &mut TestAppContext) {
+    use crate::services::diagnostics::Availability;
+
+    cx.update(gpui_kit::init);
+    let shell = create_shell(cx, &scenario_path("output-brightness"));
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| {
+            shell.availability.connected(1);
+            shell.availability.snapshot_received(1);
+            shell.output_router.add_monitor("eDP-1");
+            shell.output_router.add_monitor("HDMI-A-1");
+            shell.display_brightness.insert("eDP-1".into(), Ok(42));
+            shell
+                .display_brightness
+                .insert("HDMI-A-1".into(), Err("DDC read failed".into()));
+            let report = shell.diagnostics_report();
+            assert!(
+                report
+                    .features
+                    .iter()
+                    .any(|feature| feature.name == "Brightness · eDP-1"
+                        && feature.availability == Availability::Ready
+                        && feature.detail == "42%")
+            );
+            assert!(
+                report
+                    .features
+                    .iter()
+                    .any(|feature| feature.name == "Brightness · HDMI-A-1"
+                        && feature.availability == Availability::Unavailable
+                        && feature.detail == "DDC read failed")
+            );
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn cli_dispatches_ping_and_settings_through_the_local_socket(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let config_path = scenario_path("cli");

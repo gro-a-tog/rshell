@@ -22,7 +22,7 @@ use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
     FocusHandle, Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Subscription,
     Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell,
-    prelude::*, px, rgba, size,
+    prelude::*, px, size,
 };
 use uuid::Uuid;
 
@@ -189,7 +189,6 @@ pub struct ShellApp {
     /// Settings). Only user applies persist and update Settings status.
     wallpaper_user_apply_pending: bool,
     brightness_level: Option<u8>,
-    brightness_error: Option<String>,
     display_brightness: std::collections::BTreeMap<String, Result<u8, String>>,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
@@ -301,35 +300,7 @@ impl ShellApp {
         let session = Session::start(SessionConfig::from_env());
         let updates = session.receiver();
 
-        // If the compositor closes a popup, also release its outside-click
-        // surfaces. This can happen when the popup's output is removed.
-        let weak = cx.weak_entity();
-        cx.on_window_closed(move |cx, id| {
-            let weak = weak.clone();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |shell, cx| {
-                    let popup = [
-                        shell.system_menu_window,
-                        shell.launcher_window,
-                        shell.clipboard_window,
-                        shell.overview_panel,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .find(|popup| popup.window_id() == id);
-                    if shell
-                        .toast_window
-                        .is_some_and(|window| window.window_id() == id)
-                    {
-                        shell.close_notification_toast(cx);
-                    }
-                    if let Some(popup) = popup {
-                        shell.dismiss_popup(popup, cx);
-                    }
-                });
-            });
-        })
-        .detach();
+        Self::observe_popup_closes(cx);
 
         // The runtime sends typed updates. The view applies them on the GPUI
         // thread and ignores anything from an obsolete session.
@@ -891,18 +862,15 @@ impl ShellApp {
                                         shell.control_feedback.show_brightness(std::time::Instant::now());
                                     }
                                     shell.brightness_level = Some(pct);
-                                    shell.brightness_error = None;
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Unavailable => {
                                     shell.brightness_level = None;
-                                    shell.brightness_error = Some("no backlight device".to_owned());
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
                                     shell.failure_history
                                         .record("Adjust screen brightness", e.clone());
-                                    shell.brightness_error = Some(e.clone());
                                     shell.osd.set(format!("Brightness error: {}", e));
                                     cx.notify();
                                 }
@@ -1115,7 +1083,6 @@ impl ShellApp {
             ),
             wallpaper_user_apply_pending: false,
             brightness_level: None,
-            brightness_error: None,
             display_brightness: Default::default(),
             keyboard_layout: None,
             keyboard_switch_pending: false,
@@ -1338,6 +1305,40 @@ impl ShellApp {
         }
     }
 
+    fn observe_popup_closes(cx: &mut Context<Self>) {
+        // An output can disappear while a popup is open. Release its backdrop
+        // and clear the handle so the next request can open the popup again.
+        let weak = cx.weak_entity();
+        cx.on_window_closed(move |cx, id| {
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |shell, cx| {
+                    let popup = [
+                        shell.system_menu_window,
+                        shell.launcher_window,
+                        shell.clipboard_window,
+                        shell.overview_panel,
+                        shell.settings_window,
+                        shell.diagnostics_window,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find(|popup| popup.window_id() == id);
+                    if shell
+                        .toast_window
+                        .is_some_and(|window| window.window_id() == id)
+                    {
+                        shell.close_notification_toast(cx);
+                    }
+                    if let Some(popup) = popup {
+                        shell.dismiss_popup(popup, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
     fn retract_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         if self.launcher_window == Some(popup) {
             self.retract_launcher(false, cx);
@@ -1430,6 +1431,27 @@ impl ShellApp {
         self.configure_frost_overlay(options, namespace, display_id, right_aligned);
         options.window_background = WindowBackgroundAppearance::Transparent;
         anchor.map_or_else(|| emerge::Emerge::new(None), |anchor| anchor.place(options))
+    }
+
+    fn centered_overlay_motion(
+        &self,
+        options: &mut WindowOptions,
+        namespace: &str,
+        display_id: Option<DisplayId>,
+        cx: &App,
+    ) -> emerge::Emerge {
+        if self.availability.command_session().is_none() {
+            return emerge::Emerge::settled();
+        }
+        let Some(display) = cx
+            .displays()
+            .into_iter()
+            .find(|display| Some(display.id()) == display_id)
+        else {
+            return self.overlay_motion(options, namespace, display_id, false, None);
+        };
+        self.configure_frost_overlay(options, namespace, display_id, false);
+        emerge::Emerge::centered(options, &*display, self.logical_display_size(&*display))
     }
 
     /// The bounded in-memory clipboard history.
@@ -2179,24 +2201,26 @@ impl ShellApp {
         }
 
         if self.shell_config.shell.show_brightness {
-            if let Some(level) = self.brightness_level {
-                features.push(FeatureReport::new(
-                    "Screen brightness",
-                    Availability::Ready,
-                    format!("{level}%"),
-                ));
-            } else if let Some(error) = &self.brightness_error {
-                features.push(FeatureReport::new(
-                    "Screen brightness",
-                    Availability::Unavailable,
-                    error.clone(),
-                ));
-            } else {
+            let mut outputs = self.output_router.outputs().peekable();
+            if outputs.peek().is_none() || self.availability.command_session().is_none() {
                 features.push(FeatureReport::new(
                     "Screen brightness",
                     Availability::Pending,
-                    "Waiting for a backlight device",
+                    "Waiting for confirmed displays",
                 ));
+            } else {
+                for output in outputs {
+                    let (availability, detail) = match self.display_brightness.get(output.name()) {
+                        Some(Ok(level)) => (Availability::Ready, format!("{level}%")),
+                        Some(Err(error)) => (Availability::Unavailable, error.clone()),
+                        None => (Availability::Pending, "Checking display brightness".into()),
+                    };
+                    features.push(FeatureReport::new(
+                        format!("Brightness · {}", output.name()),
+                        availability,
+                        detail,
+                    ));
+                }
             }
         } else {
             features.push(FeatureReport::new(
@@ -2539,6 +2563,7 @@ impl ShellApp {
         self.close_diagnostics(cx);
         if self.availability.command_session().is_some() {
             self.close_settings(cx);
+            self.refresh_display_brightness();
         }
         let request = DeferredWindowRequest::new();
         self.diagnostics_window_request = Some(request.clone());
@@ -2560,26 +2585,18 @@ impl ShellApp {
             .as_ref()
             .map(|target| target.display_id)
             .or_else(|| self.focused_display_id(cx));
-        let motion = self.overlay_motion(&mut options, "rshell-diagnostics", display, false, None);
+        let motion = self.centered_overlay_motion(&mut options, "rshell-diagnostics", display, cx);
         let captured: Rc<RefCell<Option<Entity<DiagnosticsView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
-        let tokens_snapshot = self.tokens().clone();
         defer_window_open(
             cx,
             request,
             "diagnostics",
             options,
             move |window, cx| {
-                let entity = cx.new(|cx| {
-                    DiagnosticsView::new(
-                        shell_entity.clone(),
-                        window,
-                        cx,
-                        tokens_snapshot.clone(),
-                        motion,
-                    )
-                });
+                let entity =
+                    cx.new(|cx| DiagnosticsView::new(shell_entity.clone(), window, cx, motion));
                 *captured_for_open.borrow_mut() = Some(entity.clone());
                 entity
             },
@@ -2644,14 +2661,13 @@ impl ShellApp {
             .as_ref()
             .map(|target| target.display_id)
             .or_else(|| self.focused_display_id(cx));
-        let motion = self.overlay_motion(&mut options, "rshell-settings", display, false, None);
+        let motion = self.centered_overlay_motion(&mut options, "rshell-settings", display, cx);
         let captured: Rc<RefCell<Option<Entity<SettingsPanel>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
         // Snapshot settings before opening to avoid reading ShellApp during update.
         let settings_snapshot = self.wallpaper_runtime.settings().clone();
         let config_snapshot = self.shell_config.clone();
-        let tokens_snapshot = self.tokens().clone();
         defer_window_open(
             cx,
             request,
@@ -2665,7 +2681,6 @@ impl ShellApp {
                         cx,
                         settings_snapshot.clone(),
                         config_snapshot,
-                        tokens_snapshot.clone(),
                         motion,
                     )
                 });
@@ -2823,22 +2838,11 @@ impl ShellApp {
             request.cancel();
         }
         if let Some(window) = self.settings_window.take() {
-            match window.update(cx, |_, window, _| window.remove_window()) {
-                Ok(()) => {
-                    self.popup_backdrops.remove(&window);
-                    self.settings_entity = None;
-                    "closed".to_owned()
-                }
-                Err(error) => {
-                    eprintln!("rshell: failed to close settings window: {error:#}");
-                    self.settings_window = Some(window);
-                    "error: failed to close".to_owned()
-                }
-            }
-        } else {
-            self.settings_entity = None;
-            "closed".to_owned()
+            self.remove_popup(window, cx);
         }
+        self.settings_entity = None;
+        cx.notify();
+        "closed".to_owned()
     }
 
     /// Close the overview panel window and drop its entity handle.
@@ -3193,7 +3197,7 @@ impl ShellApp {
                 }
                 self.refresh_dock();
                 if monitor_change {
-                    if self.system_menu_window.is_some() {
+                    if self.system_menu_window.is_some() || self.diagnostics_window.is_some() {
                         self.refresh_display_brightness();
                     }
                     self.request_monitor_refresh();
@@ -4183,7 +4187,6 @@ impl OsdState {
 /// and avoids extra I/O from a diagnostic window.
 pub struct DiagnosticsView {
     shell: Entity<ShellApp>,
-    tokens: crate::theme::Tokens,
     focus_handle: FocusHandle,
     motion: emerge::Emerge,
     /// Keeps the keyboard interception alive while the window is open.
@@ -4195,7 +4198,6 @@ impl DiagnosticsView {
         shell: Entity<ShellApp>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        tokens: crate::theme::Tokens,
         motion: emerge::Emerge,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -4236,7 +4238,6 @@ impl DiagnosticsView {
 
         Self {
             shell,
-            tokens,
             focus_handle,
             motion,
             _key_subscription: key_subscription,
@@ -4266,14 +4267,22 @@ impl emerge::EmergeView for DiagnosticsView {
 
 impl Render for DiagnosticsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.tokens.clone();
+        let tokens = self.shell.read(cx).tokens().clone();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (ink, secondary) = (
-            materials::to_rgba(tokens.paper.text),
-            materials::to_rgba(tokens.ink_secondary),
-        );
+        let (_, ink, secondary) = materials::frost_palette(&tokens);
         let report = self.shell.read(cx).diagnostics_report();
         let accent = materials::to_rgba(tokens.accent_ink);
+        let row = || {
+            div()
+                .flex()
+                .px_2()
+                .py_1()
+                .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
+                .bg(
+                    materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens)
+                        .0,
+                )
+        };
 
         let connection_color = match report.connection.availability {
             crate::services::diagnostics::Availability::Ready => ink,
@@ -4303,19 +4312,18 @@ impl Render for DiagnosticsView {
                 if output.stale {
                     flags.push("stale");
                 }
-                let width = output
+                let mut detail = output
                     .logical_width
                     .map(|width| format!("{width} logical px"))
                     .unwrap_or_else(|| "logical width pending".to_owned());
+                if !flags.is_empty() {
+                    detail.push_str(" · ");
+                    detail.push_str(&flags.join(", "));
+                }
                 outputs = outputs.child(
-                    div()
-                        .flex()
+                    row()
                         .items_center()
                         .justify_between()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.0))
-                        .bg(rgba(0x22222222))
                         .child(
                             div()
                                 .text_color(ink)
@@ -4326,7 +4334,7 @@ impl Render for DiagnosticsView {
                             div()
                                 .text_color(secondary)
                                 .text_size(px(11.0))
-                                .child(format!("{width} • {}", flags.join(", "))),
+                                .child(detail),
                         ),
                 );
             }
@@ -4342,15 +4350,10 @@ impl Render for DiagnosticsView {
                 | crate::services::diagnostics::Availability::Disabled => secondary,
             };
             features = features.child(
-                div()
-                    .flex()
+                row()
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .bg(rgba(0x22222222))
                     .child(
                         div()
                             .flex_1()
@@ -4391,14 +4394,9 @@ impl Render for DiagnosticsView {
         } else {
             for failure in &report.failures {
                 failures = failures.child(
-                    div()
-                        .flex()
+                    row()
                         .flex_col()
                         .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.0))
-                        .bg(rgba(0x22222222))
                         .child(
                             div()
                                 .text_color(ink)
@@ -4416,30 +4414,19 @@ impl Render for DiagnosticsView {
             }
         }
 
-        let content = div()
-            .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .bg(materials::to_rgba(tokens.paper.background))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let content = emerge::frost_content(&tokens, cx)
+            .track_focus(&self.focus_handle)
+            .child(emerge::panel_header(
+                "Diagnostics",
+                gpui_kit::assets::IconName::Info,
+                &self.shell,
+                &tokens,
+                cx,
+            ))
             .child(
-                div()
-                    .text_color(ink)
-                    .text_size(px(18.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Diagnostics"),
-            )
-            .child(
-                div()
-                    .flex()
+                row()
                     .items_center()
                     .justify_between()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .bg(rgba(0x22222222))
                     .child(
                         div()
                             .text_color(ink)
@@ -4657,7 +4644,7 @@ impl Render for ClipboardHistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens.clone();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
+        let (_, ink, secondary) = materials::frost_palette(&tokens);
         let (entries, status, enabled) = {
             let shell = self.shell.read(cx);
             let entries: Vec<String> = shell
@@ -4747,17 +4734,7 @@ impl Render for ClipboardHistoryView {
                 .on_click(on_clear)
                 .child("Clear history");
 
-        let content = div()
-            .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .bg(tint)
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let content = emerge::frost_content(&tokens, cx)
             .child(
                 div()
                     .text_color(ink)

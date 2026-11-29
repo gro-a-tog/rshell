@@ -48,15 +48,17 @@ The current Rust tree passes the following checks:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --offline --all-targets -- -D warnings`
-- `cargo test --locked --offline` passed 343 tests with 9 ignored.
-- The private D-Bus run passed the 7 tests that require a session bus. The live capture and battery tests require host fixtures.
+- `cargo test --locked --offline` passed 346 tests with 9 ignored.
+- The private D-Bus run passed 7 session-bus tests and the battery smoke test. A nested compositor passed the live capture test.
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`
 
-The seven application scenarios in `src/app/scenario_tests.rs` cover:
+The application scenarios in `src/app/scenario_tests.rs` cover:
 
 - Startup without a compositor and fail-closed state
 - Settings open, close, Apply, and persistence
+- Settings and Diagnostics reopening after an external close
+- Brightness availability and errors for individual outputs in Diagnostics
 - Local CLI ping and Settings dispatch
 - Notification history across window close and reopen
 - Shell-owned child-window open and close
@@ -66,6 +68,8 @@ The seven application scenarios in `src/app/scenario_tests.rs` cover:
 The scenarios use the real shell state, configuration worker, notification state, and local Unix socket. They do not start compositor, notification, media, power, or clipboard runtime workers.
 
 ## Earlier live evidence
+
+A nested Hyprland 0.57.2 run used a private D-Bus session and two virtual outputs. It verified Settings and Launcher open and close, the system menu, the Info shortcut and Diagnostics close button, clipboard capture, notification toast and history, output hotplug, and image capture for the selected window. Screenshots confirmed the shared frosted panel frame. Twenty repeated runs of the application scenarios also passed. Physical monitor writes were outside this test.
 
 Earlier nested Hyprland runs verified the bar namespace, exclusive zone, placement, scale-dependent width, resize behavior, workspace clicks, title updates, and the reconnect repair. These runs do not satisfy owner-session acceptance for the current feature set.
 

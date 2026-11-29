@@ -56,12 +56,22 @@ fn operate(
                 let level = level_after_delta(&device, delta);
                 if level != device.current {
                     ddc(bus, &["setvcp", "10", &level.to_string()])?;
-                    return Ok(read_ddc(bus)?.percentage());
+                    return confirm_ddc_level(level, &read_ddc(bus)?);
                 }
             }
             Ok(device.percentage())
         }
     }
+}
+
+fn confirm_ddc_level(requested: u32, reading: &BacklightDevice) -> Result<u8, String> {
+    if reading.current != requested {
+        return Err(format!(
+            "Display reported {} instead of the requested brightness {requested}",
+            reading.current
+        ));
+    }
+    Ok(reading.percentage())
 }
 
 fn level_after_delta(device: &BacklightDevice, delta: i8) -> u32 {
@@ -159,6 +169,18 @@ fn parse_ddc(response: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ddc_write_requires_matching_readback() {
+        let mut reading = BacklightDevice {
+            name: "i2c-1".into(),
+            current: 0,
+            max_brightness: 100,
+        };
+        assert!(confirm_ddc_level(100, &reading).is_err());
+        reading.current = 100;
+        assert_eq!(confirm_ddc_level(100, &reading), Ok(100));
+    }
 
     #[test]
     fn parses_only_valid_brightness_responses() {
