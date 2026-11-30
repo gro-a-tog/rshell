@@ -10,4 +10,6 @@ disallowed-methods = [
     { path = "std::io::stdout", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
     { path = "std::thread::spawn", reason = "it panics when the OS refuses a thread: name the thread with std::thread::Builder and return the io::Error from std::thread::Builder::spawn" },
     { path = "std::thread::Scope::spawn", reason = "it panics when the OS refuses a thread: name the thread with std::thread::Builder and return the io::Error from std::thread::Builder::spawn_scoped" },
+    { path = "gpui_kit::App::prompt_for_paths", reason = "it asks the compositor to export the focused surface as the dialog's parent, and Hyprland ends the connection of a client that exports a layer surface: ask the desktop portal with no parent window, through services::file_chooser" },
+    { path = "gpui_kit::App::prompt_for_new_path", reason = "it asks the compositor to export the focused surface as the dialog's parent, and Hyprland ends the connection of a client that exports a layer surface: ask the desktop portal with no parent window, as services::file_chooser does" },
 ]

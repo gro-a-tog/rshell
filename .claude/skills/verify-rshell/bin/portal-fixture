@@ -1,0 +1,129 @@
+#!/usr/bin/env -S python3 -I
+"""Verification scaffolding: a desktop portal's file chooser for the nested session.
+
+Usage: portal-fixture FOLDER
+       portal-fixture --cancel | --fail | --vanish
+
+It owns org.freedesktop.portal.Desktop on the run's private bus and serves
+org.freedesktop.portal.FileChooser at /org/freedesktop/portal/desktop. It
+shows no dialog. OpenFile returns the request's handle, and 0.3 s later the
+fixture stands in for the person:
+
+  FOLDER    chooses that folder: Response 0 with its file:// URI
+  --cancel  cancels the chooser: Response 1
+  --fail    ends the request the way a broken portal does: Response 2
+  --vanish  leaves the bus without an answer, as a portal that crashed
+
+It prints one line when it owns the name and one for each request:
+
+  owned org.freedesktop.portal.Desktop UNIQUE_NAME pid PID
+  OpenFile parent_window='' title='...' directory=True sender=:1.N response=0
+
+The parent_window is what proves the chooser has no parent: the shell's
+surfaces are layer surfaces, which no compositor can export as one.
+
+launch puts this on PATH inside the run, so start it with
+`verify-rshell run -- sh -c 'portal-fixture /tmp >"$RSV_EVIDENCE/portal.log" 2>&1 &'`.
+It refuses to start without the run marker in its environment, so it cannot
+join another session bus. Cleanup stops it with the rest of the run.
+"""
+
+import os
+import sys
+from urllib.parse import quote
+
+MARKER = "RSHELL_VERIFY_RUN"
+NAME = "org.freedesktop.portal.Desktop"
+PATH = "/org/freedesktop/portal/desktop"
+REQUEST = "org.freedesktop.portal.Request"
+DELAY_MS = 300
+INTERFACE = """
+<node>
+  <interface name="org.freedesktop.portal.FileChooser">
+    <method name="OpenFile">
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="o" name="handle" direction="out"/>
+    </method>
+    <property name="version" type="u" access="read"/>
+  </interface>
+</node>
+"""
+RESPONSES = {"--cancel": 1, "--fail": 2}
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) != 1:
+        sys.exit(__doc__)
+    if not os.environ.get(MARKER):
+        sys.exit(f"portal-fixture: {MARKER} is unset; this helper only runs inside a verify-rshell run")
+    (answer,) = args
+    vanish = answer == "--vanish"
+    if answer.startswith("--") and not vanish and answer not in RESPONSES:
+        sys.exit(__doc__)
+    response = RESPONSES.get(answer, 0)
+    uris = [] if answer.startswith("--") else ["file://" + quote(os.path.abspath(answer))]
+
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except (ImportError, ValueError):
+        sys.exit("portal-fixture: PyGObject (gi) with Gio is not installed for the system python3")
+
+    state = {"requests": 0}
+
+    def respond(connection, sender, handle):
+        if vanish:
+            # SystemExit does not leave a GLib callback.
+            os._exit(0)
+        results = {"uris": GLib.Variant("as", uris)} if uris else {}
+        # The portal sends the answer to the caller alone.
+        connection.emit_signal(
+            sender, handle, REQUEST, "Response", GLib.Variant("(ua{sv})", (response, results))
+        )
+        return GLib.SOURCE_REMOVE
+
+    def on_call(connection, sender, _path, _interface, method, parameters, invocation):
+        if method != "OpenFile":
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        parent_window, title, options = parameters.unpack()
+        state["requests"] += 1
+        token = options.get("handle_token") or f"rsv{state['requests']}"
+        # The documented path of a request: the caller's unique name without
+        # its colon and with each dot as an underscore, then the token.
+        caller = sender[1:].replace(".", "_")
+        handle = f"{PATH}/request/{caller}/{token}"
+        answered = "none, left the bus" if vanish else response
+        print(
+            f"OpenFile parent_window={parent_window!r} title={title!r} "
+            f"directory={options.get('directory')} sender={sender} response={answered}",
+            flush=True,
+        )
+        invocation.return_value(GLib.Variant("(o)", (handle,)))
+        GLib.timeout_add(DELAY_MS, respond, connection, sender, handle)
+
+    def get_property(_connection, _sender, _path, _interface, name):
+        # Version 3 added the `directory` option.
+        return GLib.Variant("u", 3) if name == "version" else None
+
+    def on_owned(connection, name):
+        print(f"owned {name} {connection.get_unique_name()} pid {os.getpid()}", flush=True)
+
+    def on_lost(_connection, name):
+        print(f"failed {name} is owned by another process", flush=True)
+        os._exit(1)
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    node = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
+    bus.register_object(PATH, node.interfaces[0], on_call, get_property, None)
+    Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, on_owned, on_lost)
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()
