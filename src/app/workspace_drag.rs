@@ -14,6 +14,13 @@ const MOTION_SECONDS: f32 = 0.18;
 const SHRINK_SETTLE_SECONDS: f32 = 0.55;
 pub(super) const DEFAULT_ELASTICITY: u8 = 50;
 
+/// The most tint the pane keeps while transparency is allowed.
+///
+/// The compositor draws the dragged window below this overlay, so the pane
+/// stays thin enough to show it. Meniscus defines no see-through frost, so
+/// this departs from the frost tint on purpose.
+const SEE_THROUGH_TINT: f32 = 0.20;
+
 fn shrink_progress(elapsed: f32, elasticity: u8) -> f32 {
     if elapsed >= SHRINK_SETTLE_SECONDS {
         return 1.;
@@ -508,6 +515,20 @@ fn slide_offset(height: f32, progress: f32) -> f32 {
     -height * (1. - progress).powi(3)
 }
 
+/// The pane's fill: the frost tint, thinned to `SEE_THROUGH_TINT` unless the
+/// preferences ask for solid surfaces.
+fn pane_fill(tokens: &Tokens) -> gpui_kit::Rgba {
+    let (tint, _, _) = materials::frost_palette(tokens);
+    if tokens.preferences.reduced_transparency || tokens.preferences.high_contrast {
+        tint
+    } else {
+        gpui_kit::Rgba {
+            a: tint.a.min(SEE_THROUGH_TINT),
+            ..tint
+        }
+    }
+}
+
 fn card_layout(
     width: f32,
     height: f32,
@@ -578,18 +599,13 @@ impl Render for DragStrip {
         }
         let drag = &shell.workspace_drag;
         let vertical_offset = slide_offset(self.height, progress);
-        // The native window is drawn below the layer surface. Keep the
-        // strip translucent so that window remains visible during the drag.
         let mut pane = div()
             .absolute()
             .top(px(vertical_offset))
             .left_0()
             .w(px(self.width))
             .h(px(self.height))
-            .bg(gpui_kit::Rgba {
-                a: tint.a.min(0.20),
-                ..tint
-            })
+            .bg(pane_fill(tokens))
             .border_b_1()
             .border_color(materials::bar_edge(tokens));
 
@@ -633,7 +649,9 @@ impl Render for DragStrip {
                             )
                         })
                         .when(!drag.images.contains_key(&rect.address), |tile| {
-                            tile.child(div().truncate().child(rect.title.clone()))
+                            // Like the card label, the title needs the full
+                            // frost tint under its ink.
+                            tile.child(div().truncate().bg(tint).child(rect.title.clone()))
                         }),
                 );
             }
@@ -657,8 +675,11 @@ impl Render for DragStrip {
                     .overflow_hidden()
                     .child(miniature)
                     .child(
+                        // The label keeps the full frost tint that its ink was
+                        // chosen for, because the pane alone is too thin.
                         div()
                             .px_1()
+                            .bg(tint)
                             .text_color(ink)
                             .text_size(px(10.))
                             .truncate()
@@ -683,6 +704,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
 
     #[test]
     fn test_app_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
@@ -905,6 +927,55 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn test_app_workspace_drag_pane_fill_stays_solid_when_transparency_is_unwanted() -> Result<()> {
+        // -- Setup & Fixtures
+        let solid = [
+            Preferences {
+                reduced_transparency: true,
+                ..Default::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Default::default()
+            },
+        ];
+
+        // -- Exec & Check
+        for preferences in solid {
+            let tokens = Tokens {
+                preferences,
+                ..Tokens::built_in()
+            };
+            assert_eq!(pane_fill(&tokens).a, 1., "{preferences:?}");
+        }
+        assert!(pane_fill(&Tokens::built_in()).a <= SEE_THROUGH_TINT);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_pane_fill_needs_text_backing_for_readable_inks() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::built_in();
+        let (text_backing, ink, secondary) = materials::frost_palette(&tokens);
+
+        // -- Exec & Check
+        // A black wallpaper is the darkest backdrop the strip can cover. Card
+        // labels use `ink`, and the titles of uncaptured windows `secondary`.
+        for ink in [ink, secondary].map(materials::to_color) {
+            let thin = ink.contrast_ratio(over_black(pane_fill(&tokens)));
+            assert!(thin < MIN_TEXT_CONTRAST, "{ink} on the pane: {thin}");
+            let backed = ink.contrast_ratio(over_black(text_backing));
+            assert!(
+                backed >= MIN_TEXT_CONTRAST,
+                "{ink} on the backing: {backed}"
+            );
+        }
+
+        Ok(())
+    }
+
     // -- Test Support
 
     const INSIDE: Option<[f32; 2]> = Some([600., 90.]);
@@ -917,6 +988,16 @@ mod tests {
             pane_size: [1200., 180.],
             ..Default::default()
         }
+    }
+
+    /// The color `tint` shows over a black backdrop.
+    fn over_black(tint: gpui_kit::Rgba) -> crate::theme::Color {
+        materials::to_color(gpui_kit::Rgba {
+            r: tint.r * tint.a,
+            g: tint.g * tint.a,
+            b: tint.b * tint.a,
+            a: 1.,
+        })
     }
 }
 
