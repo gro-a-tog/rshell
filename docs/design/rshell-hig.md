@@ -141,7 +141,7 @@ Titles are 15 px bold, body text and labels 13 px, captions 12 px, and micro cap
 
 - **Do.** "Keep awake", "Log out…", "Fit".
 - **Don't.** "Clipboard History", "Confirm Log Out", "Fit:".
-- **Today.** `show_clipboard_history` (`src/ui/shell/root.rs`), `quick_controls` and `shortcuts_and_tray` (`src/ui/system_menu/view.rs`), and `wallpaper_page`.
+- **Today.** `show_clipboard_history` (`src/ui/shell/clipboard.rs`), `quick_controls` and `shortcuts_and_tray` (`src/ui/system_menu/view.rs`), and `wallpaper_page`.
 
 ### 2.5 Prefer Cantarell, and keep tabular figures
 
