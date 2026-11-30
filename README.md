@@ -66,10 +66,10 @@ scripts/check
 
 It runs `cargo fmt`, `cargo clippy` with warnings as errors, `cargo test`, the limit on `Result<_, String>`, and `nix flake check` when Nix is installed. Fetch crates once with `cargo fetch --locked` before the first offline run.
 
-The session-bus tests need a private D-Bus session. They can run in parallel:
+The session-bus tests need a private D-Bus session, and they run without your display and compositor. They can run in parallel:
 
 ```console
-dbus-run-session -- cargo test --locked --offline -- --ignored
+dbus-run-session -- env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE cargo test --locked --offline -- --ignored
 ```
 
 ## Appearance

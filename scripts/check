@@ -135,7 +135,8 @@ fi
 
 cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY cargo test --locked --offline
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
+    cargo test --locked --offline
 
 test_list=$(cargo test --locked --offline -q -- --list --format terse)
 status=0
