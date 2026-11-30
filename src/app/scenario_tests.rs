@@ -1239,9 +1239,13 @@ fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
         let missing = scenario_path("no-emoji-font");
 
         // -- Exec & Check
-        assert!(crate::load_emoji_fallback(&text_system, &installed, None));
-        assert!(!crate::load_emoji_fallback(&text_system, &[], None));
-        assert!(!crate::load_emoji_fallback(
+        assert!(crate::cli::load_emoji_fallback(
+            &text_system,
+            &installed,
+            None
+        ));
+        assert!(!crate::cli::load_emoji_fallback(&text_system, &[], None));
+        assert!(!crate::cli::load_emoji_fallback(
             &text_system,
             &[],
             Some(&missing)
