@@ -31,13 +31,16 @@ VARIABLES
                 \*   "none", "sent", "read" (read_item succeeded), "done"
     accepted,   \* accepted[a]: register_status_notifier_item inserted a's item
     registry,   \* apps whose TrayItemIdentity is a key of the Registry
-    scan,       \* where scan_items is: "idle", "listed", "reading"
-    names,      \* scan_items' `active`: apps whose bus name ListNames returned
+    scan,       \* where scan_items is: "idle", "copied", "reading"
+    known,      \* scan_items' `known`: the registry keys it copied before
+                \* ListNames
+    departed,   \* scan_items' `departed`: the keys in `known` whose bus name
+                \* ListNames did not return
     toRead,     \* identities scan_items has still to read_item_with
     items,      \* scan_items' `items`: identities it read successfully
     last        \* the step just taken, in the code's words; only for traces
 
-vars == <<life, call, accepted, registry, scan, names, toRead, items, last>>
+vars == <<life, call, accepted, registry, scan, known, departed, toRead, items, last>>
 
 Online == {a \in Apps : life[a] = "online"}
 
@@ -46,8 +49,9 @@ TypeOK ==
     /\ call \in [Apps -> {"none", "sent", "read", "done"}]
     /\ accepted \in [Apps -> BOOLEAN]
     /\ registry \subseteq Apps
-    /\ scan \in {"idle", "listed", "reading"}
-    /\ names \subseteq Apps
+    /\ scan \in {"idle", "copied", "reading"}
+    /\ known \subseteq Apps
+    /\ departed \subseteq Apps
     /\ toRead \subseteq Apps
     /\ items \subseteq Apps
 
@@ -58,7 +62,8 @@ Init ==
     /\ accepted = [a \in Apps |-> FALSE]
     /\ registry = {}
     /\ scan = "idle"
-    /\ names = {}
+    /\ known = {}
+    /\ departed = {}
     /\ toRead = {}
     /\ items = {}
     /\ last = <<"watcher starts", "-">>
@@ -71,20 +76,20 @@ Connect(a) ==
     /\ life[a] = "offline"
     /\ life' = [life EXCEPT ![a] = "online"]
     /\ last' = <<"app connects to the session bus", a>>
-    /\ UNCHANGED <<call, accepted, registry, scan, names, toRead, items>>
+    /\ UNCHANGED <<call, accepted, registry, scan, known, departed, toRead, items>>
 
 Exit(a) ==
     /\ life[a] = "online"
     /\ life' = [life EXCEPT ![a] = "gone"]
     /\ last' = <<"app leaves the bus", a>>
-    /\ UNCHANGED <<call, accepted, registry, scan, names, toRead, items>>
+    /\ UNCHANGED <<call, accepted, registry, scan, known, departed, toRead, items>>
 
 Register(a) ==
     /\ life[a] = "online"
     /\ call[a] = "none"
     /\ call' = [call EXCEPT ![a] = "sent"]
     /\ last' = <<"app calls RegisterStatusNotifierItem", a>>
-    /\ UNCHANGED <<life, accepted, registry, scan, names, toRead, items>>
+    /\ UNCHANGED <<life, accepted, registry, scan, known, departed, toRead, items>>
 
 -----------------------------------------------------------------------------
 (* WatcherInterface::register_status_notifier_item, on the zbus executor. *)
@@ -97,7 +102,7 @@ HandlerRead(a) ==
     /\ last' = <<IF life[a] = "online"
                     THEN "register_status_notifier_item: read_item succeeds"
                     ELSE "register_status_notifier_item: read_item fails", a>>
-    /\ UNCHANGED <<life, accepted, registry, scan, names, toRead, items>>
+    /\ UNCHANGED <<life, accepted, registry, scan, known, departed, toRead, items>>
 
 \* self.registry.lock().unwrap_or_else(PoisonError::into_inner)
 \*     .insert(identity, item)
@@ -107,28 +112,31 @@ HandlerInsert(a) ==
     /\ registry' = registry \cup {a}
     /\ accepted' = [accepted EXCEPT ![a] = TRUE]
     /\ last' = <<"register_status_notifier_item: registry insert", a>>
-    /\ UNCHANGED <<life, scan, names, toRead, items>>
+    /\ UNCHANGED <<life, scan, known, departed, toRead, items>>
 
 -----------------------------------------------------------------------------
 (* StatusNotifier::scan_items, on the rshell-tray thread.                 *)
 
-\* proxy.call("ListNames"): the bus daemon answers with one snapshot.
-ScanList ==
-    /\ scan = "idle"
-    /\ scan' = "listed"
-    /\ names' = Online
-    /\ last' = <<"scan_items: ListNames", "-">>
-    /\ UNCHANGED <<life, call, accepted, registry, toRead, items>>
-
-\* Copy the registry keys under the lock, add every prefixed well-known name
-\* from ListNames at ITEM_PATH, and keep the identities in `active`.
+\* Copy the registry keys into `known` under the lock, before ListNames. The
+\* lock covers only the copy.
 ScanCopy ==
-    /\ scan = "listed"
+    /\ scan = "idle"
+    /\ scan' = "copied"
+    /\ known' = registry
+    /\ last' = <<"scan_items: copy registry keys", "-">>
+    /\ UNCHANGED <<life, call, accepted, registry, departed, toRead, items>>
+
+\* proxy.call("ListNames"): the bus daemon answers with one snapshot. The rest
+\* is local: split `known` by `active` into the identities to read and
+\* `departed`, then add every prefixed well-known name at ITEM_PATH.
+ScanList ==
+    /\ scan = "copied"
     /\ scan' = "reading"
-    /\ toRead' = (registry \cup (names \cap WellKnown)) \cap names
-    /\ items' = {}
-    /\ last' = <<"scan_items: copy registry keys, add well-known names, keep active", "-">>
-    /\ UNCHANGED <<life, call, accepted, registry, names>>
+    /\ toRead' = (known \cap Online) \cup (Online \cap WellKnown)
+    /\ departed' = known \ Online
+    /\ known' = {}
+    /\ last' = <<"scan_items: ListNames, split known by active, add well-known names", "-">>
+    /\ UNCHANGED <<life, call, accepted, registry, items>>
 
 \* read_item_with(&self.conn, ...) for one identity, outside the lock.
 ScanRead(a) ==
@@ -139,23 +147,24 @@ ScanRead(a) ==
     /\ last' = <<IF life[a] = "online"
                     THEN "scan_items: read_item_with succeeds"
                     ELSE "scan_items: read_item_with fails", a>>
-    /\ UNCHANGED <<life, call, accepted, registry, scan, names>>
+    /\ UNCHANGED <<life, call, accepted, registry, scan, known, departed>>
 
-\* Under one lock: registry.retain(|id, _| active.contains(&id.bus_name)),
-\* then registry.insert for every read item.
+\* Under one lock: registry.remove for every key in `departed`, then
+\* registry.insert for every read item. A key registered after the copy is
+\* not in `departed`, so it stays.
 ScanCommit ==
     /\ scan = "reading"
     /\ toRead = {}
     /\ scan' = "idle"
-    /\ registry' = {a \in registry : a \in names} \cup items
-    /\ names' = {}
+    /\ registry' = (registry \ departed) \cup items
+    /\ departed' = {}
     /\ items' = {}
-    /\ last' = <<"scan_items: retain active, insert read items", "-">>
-    /\ UNCHANGED <<life, call, accepted, toRead>>
+    /\ last' = <<"scan_items: remove departed, insert read items", "-">>
+    /\ UNCHANGED <<life, call, accepted, known, toRead>>
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ ScanList \/ ScanCopy \/ ScanCommit
+    \/ ScanCopy \/ ScanList \/ ScanCommit
     \/ \E a \in Apps :
         \/ Connect(a) \/ Exit(a) \/ Register(a)
         \/ HandlerRead(a) \/ HandlerInsert(a)
@@ -164,8 +173,8 @@ Next ==
 (* The tray worker keeps scanning, and zbus finishes every call it took.  *)
 (* The apps owe nothing: they may never register or never exit.           *)
 Fairness ==
-    /\ WF_vars(ScanList)
     /\ WF_vars(ScanCopy)
+    /\ WF_vars(ScanList)
     /\ WF_vars(ScanCommit)
     /\ \A a \in Apps :
         /\ WF_vars(ScanRead(a))
