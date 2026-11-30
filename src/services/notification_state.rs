@@ -1,7 +1,7 @@
 //! Notification server state and history.
 //!
 //! Pure Rust state (no GPUI, no D-Bus). Tracks notification history with
-//! replacement IDs, unread state, close reasons, and actions.
+//! replacement IDs, unread state, and close reasons.
 
 use std::collections::BTreeMap;
 
@@ -252,7 +252,7 @@ impl NotificationServerState {
     }
 }
 
-/// Coordinator for notification actions.
+/// Owns the notification server state for the shell.
 #[derive(Debug, Default)]
 pub struct NotificationCoordinator {
     state: NotificationServerState,

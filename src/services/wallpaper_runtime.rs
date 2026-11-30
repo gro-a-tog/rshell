@@ -1,13 +1,15 @@
-//! Wallpaper runtime: worker-based decode, stale-result rejection,
-//! last-image preservation, and slideshow scheduling.
+//! Wallpaper runtime: worker-based decode, stale-result rejection, and
+//! slideshow scheduling.
 //!
 //! The worker decodes images and prepares render data on a background thread;
 //! results are published through a channel and consumed on the UI thread.
 //!
 //! Apply is transactional: candidate settings and the first decode happen
-//! off-thread. Only the latest successful Apply publishes and persists the
-//! accepted configuration and switches schedules. On failure the last
-//! accepted image, configuration, and schedule are preserved.
+//! off-thread. Only the latest successful Apply commits the accepted
+//! configuration and switches schedules. On failure the last accepted
+//! configuration and schedule stay. The runtime keeps no image: the shell
+//! holds the shown wallpaper in `ShellApp::background_image` and replaces it
+//! only with a successful result.
 
 use crate::Error;
 use crate::services::wallpaper::{

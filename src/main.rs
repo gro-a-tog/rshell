@@ -30,7 +30,7 @@ use log::{error, warn};
 
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 static COMMAND_WORKER: Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>> =
     Mutex::new(None);
 
@@ -202,9 +202,8 @@ fn main() {
                         // does when the socket cannot bind.
                         match worker {
                             Ok(handle) => {
-                                if let Ok(mut guard) = COMMAND_WORKER.lock() {
-                                    *guard = Some((shutdown_tx, handle));
-                                }
+                                *COMMAND_WORKER.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    Some((shutdown_tx, handle));
                             }
                             Err(error) => {
                                 error!("failed to start the command socket thread: {error}");
@@ -304,9 +303,11 @@ fn main() {
             }
         });
 
-    if let Ok(mut guard) = COMMAND_WORKER.lock()
-        && let Some((tx, handle)) = guard.take()
-    {
+    let command_worker = COMMAND_WORKER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some((tx, handle)) = command_worker {
         let _ = tx.send(());
         let _ = handle.join();
     }
