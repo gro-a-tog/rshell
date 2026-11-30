@@ -113,14 +113,14 @@ fn transition(backend: &impl Backend, enabled: bool) -> (Reading, Option<Failure
     (status, error.map(Failure::from))
 }
 
-pub fn watch() -> std::io::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
+pub fn watch() -> crate::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
     watch_with(Systemctl, POLL_INTERVAL)
 }
 
 fn watch_with(
     backend: impl Backend,
     interval: Duration,
-) -> std::io::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
+) -> crate::Result<(SyncSender<bool>, async_channel::Receiver<Update>)> {
     let (actions, commands) = mpsc::sync_channel(1);
     let (updates, receiver) = async_channel::unbounded();
     std::thread::Builder::new()

@@ -127,7 +127,7 @@ impl SettingsPanel {
                     .detach();
                     (Some(actions), None)
                 }
-                Err(error) => (None, Some(Err(crate::Error::from(error).into()))),
+                Err(error) => (None, Some(Err(error.into()))),
             }
         };
         let default_apps = cx.new(|_| DefaultAppsPage::new(shell.clone()));
