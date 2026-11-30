@@ -50,7 +50,7 @@ Classify each element with the questions in §1.1 before you choose a colour. In
 - **Why.** Material is Meniscus's main signal. It tells people how much to look at a thing.
 - **Do.** Put rows directly on frost, and show selection with a hug.
 - **Don't.** Stack glass on glass (§1.2).
-- **Today.** `Dock::palette` (`src/app/dock.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles. A dock revealed from the screen edge stays while the pointer is on it and hides 250 ms after the pointer has left its surface, from a tile, from the padding, or through the top edge (`Dock::set_pointer_over`).
+- **Today.** `Dock::palette` (`src/ui/dock/view.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles. A dock revealed from the screen edge stays while the pointer is on it and hides 250 ms after the pointer has left its surface, from a tile, from the padding, or through the top edge (`Dock::set_pointer_over`).
 
 ### 1.2 Get contrast from the tint, never from the text colour
 
@@ -72,7 +72,7 @@ Frost draws the two-stage shadow (σ 16, y +12, black 20%, plus σ 3, y +2, blac
 - **Why.** Without a shadow, the system menu almost vanishes over a bright wallpaper.
 - **Do.** Draw the shadow and both rims on every frost surface.
 - **Don't.** Stand in for them with one 1 px border.
-- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. A panel that opens upward from the dock keeps the 44 px under its card as well, so its surface reaches over the dock's. The OSD pill (`src/app/osd.rs`) draws them too: its surface starts at the bar's bottom edge and keeps 32 px at the sides and 44 px below. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) draw both rims of their material with `materials::rimmed` and no shadow, and no paper surface draws its shadow.
+- **Today.** `Emerge::panel` (`src/ui/emerge/view.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. A panel that opens upward from the dock keeps the 44 px under its card as well, so its surface reaches over the dock's. The OSD pill (`src/ui/osd/view.rs`) draws them too: its surface starts at the bar's bottom edge and keeps 32 px at the sides and 44 px below. The dock (`src/ui/dock/view.rs`) and the tooltip (`src/ui/tooltip/view.rs`) draw both rims of their material with `materials::rimmed` and no shadow, and no paper surface draws its shadow.
 
 ### 1.4 Leave the blur to the compositor
 
@@ -105,7 +105,7 @@ A droplet marks the main action of a view, and one droplet is the loudest object
 - **Why.** "If everything is a droplet, nothing is" (§1.2).
 - **Do.** One "Unlock" droplet on the greeter.
 - **Don't.** Two "Apply" droplets for two alternative actions on one page.
-- **Today.** `wallpaper_page` (`src/app/settings.rs`) has "Apply Static" and "Apply Slideshow", and every Settings page ends in its own `primary_control`. `primary_control` draws a flat pill without the layers in §4.1, so it cannot be the loudest object.
+- **Today.** `wallpaper_page` (`src/ui/settings/view.rs`) has "Apply Static" and "Apply Slideshow", and every Settings page ends in its own `primary_control`. `primary_control` draws a flat pill without the layers in §4.1, so it cannot be the loudest object.
 
 ### 2.2 Give each state its own signal
 
@@ -122,7 +122,7 @@ A droplet marks the main action of a view, and one droplet is the loudest object
 - **Why.** Colour is never the only signal, and accent means "act on this" or "selected" (§5.1). When one style means selected, on, open, focused, and failed, people cannot tell which.
 - **Do.** Show the selected Settings page with a hug and the keyboard position with a ring.
 - **Don't.** Use the focus style to show that something is selected or on.
-- **Today.** No call site draws the focus style for another meaning. `quick_controls` (`src/app/system_menu.rs`) shows the power profile in use with the hug on a list row, not as a segmented control, and `bar_trigger` (`src/app/emerge.rs`) shows an open trigger with the hug until 2.6 is decided.
+- **Today.** No call site draws the focus style for another meaning. `quick_controls` (`src/ui/system_menu/view.rs`) shows the power profile in use with the hug on a list row, not as a segmented control, and `bar_trigger` (`src/ui/emerge/view.rs`) shows an open trigger with the hug until 2.6 is decided.
 
 ### 2.3 Use one type scale, with bold for active
 
@@ -133,7 +133,7 @@ Titles are 15 px bold, body text and labels 13 px, captions 12 px, and micro cap
 - **Why.** One scale gives every surface the same reading order.
 - **Do.** The date as a 15 px bold title.
 - **Don't.** A 22 px title, or a window title that is always semibold.
-- **Today.** `impl Render for SystemMenu` sets the title to 22 or 17 px, `interactive_control` (`src/theme/materials.rs`) renders labels at 12 px, `render_title` (`src/top_bar.rs`) is always semibold, and `impl Render for Greeter` uses `text_2xl`. Proposed addition 10 would allow a display size on the greeter.
+- **Today.** `impl Render for SystemMenu` sets the title to 22 or 17 px, `interactive_control` (`src/theme/materials.rs`) renders labels at 12 px, `render_title` (`src/ui/bar/view.rs`) is always semibold, and `impl Render for Greeter` uses `text_2xl`. Proposed addition 10 would allow a display size on the greeter.
 
 ### 2.4 Write labels in sentence case, without colons
 
@@ -141,7 +141,7 @@ Titles are 15 px bold, body text and labels 13 px, captions 12 px, and micro cap
 
 - **Do.** "Keep awake", "Log out…", "Fit".
 - **Don't.** "Clipboard History", "Confirm Log Out", "Fit:".
-- **Today.** `show_clipboard_history` (`src/app.rs`), `quick_controls` and `shortcuts_and_tray` (`src/app/system_menu.rs`), and `wallpaper_page`.
+- **Today.** `show_clipboard_history` (`src/ui/shell/root.rs`), `quick_controls` and `shortcuts_and_tray` (`src/ui/system_menu/view.rs`), and `wallpaper_page`.
 
 ### 2.5 Prefer Cantarell, and keep tabular figures
 
@@ -162,7 +162,7 @@ A popover emerges from its trigger and returns into it (study 3). A popover anch
 - **Why.** A thing that appears comes from somewhere (§6.1), and the nub ties a popover to its control (§2.3).
 - **Do.** Emerge from the clock, with the nub over it.
 - **Don't.** Float a card under the bar with nothing tying it to its trigger.
-- **Today.** `src/app/emerge.rs` emerges from the trigger, and the settled popover carries the nub under the centre of its bar control, or over it when it opens upward from the dock. The nub stays on the straight part of the popover's edge, so it stops 25 px short of a corner. The emerge itself draws a neck in place of the nub, and its blob has no shadow or rims.
+- **Today.** `src/ui/emerge/view.rs` emerges from the trigger, and the settled popover carries the nub under the centre of its bar control, or over it when it opens upward from the dock. The nub stays on the straight part of the popover's edge, so it stops 25 px short of a corner. The emerge itself draws a neck in place of the nub, and its blob has no shadow or rims.
 
 ### 3.2 Close frost with Escape or a click outside
 
@@ -205,7 +205,7 @@ In a surface with keyboard focus, Tab reaches every control, and Enter or Space 
 - **Why.** People who use the keyboard need every control (§8).
 - **Do.** Make each Settings toggle a focusable control.
 - **Don't.** Draw an on/off row as text that the keyboard cannot reach.
-- **Today.** Every surface that takes the keyboard follows this. The system menu's surface moves focus on Tab (`impl Render for SystemMenu`), which covers Settings and the other menu pages, and `OverviewPanel` and `ClipboardHistoryWindow` (`src/app.rs`) do the same. `LauncherView` moves focus itself, from the query through every row and back, because its list draws only the rows in view. In the launcher and the clipboard history the selection follows the row that has the keyboard, the arrow keys move both, and typing on a launcher row goes to the query. A control that takes the keyboard outside the visible part of its scrolling container is scrolled into view: `controls::reveal_focus` does it for the Settings pages, the menu's own pages, the overview's list, and the clipboard history, and the launcher scrolls its own list. `sync_dock` (`src/app/dock.rs`) gives the dock `KeyboardInteractivity::None`.
+- **Today.** Every surface that takes the keyboard follows this. The system menu's surface moves focus on Tab (`impl Render for SystemMenu`), which covers Settings and the other menu pages, and `OverviewPanel` (`src/ui/overview/view.rs`) and `ClipboardHistoryWindow` (`src/ui/clipboard/view.rs`) do the same. `LauncherView` moves focus itself, from the query through every row and back, because its list draws only the rows in view. In the launcher and the clipboard history the selection follows the row that has the keyboard, the arrow keys move both, and typing on a launcher row goes to the query. A control that takes the keyboard outside the visible part of its scrolling container is scrolled into view: `controls::reveal_focus` does it for the Settings pages, the menu's own pages, the overview's list, and the clipboard history, and the launcher scrolls its own list. `sync_dock` (`src/ui/dock/view.rs`) gives the dock `KeyboardInteractivity::None`.
 
 ### 4.2 Give every bar surface a keyboard entry point
 
@@ -222,7 +222,7 @@ A rounded rectangle gets a 2 px accent ring at 60% with a 3 px gap. A droplet ge
 - **Why.** A border colour change is hard to find, and it looks like selection.
 - **Do.** Draw a ring outside the control, with a gap.
 - **Don't.** Change the border colour.
-- **Today.** `src/theme/controls.rs` draws each kind: `focus_ring` the one ring of a rounded rectangle, `droplet_focus` the two rings of `primary_control`, and `field` the accent border and ring of a text input, which the launcher's query and the Settings fields use. `render_chip` (`src/top_bar.rs`) draws the ring too, though the bar takes no keyboard (D3). A ring is drawn outside its control, so a container that clips keeps `controls::focus_room` clear around its controls: `controls::ring_room` does it for the scrolling lists of the system menu and the clipboard history and for the menu's Settings and clipboard pages, and the launcher's list, the overview's list, and `impl Render for SettingsPanel` keep the room themselves.
+- **Today.** `src/theme/controls.rs` draws each kind: `focus_ring` the one ring of a rounded rectangle, `droplet_focus` the two rings of `primary_control`, and `field` the accent border and ring of a text input, which the launcher's query and the Settings fields use. `render_chip` (`src/ui/bar/view.rs`) draws the ring too, though the bar takes no keyboard (D3). A ring is drawn outside its control, so a container that clips keeps `controls::focus_room` clear around its controls: `controls::ring_room` does it for the scrolling lists of the system menu and the clipboard history and for the menu's Settings and clipboard pages, and the launcher's list, the overview's list, and `impl Render for SettingsPanel` keep the room themselves.
 
 Proposed addition 5 would draw rings in accent ink #1A5FB4, because accent #3584E4 reaches only 3.0:1 on light glass. Until the owner adopts it, use the colour in §8.
 
@@ -266,7 +266,7 @@ A tooltip is dark frost (#2E3436 at 90%, rim white 18% plus black 35%), r 8, and
 - **Why.** Light text on dark frost measures 8.3:1 over white and 12.1:1 over black. A tooltip that outlives its trigger covers the surface the person opened.
 - **Do.** Hide a dock tooltip the moment the overview opens.
 - **Don't.** Draw the dock's tooltip inside the dock's own surface.
-- **Today.** `bar_tooltip::attach` (`src/app/bar_tooltip.rs`) gives a bar control or a dock tile a dark frost tooltip on its own `rshell-tooltip` layer surface, 6 px under the bar or over the dock and centred on its control. At most one exists. It closes on a press, when the pointer leaves its control, when its surface draws a frame without its control (`ShellApp::count_trigger`), and when a panel, the launcher, the overview, or clipboard history opens (`ShellApp::tooltip_blocked`). The tooltips of the system menu's icon and tray rows (`shortcuts_and_tray` in `src/app/system_menu.rs`) are dark frost as well, but GPUI still draws them inside the menu's surface, through `bar_tooltip::inline`.
+- **Today.** `tooltip::attach` (`src/ui/tooltip/view.rs`) gives a bar control or a dock tile a dark frost tooltip on its own `rshell-tooltip` layer surface, 6 px under the bar or over the dock and centred on its control. At most one exists. It closes on a press, when the pointer leaves its control, when its surface draws a frame without its control (`ShellApp::count_trigger`), and when a panel, the launcher, the overview, or clipboard history opens (`ShellApp::tooltip_blocked`). The tooltips of the system menu's icon and tray rows (`shortcuts_and_tray` in `src/ui/system_menu/view.rs`) are dark frost as well, but GPUI still draws them inside the menu's surface, through `tooltip::inline`.
 
 ### 5.5 Give every right-click action a visible and a keyboard path
 
@@ -283,7 +283,7 @@ A level, such as volume or brightness, is a slider: a pill track and a droplet t
 - **Why.** A passive bar with −/+ buttons hides the range, and it needs a line of text to explain scrolling.
 - **Do.** Drag the thumb, or step it with the arrow keys.
 - **Don't.** Pair a passive bar with −/+ buttons and a scrolling hint.
-- **Today.** `SystemMenu::row` (`src/app/system_menu.rs`) draws −/+ buttons and a 4 px passive bar, and `impl Render for SystemMenu` shows "Scroll over a control to adjust it".
+- **Today.** `SystemMenu::row` (`src/ui/system_menu/view.rs`) draws −/+ buttons and a 4 px passive bar, and `impl Render for SystemMenu` shows "Scroll over a control to adjust it".
 
 ## 6. Motion and reduced motion
 
@@ -301,7 +301,7 @@ Durations are micro 90, small 160, medium 260, large 420, and hero 600 ms. The m
 
 **Proposal.** A popover opens in medium time (about 260 ms, ease out with overshoot k 0.8) and closes in small time (about 160 to 200 ms, cubic in-out), as desktops usually do.
 
-- **Today.** `OPEN_MS` is 370 and `CLOSE_MS` is 360 in `src/app/emerge.rs`.
+- **Today.** `OPEN_MS` is 370 and `CLOSE_MS` is 360 in `src/ui/emerge/view.rs`.
 
 ### 6.3 Move only to explain a relationship
 
@@ -317,7 +317,7 @@ If you cannot say what a movement tells the person, remove it. Paper never anima
 
 **Proposal.** The bar's media title ends in an ellipsis and scrolls only while hovered. This extends "quiet by default" (§6.1) from paper to the bar.
 
-- **Today.** `render_media_label` (`src/top_bar.rs`) scrolls the title on a repeating animation.
+- **Today.** `render_media_label` (`src/ui/bar/view.rs`) scrolls the title on a repeating animation.
 
 ### 6.5 Replace motion with a 120 ms crossfade under reduced motion
 
@@ -326,7 +326,7 @@ If you cannot say what a movement tells the person, remove it. Paper never anima
 With reduced motion on, every animation becomes a 120 ms crossfade between its end states, with no squash, stretch, ripple, or neck. A pending state shows a static arc.
 
 - **Why.** Movement on screen makes some people ill.
-- **Do.** Follow `REDUCED_MS` in `src/app/emerge.rs` and `render_media_label`, which already do this.
+- **Do.** Follow `REDUCED_MS` in `src/ui/emerge/view.rs` and `render_media_label`, which already do this.
 - **Don't.** Ship an animation with no reduced-motion path.
 
 ## 7. Feedback and status
@@ -345,7 +345,7 @@ The OSD, a single-line frost pill under the bar, shows the result of a person's 
 
 **Proposal.** A level OSD shows an icon, a 6 px track, and the value, stays 1.5 s after the last change, and updates in place without a queue. An error OSD shows the danger icon, one sentence, and a "Details" link to Information, stays 6 s, and pauses while hovered. The pill slides out from behind the bar's glass (§6.1).
 
-- **Today.** Every notice stays `OSD_DURATION`, 2 s (`src/app/osd.rs`). A level is one line of text, such as "Volume 45%", and an error has no "Details" link. The pill already updates in place and slides out from behind the bar.
+- **Today.** Every notice stays `OSD_DURATION`, 2 s (`src/ui/osd/view.rs`). A level is one line of text, such as "Volume 45%", and an error has no "Details" link. The pill already updates in place and slides out from behind the bar.
 
 ### 7.3 Show a failure on the control that failed
 
@@ -360,7 +360,7 @@ An error is a plain sentence in danger ink with an icon. Never show raw error te
 - **Why.** Accent means "act on this" or "selected" (§5.1), and the icon carries the error for people who cannot see the colour.
 - **Do.** "Wi-Fi and Bluetooth controls aren't available." in danger ink with an icon.
 - **Don't.** "Failed to connect to address unix:path=…".
-- **Today.** `quick_controls` (`src/app/system_menu.rs`) shows the raw D-Bus error.
+- **Today.** `quick_controls` (`src/ui/system_menu/view.rs`) shows the raw D-Bus error.
 
 ### 7.5 Say what failed, why, and what to do
 
@@ -383,7 +383,7 @@ A notification is a frost card, not a pill. A body that does not fit ends in an 
 - **Why.** A body cut mid-word, such as "feels heav", reads as a rendering bug.
 - **Do.** Two lines and an ellipsis.
 - **Don't.** Clip the body at the edge of a fixed window.
-- **Today.** `open_notification_toast` (`src/app/toast.rs`) opens a fixed 352×132 card. `ToastView` clamps the body to two lines and ends a longer one in an ellipsis. The app name and the summary keep to one line each, with an ellipsis.
+- **Today.** `open_notification_toast` (`src/ui/toast/view.rs`) opens a fixed 352×132 card. `ToastView` clamps the body to two lines and ends a longer one in an ellipsis. The app name and the summary keep to one line each, with an ellipsis.
 
 ### 8.2 Let urgency decide what a notification does
 
@@ -434,7 +434,7 @@ A toggle flips a state. A segmented control picks one of a few. A slider sets a 
 - **Why.** In Meniscus, shape carries meaning (§3).
 - **Do.** A toggle for "Night light".
 - **Don't.** "On" and "Off" as text.
-- **Today.** Settings follows this. `quick_controls` (`src/app/system_menu.rs`) lists the power profiles as rows, and its Wi-Fi, Bluetooth, and Keep Awake toggles are utility glass on frost that carry a pill track.
+- **Today.** Settings follows this. `quick_controls` (`src/ui/system_menu/view.rs`) lists the power profiles as rows, and its Wi-Fi, Bluetooth, and Keep Awake toggles are utility glass on frost that carry a pill track.
 
 ### 10.2 Choose the control by the number of options
 
@@ -569,15 +569,15 @@ The review ranks these lanes, and each assumes the tokens branch. Status on 30 N
 
 | # | Lane | Status |
 |---|---|---|
-| 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/app/osd.rs` and `src/app/mishap.rs` |
-| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | Done for panels, the notification card, and the OSD pill. Tooltips and the dock draw their rims and no shadow |
+| 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/ui/osd/view.rs` and `src/ui/osd/mishap.rs` |
+| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `ui/emerge/view.rs` | Done for panels, the notification card, and the OSD pill. Tooltips and the dock draw their rims and no shadow |
 | 3 | Control vocabulary in `theme::controls`, with `selected` apart from `focused` | Landed for Settings and for the state at every call site. The system menu's own controls wait for lane 5 |
 | 4 | Type pass: Cantarell, the type scale, sentence case, no instruction text | Waiting for the owner |
 | 5 | System menu as a control centre (mockup M2) | Waiting for the owner |
 | 6 | Notifications: cards, urgency, stacking, grouped history | The toast body ends in an ellipsis. The rest waits for the owner |
 | 7 | Settings in one surface (mockup M3) | Waiting for the owner |
 | 8 | A calm bar (mockup M1, layout A) | Waiting for the owner |
-| 9 | Tooltips and dock | Built: dark frost tooltips on their own surfaces that close when a surface opens (`src/app/bar_tooltip.rs`), and the persistent dock as utility glass (`src/app/dock.rs`). Ghost tiles, the dock's pin menu, the stretching focus dot, and the dock's lift shadow wait for the owner |
+| 9 | Tooltips and dock | Built: dark frost tooltips on their own surfaces that close when a surface opens (`src/ui/tooltip/view.rs`), and the persistent dock as utility glass (`src/ui/dock/view.rs`). Ghost tiles, the dock's pin menu, the stretching focus dot, and the dock's lift shadow wait for the owner |
 | 10 | Launcher polish: hug, ranking, recents, empty state | Waiting for the owner |
 | 11 | Keyboard entries: socket commands and a focus-return check | Waiting for the owner |
 | 12 | Multi-monitor: toasts and OSD on the focused output | Waiting for the owner |
