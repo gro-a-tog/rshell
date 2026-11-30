@@ -1070,6 +1070,82 @@ fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAp
     });
 }
 
+#[test]
+fn test_app_wallpaper_overscan_enlarged_image_gets_room_for_its_blended_edges() -> Result<()> {
+    use crate::services::wallpaper::WallpaperFit;
+
+    // -- Setup & Fixtures
+    let output = size(px(1280.), px(720.));
+    // The fixture of the verification harness.
+    let fixture = size(px(64.), px(64.));
+    let overscan =
+        |fit, output, image| wallpaper_overscan(wallpaper_size(fit, output, image), image);
+
+    // -- Exec & Check
+    // Fill draws an image pixel 20 px wide and 11.25 px tall. Half of that,
+    // rounded up, and one pixel more is 11 px and 7 px on each side.
+    assert_eq!(
+        overscan(WallpaperFit::Fill, output, fixture),
+        size(px(22.), px(14.))
+    );
+    // Fit and Cover enlarge both axes alike.
+    assert_eq!(
+        overscan(WallpaperFit::Fit, output, fixture),
+        size(px(14.), px(14.))
+    );
+    assert_eq!(
+        overscan(WallpaperFit::Cover, output, fixture),
+        size(px(22.), px(22.))
+    );
+    // A 1080p image on a 4K output is drawn 2 px for each of its pixels.
+    assert_eq!(
+        overscan(
+            WallpaperFit::Fill,
+            size(px(3840.), px(2160.)),
+            size(px(1920.), px(1080.))
+        ),
+        size(px(4.), px(4.))
+    );
+    // Only the axis that enlarges the image gets room.
+    assert_eq!(
+        overscan(WallpaperFit::Fill, output, size(px(1280.), px(360.))),
+        size(px(0.), px(4.))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_app_wallpaper_overscan_image_drawn_at_its_size_or_smaller_gets_none() -> Result<()> {
+    use crate::services::wallpaper::WallpaperFit;
+
+    // -- Setup & Fixtures
+    let output = size(px(1280.), px(720.));
+    let none = size(px(0.), px(0.));
+    let fits = [
+        WallpaperFit::Fill,
+        WallpaperFit::Fit,
+        WallpaperFit::Cover,
+        WallpaperFit::Center,
+    ];
+
+    // -- Exec & Check
+    for image in [output, size(px(2560.), px(1440.))] {
+        for fit in fits {
+            let fitted = wallpaper_size(fit, output, image);
+            assert_eq!(wallpaper_overscan(fitted, image), none, "{fit:?}");
+        }
+    }
+    // Center draws a small image at its own size.
+    let fixture = size(px(64.), px(64.));
+    let centered = wallpaper_size(WallpaperFit::Center, output, fixture);
+    assert_eq!(wallpaper_overscan(centered, fixture), none);
+    // An image without pixels has no edge to hide.
+    assert_eq!(wallpaper_overscan(output, none), none);
+
+    Ok(())
+}
+
 #[gpui_kit::test]
 fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wpctl_out_of_bar(
     cx: &mut TestAppContext,
