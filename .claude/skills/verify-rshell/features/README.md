@@ -52,7 +52,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Wallpaper backdrop](./wallpaper-backdrop.md) covers how opaque the bar and a panel are drawn over a dark, a mid-tone, and a pale wallpaper, with a window under them, and with xray blur.
 - [Frost depth](./frost-depth.md) covers the shadow, the rims, and the nub of the system menu, the launcher, and the notification toast, the room each surface keeps for its shadow, and a click in that room.
 - [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Escape, the return of keyboard focus, and pinning.
-- [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, and Apply with its saved file.
+- [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, flipping a toggle with the pointer and with the keyboard, the focus ring, and Apply with its saved file.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
 - [OSD pill](./osd.md) covers the feedback pill under the bar for a failed action and for a successful one, its text contrast, and the bar staying unchanged around it.

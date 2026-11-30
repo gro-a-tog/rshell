@@ -122,7 +122,7 @@ A droplet marks the main action of a view, and one droplet is the loudest object
 - **Why.** Colour is never the only signal, and accent means "act on this" or "selected" (§5.1). When one style means selected, on, open, focused, and failed, people cannot tell which.
 - **Do.** Show the selected Settings page with a hug and the keyboard position with a ring.
 - **Don't.** Use the focus style to show that something is selected or on.
-- **Today.** `ControlState::Focused` means selected or on in `quick_controls` and `shortcuts_and_tray` (`src/app/system_menu.rs`), `choice_button` and `night_light_row` (`src/app/settings.rs`), `OverviewPanel::content`, `LauncherView`, and `ClipboardHistoryView` (`src/app.rs`), and `bar_trigger` (`src/app/emerge.rs`).
+- **Today.** No call site draws the focus style for another meaning. `quick_controls` (`src/app/system_menu.rs`) shows the power profile in use with the hug on a list row, not as a segmented control, and `bar_trigger` (`src/app/emerge.rs`) shows an open trigger with the hug until 2.6 is decided.
 
 ### 2.3 Use one type scale, with bold for active
 
@@ -205,7 +205,7 @@ In a surface with keyboard focus, Tab reaches every control, and Enter or Space 
 - **Why.** People who use the keyboard need every control (§8).
 - **Do.** Make each Settings toggle a focusable control.
 - **Don't.** Draw an on/off row as text that the keyboard cannot reach.
-- **Today.** `toggle_row` (`src/app/settings.rs`) is a clickable div with no focus handle. `sync_dock` (`src/app/dock.rs`) gives the dock `KeyboardInteractivity::None`.
+- **Today.** Only the system menu's surface moves focus on Tab (`impl Render for SystemMenu`), which covers Settings and the other menu pages. `LauncherView`, `ClipboardHistoryView`, and `OverviewPanel` (`src/app.rs`) do not handle Tab. `sync_dock` (`src/app/dock.rs`) gives the dock `KeyboardInteractivity::None`.
 
 ### 4.2 Give every bar surface a keyboard entry point
 
@@ -222,7 +222,7 @@ A rounded rectangle gets a 2 px accent ring at 60% with a 3 px gap. A droplet ge
 - **Why.** A border colour change is hard to find, and it looks like selection.
 - **Do.** Draw a ring outside the control, with a gap.
 - **Don't.** Change the border colour.
-- **Today.** `interactive_control` changes the 1 px border colour on focus. `render_chip` (`src/top_bar.rs`) draws a 2 px accent border with no gap.
+- **Today.** `render_chip` (`src/top_bar.rs`) draws a 2 px accent border with no gap. `primary_control` (`src/theme/materials.rs`) draws the rounded rectangle's one ring, not the droplet's two. `controls::focus_ring` draws the ring outside its control, so a container that clips, such as a scrolling list, cuts the ring of a control at its edge unless it keeps the ring's reach clear, as `impl Render for SettingsPanel` does.
 
 Proposed addition 5 would draw rings in accent ink #1A5FB4, because accent #3584E4 reaches only 3.0:1 on light glass. Until the owner adopts it, use the colour in §8.
 
@@ -241,7 +241,7 @@ Hover fades a fill in over the micro duration, 90 ms. A ghost button has no fill
 - **Why.** A permanent box around every icon makes every control equally loud.
 - **Do.** A ghost gear that fills on hover.
 - **Don't.** Put every icon in a permanent bordered box.
-- **Today.** The icon buttons in `shortcuts_and_tray` and the toast's close X are bordered `materials::control` boxes.
+- **Today.** The icon buttons in `shortcuts_and_tray` and the toast's close X are bordered `materials::control` boxes. A hover fill appears at once instead of fading in, in `controls::ghost` and in `interactive_control`.
 
 ### 5.2 Make targets at least 28 px
 
@@ -434,7 +434,7 @@ A toggle flips a state. A segmented control picks one of a few. A slider sets a 
 - **Why.** In Meniscus, shape carries meaning (§3).
 - **Do.** A toggle for "Night light".
 - **Don't.** "On" and "Off" as text.
-- **Today.** `toggle_row` draws "On" or "Off" text, and `choice_button` draws each choice as a separate button in the focus style.
+- **Today.** Settings follows this. `quick_controls` (`src/app/system_menu.rs`) lists the power profiles as rows, and its Wi-Fi, Bluetooth, and Keep Awake toggles are utility glass on frost that carry a pill track.
 
 ### 10.2 Choose the control by the number of options
 
@@ -493,7 +493,7 @@ Every control exposes a role, a name, and its state. A toggle or a segmented con
 - **Why.** Assistive technology reads these, not the pixels.
 - **Do.** Build a toggle that reports "checked".
 - **Don't.** Build an on/off row from a div that cannot report its state.
-- **Today.** `toggle_row` is a div with a click handler.
+- **Today.** `interactive_control` (`src/theme/materials.rs`) sets no role, so a `materials::control` button exposes none. The rows of `LauncherView` and `ClipboardHistoryView` are divs with a click handler.
 
 ### 11.5 Map secondary inks to the primary ink in high contrast
 
@@ -571,7 +571,7 @@ The review ranks these lanes, and each assumes the tokens branch. Status on 30 N
 |---|---|---|
 | 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/app/osd.rs` and `src/app/mishap.rs` |
 | 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | Done for panels and the notification card. The dock and tooltips wait for lane 9 |
-| 3 | Control vocabulary in `theme::materials`, with `selected` apart from `focused` | In progress |
+| 3 | Control vocabulary in `theme::controls`, with `selected` apart from `focused` | Landed for Settings and for the state at every call site. The system menu's own controls wait for lane 5 |
 | 4 | Type pass: Cantarell, the type scale, sentence case, no instruction text | Waiting for the owner |
 | 5 | System menu as a control centre (mockup M2) | Waiting for the owner |
 | 6 | Notifications: cards, urgency, stacking, grouped history | Toast ellipsis in progress, the rest waiting |
