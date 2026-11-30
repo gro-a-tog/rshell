@@ -81,6 +81,13 @@ impl WorkspaceDrag {
         self.window
     }
 
+    /// Stand in for the pane window that `show_workspace_drag` opens, which
+    /// needs a compositor output.
+    #[cfg(test)]
+    pub(super) fn set_window(&mut self, window: AnyWindowHandle) {
+        self.window = Some(window);
+    }
+
     pub(super) fn accepts(&self, generation: u64) -> bool {
         generation == self.generation && (self.pending.is_some() || self.window.is_some())
     }
