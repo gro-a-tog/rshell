@@ -47,7 +47,8 @@ Preconditions:
 ## Gotchas
 
 - A window that opens tiled touches the bar's blur, so the bar goes to `(assumed)` until the window floats away. Read the last `rshell-bar` line after each step, not the first.
-- rshell asks the compositor where its windows are every 250 ms, and the tint then fades for 260 ms. Wait a second after moving a window before a `shot`.
+- rshell asks the compositor where its windows are after every compositor event, and every 250 ms while the wallpaper behind a mapped surface asks for other tints than the assumed backdrop. A window that moves sends no event, so the timer is what sees it. The tint then fades for 260 ms. Wait a second after moving a window before a `shot`.
+- Over a wallpaper that asks for the assumed tints, such as a black one, and with `measure_wallpaper = false`, rshell does not poll, so a tint there changes only after a compositor event.
 - The `40 9 146 27` region holds `No active window` in the secondary ink while no window has focus, and the focused window's title in the primary ink afterwards. Compare ratios only between shots with the same text.
 - A pale wallpaper with grain shows through a thin surface, so the most common colour is a smaller share of the region and the ratio moves by a few hundredths between shots.
 - `hyprctl keyword` answers `unknown request` in Hyprland 0.57. Change an option with `hyprctl eval 'hl.config({ ... })'`.

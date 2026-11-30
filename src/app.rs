@@ -1350,10 +1350,13 @@ impl ShellApp {
         self.bar_target.as_ref()?.monitor_name.as_deref()
     }
 
-    /// Finish a change to the backdrops: measure the wallpaper regions they
-    /// asked for on the background executor, and draw every surface again if
-    /// a backdrop `changed`.
+    /// Finish a change to the backdrops: poll the compositor's layout only
+    /// while a window that moves could change a tint, measure the wallpaper
+    /// regions they asked for on the background executor, and draw every
+    /// surface again if a backdrop `changed`.
     fn backdrops_updated(&mut self, changed: bool, cx: &mut Context<Self>) {
+        self.session
+            .poll_surfaces(self.backdrops.window_can_change_tint());
         for (generation, wallpaper, region) in self.backdrops.take_queued() {
             let measuring = cx
                 .background_executor()
@@ -3267,9 +3270,6 @@ impl ShellApp {
                 if !self.availability.is_runtime_session(session) {
                     return;
                 }
-                // Most events move a window or a layer surface.
-                self.session.refresh_surfaces();
-
                 match &event {
                     crate::services::hyprland::Event::WorkspaceDragStarted { address } => {
                         self.show_workspace_drag(session, address.clone(), cx);

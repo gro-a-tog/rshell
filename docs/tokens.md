@@ -96,7 +96,7 @@ The proof holds while no window on a visible workspace and no drawn layer surfac
 
 rshell also assumes `darkest` to `lightest` when it cannot know what is behind a surface: the compositor has not reported the surface yet, rshell's wallpaper surface does not cover the output or another program's wallpaper is mapped there, `decoration:blur:variant` is not 0 or a blur option cannot be read, the wallpaper image does not cover the area (the letterbox of Fit, a small Center image, no wallpaper), or a wallpaper pixel there is not opaque.
 
-rshell reads where the compositor has settled its windows every 250 ms and after every compositor event, and fades between the two backdrops over `motion.medium`, or over `motion.reduced` under reduced motion. The tint can lag while the compositor animates a window across a surface, or for up to 250 ms plus the fade after a window moves.
+rshell reads where the compositor has settled its windows after every compositor event. A window that moves sends no event, so rshell also reads every 250 ms, but only while the wallpaper behind some mapped surface asks for other tints than the assumed backdrop. It fades between the two backdrops over `motion.medium`, or over `motion.reduced` under reduced motion. The tint can lag while the compositor animates a window across a surface, or for up to 250 ms plus the fade after a window moves.
 
 Glass thins only over light wallpaper, because `#6E7274` reads at only about 4.65:1 on the opaque glass tint. Frost's inks have more room. With Hyprland's default blur, the bar and a panel measure:
 
