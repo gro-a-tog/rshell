@@ -1,6 +1,6 @@
 [package]
 name = "rshell"
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 rust-version = "1.92"
 description = "A personal GPUI desktop shell for Hyprland"
@@ -46,3 +46,4 @@ wrong_self_convention = "deny"
 
 [dev-dependencies]
 gpui-test-support = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11" }

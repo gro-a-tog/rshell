@@ -184,12 +184,11 @@ pub(super) fn launch(args: Args) -> Outcome {
                                 system_font("system-ui").or_else(|| system_font("sans-serif"));
                             let mono_font = system_font("monospace");
                             let installed = text_system.all_font_names();
-                            let font_file = std::env::var_os("RSHELL_EMOJI_FONT");
-                            let emoji = load_emoji_fallback(
-                                &text_system,
-                                &installed,
-                                font_file.as_deref().map(std::path::Path::new),
-                            );
+                            let font_file = std::env::var_os("RSHELL_EMOJI_FONT")
+                                .map(std::path::PathBuf::from)
+                                .or_else(|| system_font_file(theme::materials::EMOJI_FONT_FAMILY));
+                            let emoji =
+                                load_emoji_fallback(&text_system, &installed, font_file.as_deref());
                             // The greeter has no shell to take its tokens from.
                             let tokens = (mode == RunMode::Greeter).then(greeter::load_tokens);
                             (
@@ -238,24 +237,29 @@ pub(super) fn launch(args: Args) -> Outcome {
     }
 }
 
-/// Whether the emoji fallback family can be used: it is installed, or
-/// `font_file` holds it and was loaded.
+/// Whether the emoji fallback family can be used: the fallback copy of
+/// `font_file` was loaded, or the family is installed.
+///
+/// Only the copy draws every emoji in colour (`theme::emoji_font`). With the
+/// installed family alone, the text system picks the emoji font in its own
+/// order, after any monochrome font that has the emoji.
 pub(crate) fn load_emoji_fallback(
     text_system: &gpui_kit::TextSystem,
     installed: &[String],
     font_file: Option<&std::path::Path>,
 ) -> bool {
-    if installed
+    let installed = installed
         .iter()
-        .any(|family| family == theme::materials::EMOJI_FONT_FAMILY)
-    {
-        return true;
-    }
+        .any(|family| family == theme::materials::EMOJI_FONT_FAMILY);
     let Some(path) = font_file else {
-        return false;
+        if installed {
+            log::warn!("could not find the emoji font's file, so some emoji draw in monochrome");
+        }
+        return installed;
     };
     let result = std::fs::read(path)
         .map_err(crate::Error::from)
+        .and_then(|font| theme::emoji_font::fallback_copy(&font))
         .and_then(|font| {
             text_system
                 .add_fonts(vec![font.into()])
@@ -263,7 +267,7 @@ pub(crate) fn load_emoji_fallback(
         });
     if let Err(error) = result {
         log::warn!("could not load the emoji font: {error}");
-        return false;
+        return installed;
     }
     true
 }
@@ -278,6 +282,18 @@ fn system_font(alias: &str) -> Option<String> {
         .ok()?;
     let family = String::from_utf8(output.stdout).ok()?;
     (output.status.success() && !family.is_empty()).then_some(family)
+}
+
+/// Find the file of an installed font family through Fontconfig, when
+/// available.
+fn system_font_file(family: &str) -> Option<std::path::PathBuf> {
+    let output = std::process::Command::new("fc-list")
+        .args(["-f", "%{file}\n", &format!(":family={family}")])
+        .output()
+        .ok()?;
+    let files = String::from_utf8(output.stdout).ok()?;
+    let file = files.lines().next()?;
+    (output.status.success() && !file.is_empty()).then(|| file.into())
 }
 
 // endregion: --- Support

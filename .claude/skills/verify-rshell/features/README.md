@@ -57,6 +57,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Clipboard history](./clipboard-history.md) covers turning the history on, its page in the system menu and its panel under the bar, Tab through the entries and the `Clear history` button with the focus ring, copying an entry, and clearing the list.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
+- [Colour emoji](./emoji.md) covers the emoji in the focused window's title on the bar and in a notification's semibold summary and regular body, drawn in colour, with the pixels that show it.
 - [OSD pill](./osd.md) covers the feedback pill under the bar for a failed action and for a successful one, its text contrast, and the bar staying unchanged around it.
 - [Tooltips and dock](./tooltips-and-dock.md) covers the dark frost tooltip of a bar control and of a dock tile, how it closes when a surface opens, the dock's utility glass, and the dock revealed from the screen edge: that it stays under the pointer and hides after the pointer leaves.
 - [Workspace drag](./workspace-drag.md) covers the workspace pane that opens while a window is dragged, the preview over a workspace card, and the drop.

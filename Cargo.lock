@@ -5769,7 +5769,7 @@ dependencies = [
 
 [[package]]
 name = "rshell"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5777,6 +5777,7 @@ dependencies = [
  "env_logger",
  "gpui-kit",
  "gpui-pre",
+ "gpui-pre-wgpu",
  "image",
  "log",
  "rustix",
