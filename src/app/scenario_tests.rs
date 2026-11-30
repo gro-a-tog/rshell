@@ -225,6 +225,101 @@ fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_r
 }
 
 #[gpui_kit::test]
+fn test_app_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surface(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-pages");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                shell.toggle_system_menu(None, cx);
+            })
+        });
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+        let menu = handle
+            .downcast::<super::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        let surfaces = cx.read(|cx| cx.windows().len());
+
+        // -- Exec & Check
+        cx.update(|cx| -> Result<()> {
+            menu.update(cx, |menu, window, cx| menu.open_settings(window, cx))?;
+            menu.update(cx, |menu, window, cx| {
+                menu.back_to_controls(window, cx);
+                menu.open_information(cx);
+            })?;
+            menu.update(cx, |menu, window, cx| {
+                menu.back_to_controls(window, cx);
+                menu.open_clipboard(window, cx);
+                assert!(menu.showing_clipboard());
+            })?;
+            Ok(())
+        })?;
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = shell.read(cx);
+            assert_eq!(state.system_menu_window, Some(handle));
+            assert!(state.clipboard_window.is_none());
+            assert!(state.clipboard_window_request.is_none());
+            assert_eq!(cx.windows().len(), surfaces);
+        });
+
+        // Escape on the Clipboard History page closes the menu that holds it.
+        cx.simulate_keystrokes(handle, "escape");
+        cx.read(|cx| -> Result<()> {
+            assert!(menu.read(cx)?.retracting());
+            assert!(shell.read(cx).clipboard_window.is_none());
+            Ok(())
+        })?;
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-window");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                shell.toggle_clipboard_history(None, cx);
+            })
+        });
+        let handle = cx
+            .read(|cx| shell.read(cx).clipboard_window)
+            .ok_or("Should open the clipboard history window")?;
+        let window = handle
+            .downcast::<ClipboardHistoryWindow>()
+            .ok_or("Should hold the clipboard history window")?;
+
+        // -- Exec
+        cx.simulate_keystrokes(handle, "escape");
+
+        // -- Check
+        let retracting =
+            cx.update(|cx| window.update(cx, |view, _, _| view.motion.retracting()))?;
+        assert!(retracting);
+        assert!(cx.read(|cx| shell.read(cx).clipboard_entity.is_some()));
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
@@ -423,6 +518,68 @@ fn test_app_toggle_system_menu_notification_history_survives_close_and_reopen(
         })?;
 
         cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_activate_notification_toast_click_focuses_the_matched_sender(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("toast-matched");
+        let shell = create_shell(cx, &config_path)?;
+        let queue = connect_with_windows(
+            cx,
+            &shell,
+            &[("0x1", "org.test.Editor"), ("0x2", "org.test.Other")],
+        );
+        let id = NotificationId::new("Editor", 1);
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(id.clone(), "Editor", "Saved", "notes.txt")
+                .with_desktop_entry("org.test.Editor.desktop"),
+        )?;
+
+        // -- Exec
+        click_toast_body(cx, toast);
+
+        // -- Check
+        assert_eq!(queue.take_window_activations(), ["0x1"]);
+        assert_toast_hidden_and_history_kept(cx, &shell, &id)?;
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_activate_notification_toast_click_hides_an_unmatched_toast(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("toast-unmatched");
+        let shell = create_shell(cx, &config_path)?;
+        let queue = connect_with_windows(cx, &shell, &[("0x1", "org.test.Editor")]);
+        let id = NotificationId::new("Mailer", 1);
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(id.clone(), "Mailer", "New mail", "")
+                .with_desktop_entry("org.test.Mailer"),
+        )?;
+
+        // -- Exec
+        click_toast_body(cx, toast);
+
+        // -- Check
+        assert!(queue.take_window_activations().is_empty());
+        assert_toast_hidden_and_history_kept(cx, &shell, &id)?;
+
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -1059,6 +1216,94 @@ fn scenario_path(name: &str) -> PathBuf {
 fn create_shell(cx: &TestAppContext, config_path: &Path) -> Result<Entity<ShellApp>> {
     let runtimes = StartupRuntimes::start_for_test(config_path)?;
     Ok(cx.update(|cx| cx.new(|cx| ShellApp::new_for_test(cx, runtimes))))
+}
+
+/// Gives the shell a live compositor session with these `(address, class)`
+/// windows in its state and dock, and returns the session's command queue.
+fn connect_with_windows(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    windows: &[(&str, &str)],
+) -> crate::services::session::CommandQueue {
+    let queue = crate::services::session::CommandQueue::default();
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| {
+            shell.session = Session::from_queue(&queue);
+            shell.availability.connected(1);
+            shell.availability.snapshot_received(1);
+            for &(address, class) in windows {
+                shell.coordinator.state_mut().add_window(
+                    crate::domain::Window::new(
+                        WindowId::new(address.to_owned()),
+                        class,
+                        None,
+                        None,
+                    )
+                    .with_app_id(class),
+                );
+            }
+            shell.refresh_dock();
+        })
+    });
+    queue
+}
+
+/// Posts a notification the way the D-Bus server does, lets the shell show
+/// its toast, and returns the toast window.
+fn post_notification(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    notification: Notification,
+) -> Result<AnyWindowHandle> {
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            let revision = {
+                let mut coordinator = shell
+                    .notification_coordinator
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                coordinator.receive_confirmed(notification.id().clone(), notification);
+                coordinator.state().revision()
+            };
+            shell.sync_notification_toast(revision, cx);
+        })
+    });
+    cx.run_until_parked();
+    let toast = cx.read(|cx| shell.read(cx).toast_window);
+    Ok(toast.ok_or("Should show the notification toast")?)
+}
+
+/// Clicks the summary text of the toast, away from its close button.
+fn click_toast_body(cx: &mut TestAppContext, toast: AnyWindowHandle) {
+    let mut toast_cx = gpui_kit::VisualTestContext::from_window(toast, cx);
+    toast_cx.simulate_click(
+        gpui_kit::point(px(120.), px(40.)),
+        gpui_kit::Modifiers::default(),
+    );
+    cx.run_until_parked();
+}
+
+fn assert_toast_hidden_and_history_kept(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    id: &NotificationId,
+) -> Result<()> {
+    cx.read(|cx| -> Result<()> {
+        let shell = shell.read(cx);
+        assert!(shell.notification_toast.is_none());
+        assert!(shell.toast_window.is_none());
+        assert_eq!(shell.notification_unread_count(), 1);
+        let coordinator = shell
+            .notification_coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let tracked = coordinator
+            .state()
+            .tracked(id)
+            .ok_or("Should keep the notification in history")?;
+        assert_eq!(tracked.close_reason, None);
+        Ok(())
+    })
 }
 
 /// Polls the wallpaper worker until it returns the result of the latest apply.

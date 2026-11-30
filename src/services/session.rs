@@ -313,6 +313,18 @@ impl Session {
         }
     }
 
+    /// Build an inert session whose commands go to `queue`.
+    #[cfg(test)]
+    pub fn from_queue(queue: &CommandQueue) -> Self {
+        let (_update_tx, updates) = unbounded();
+        Self {
+            updates,
+            commands: queue.commands.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            inert: true,
+        }
+    }
+
     /// Whether this session has no live compositor worker.
     pub(crate) fn is_inert(&self) -> bool {
         self.inert
@@ -483,6 +495,36 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// The command queue of a test session. The test reads it in place of the
+/// command worker.
+#[cfg(test)]
+pub struct CommandQueue {
+    commands: Sender<Command>,
+    received: Receiver<Command>,
+}
+
+#[cfg(test)]
+impl Default for CommandQueue {
+    fn default() -> Self {
+        let (commands, received) = bounded(COMMAND_QUEUE_CAPACITY);
+        Self { commands, received }
+    }
+}
+
+#[cfg(test)]
+impl CommandQueue {
+    /// Take the queued commands and return the addresses of the windows they
+    /// activate, oldest first.
+    pub fn take_window_activations(&self) -> Vec<String> {
+        std::iter::from_fn(|| self.received.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::ActivateWindow { address, .. } => Some(address),
+                _ => None,
+            })
+            .collect()
     }
 }
 

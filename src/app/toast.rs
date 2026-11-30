@@ -123,6 +123,30 @@ impl ShellApp {
         );
     }
 
+    fn activate_notification_toast(
+        &mut self,
+        id: &crate::domain::NotificationId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(toast) = self
+            .notification_toast
+            .as_ref()
+            .filter(|toast| toast.notice.id() == id)
+        else {
+            return;
+        };
+        let target = notification_target(
+            &toast.notice,
+            &self.dock_apps,
+            self.state().focused_window(),
+        );
+        self.close_notification_toast(cx);
+        if let Some(target) = target {
+            self.request_window(target);
+        }
+        cx.notify();
+    }
+
     pub(super) fn close_notification_toast(&mut self, cx: &mut Context<Self>) {
         self.notification_toast = None;
         if let Some(request) = self.toast_request.take() {
@@ -132,6 +156,35 @@ impl ShellApp {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
+}
+
+fn notification_target(
+    notice: &Notification,
+    apps: &[crate::services::dock::DockApp],
+    focused: Option<&WindowId>,
+) -> Option<WindowId> {
+    let identity = notice
+        .desktop_entry()
+        .unwrap_or_else(|| notice.app_name())
+        .trim();
+    let identity = identity.strip_suffix(".desktop").unwrap_or(identity);
+    if identity.is_empty() {
+        return None;
+    }
+    let mut matches = apps.iter().filter(|app| {
+        app.is_running()
+            && (app
+                .key
+                .trim_end_matches(".desktop")
+                .eq_ignore_ascii_case(identity)
+                || (notice.desktop_entry().is_none() && app.name.eq_ignore_ascii_case(identity)))
+    });
+    let app = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    app.preferred_window(focused)
+        .map(|window| WindowId::new(window.address.clone()))
 }
 
 struct ToastView {
@@ -165,7 +218,7 @@ impl Render for ToastView {
         let app = notice.app_name().to_owned();
         let summary = notice.summary().to_owned();
         let body = notice.body().to_owned();
-        let open = self.shell.clone();
+        let id = notice.id().clone();
         let close = self.shell.clone();
         card.child(
             div()
@@ -173,53 +226,40 @@ impl Render for ToastView {
                 .child(system_menu::icon(IconName::Bell, ink)),
         )
         .child(
-            emerge::trigger(
-                div()
-                    .id("notification-toast-open")
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .truncate()
-                            .child(app),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(summary),
-                    )
-                    .when(!body.is_empty(), |card| {
-                        card.child(div().line_clamp(2).child(body))
-                    }),
-                cx,
-                move |_, bounds, window, cx| {
-                    let viewport = window.viewport_size();
-                    let anchor = emerge::OverlayAnchor::new(bounds, window, cx, open.read(cx)).map(
-                        |anchor| {
-                            anchor.offset(|output| {
-                                gpui_kit::point(
-                                    output.width - viewport.width - px(TOAST_RIGHT),
-                                    px(TOAST_TOP),
-                                )
-                            })
-                        },
-                    );
-                    let open = open.clone();
+            div()
+                .id("notification-toast-open")
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .truncate()
+                        .child(app),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(summary),
+                )
+                .when(!body.is_empty(), |card| {
+                    card.child(div().line_clamp(2).child(body))
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let shell = view.shell.clone();
+                    let id = id.clone();
                     cx.defer(move |cx| {
-                        open.update(cx, |shell, cx| shell.open_notification_history(anchor, cx))
+                        shell.update(cx, |shell, cx| shell.activate_notification_toast(&id, cx))
                     });
-                },
-            )
-            .flex_1()
-            .min_w(px(0.))
-            .h_full(),
+                }))
+                .flex_1()
+                .min_w(px(0.))
+                .h_full(),
         )
         .child(
             materials::control("notification-toast-close", &tokens, ControlState::Resting)
@@ -234,3 +274,70 @@ impl Render for ToastView {
         )
     }
 }
+
+// region:    --- Tests
+
+#[cfg(test)]
+mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+    use super::*;
+    use crate::domain::NotificationId;
+    use crate::services::dock::{DockApp, DockWindow};
+
+    #[test]
+    fn test_app_toast_notification_target_uses_desktop_entry_and_prefers_focused_window()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let notice = Notification::new(NotificationId::new("Editor", 1), "Other", "Saved", "")
+            .with_desktop_entry("org.test.Editor.desktop");
+        let app = DockApp {
+            key: "org.test.Editor".to_owned(),
+            name: "Editor".to_owned(),
+            desktop_entry: Some("org.test.Editor".to_owned()),
+            windows: vec![
+                DockWindow {
+                    address: "0x1".to_owned(),
+                },
+                DockWindow {
+                    address: "0x2".to_owned(),
+                },
+            ],
+        };
+        let focused = WindowId::new("0x2".to_owned());
+
+        // -- Exec
+        let target = notification_target(&notice, &[app], Some(&focused));
+
+        // -- Check
+        assert_eq!(target, Some(focused));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_toast_notification_target_skips_unknown_or_ambiguous_apps() -> Result<()> {
+        // -- Setup & Fixtures
+        let notice = Notification::new(NotificationId::new("Editor", 1), "Editor", "Saved", "");
+        let app = |key: &str| DockApp {
+            key: key.to_owned(),
+            name: "Editor".to_owned(),
+            desktop_entry: None,
+            windows: vec![DockWindow {
+                address: "0x1".to_owned(),
+            }],
+        };
+
+        // -- Exec
+        let unknown = notification_target(&notice, &[], None);
+        let ambiguous = notification_target(&notice, &[app("first"), app("second")], None);
+
+        // -- Check
+        assert_eq!(unknown, None);
+        assert_eq!(ambiguous, None);
+
+        Ok(())
+    }
+}
+
+// endregion: --- Tests

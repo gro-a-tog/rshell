@@ -1448,7 +1448,7 @@ impl ShellApp {
         } else {
             let reduced = self.tokens.preferences.reduced_motion;
             let retracting = if self.clipboard_window == Some(popup) {
-                emerge::retract::<ClipboardHistoryView>(Some(popup), false, reduced, cx)
+                emerge::retract::<ClipboardHistoryWindow>(Some(popup), false, reduced, cx)
             } else if self.overview_panel == Some(popup) {
                 emerge::retract::<OverviewPanel>(Some(popup), false, reduced, cx)
             } else {
@@ -1603,7 +1603,7 @@ impl ShellApp {
     ) {
         if self.clipboard_window.is_some() || self.clipboard_window_request.is_some() {
             if anchor.is_none()
-                || !emerge::retract::<ClipboardHistoryView>(
+                || !emerge::retract::<ClipboardHistoryWindow>(
                     self.clipboard_window,
                     true,
                     self.tokens.preferences.reduced_motion,
@@ -1659,24 +1659,15 @@ impl ShellApp {
             Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
-        let tokens_snapshot = self.tokens().clone();
         defer_window_open(
             cx,
             request,
             "clipboard history",
             options,
             move |window, cx| {
-                let entity = cx.new(|cx| {
-                    ClipboardHistoryView::new(
-                        shell_entity.clone(),
-                        window,
-                        cx,
-                        tokens_snapshot.clone(),
-                        motion,
-                    )
-                });
-                *captured_for_open.borrow_mut() = Some(entity.clone());
-                entity
+                let page = cx.new(|cx| ClipboardHistoryView::new(shell_entity.clone(), window, cx));
+                *captured_for_open.borrow_mut() = Some(page.clone());
+                cx.new(|_| ClipboardHistoryWindow::new(shell_entity, motion, page))
             },
             move |shell, handle| {
                 shell.clipboard_window = Some(handle);
@@ -1977,13 +1968,7 @@ impl ShellApp {
         let Some(app) = app else {
             return;
         };
-        let focused = self.state().focused_window();
-        let target = app
-            .windows
-            .iter()
-            .find(|window| focused.is_some_and(|id| id.as_str() == window.address))
-            .or_else(|| app.windows.first());
-        if let Some(window) = target {
+        if let Some(window) = app.preferred_window(self.state().focused_window()) {
             self.request_window_action(WindowId::new(window.address.clone()), true);
             return;
         }
@@ -4452,29 +4437,91 @@ impl Render for DiagnosticsView {
     }
 }
 
-/// Clipboard history window.
+/// Clipboard history in a frost panel of its own, opened from the bar.
+///
+/// It shows a `ClipboardHistoryView` under a title, and Escape retracts it.
+pub struct ClipboardHistoryWindow {
+    shell: Entity<ShellApp>,
+    motion: emerge::Emerge,
+    page: Entity<ClipboardHistoryView>,
+}
+
+impl ClipboardHistoryWindow {
+    fn new(
+        shell: Entity<ShellApp>,
+        motion: emerge::Emerge,
+        page: Entity<ClipboardHistoryView>,
+    ) -> Self {
+        Self {
+            shell,
+            motion,
+            page,
+        }
+    }
+
+    fn request_close(&self, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            shell.update(cx, |shell, cx| shell.retract_clipboard_history(cx));
+        });
+    }
+}
+
+impl emerge::EmergeView for ClipboardHistoryWindow {
+    fn motion(&mut self) -> &mut emerge::Emerge {
+        &mut self.motion
+    }
+}
+
+impl Render for ClipboardHistoryWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.shell.read(cx).tokens().clone();
+        self.motion.finish_popup(&self.shell, window, &tokens, cx);
+        let (_, ink, _) = materials::frost_palette(&tokens);
+        let content = emerge::frost_surface(&tokens, cx)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                    view.request_close(cx);
+                }
+            }))
+            .child(
+                div()
+                    .text_color(ink)
+                    .text_size(px(18.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Clipboard History"),
+            )
+            .child(div().flex_1().min_h(px(0.)).child(self.page.clone()));
+        self.motion.panel(window, &tokens, content)
+    }
+}
+
+/// Clipboard history page.
 ///
 /// The view keeps its selection in memory and uses the platform clipboard for
 /// the copy action. Up and Down select entries, Enter copies the selected
-/// entry, Delete clears the history, and Escape closes the window.
+/// entry, and Delete clears the history. The system menu shows it as one of
+/// its pages, and `ClipboardHistoryWindow` shows it in a panel of its own.
+/// Escape reaches whichever of the two holds the page.
 pub struct ClipboardHistoryView {
     shell: Entity<ShellApp>,
-    motion: emerge::Emerge,
-    tokens: crate::theme::Tokens,
     selected_index: usize,
     focus_handle: FocusHandle,
 
-    /// Keeps the keyboard interception alive while the window is open.
+    /// Keeps the keyboard interception alive while the page is shown.
     _key_subscription: Subscription,
 }
 
-/// Keyboard actions owned by the clipboard history window.
+/// Keyboard actions owned by the clipboard history page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ClipboardKey {
     Down,
     Up,
     Enter,
-    Escape,
     Clear,
 }
 
@@ -4484,7 +4531,6 @@ impl ClipboardKey {
             "down" | "arrowdown" => Some(Self::Down),
             "up" | "arrowup" => Some(Self::Up),
             "enter" | "return" => Some(Self::Enter),
-            "escape" | "esc" => Some(Self::Escape),
             "delete" => Some(Self::Clear),
             _ => None,
         }
@@ -4492,13 +4538,7 @@ impl ClipboardKey {
 }
 
 impl ClipboardHistoryView {
-    fn new(
-        shell: Entity<ShellApp>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        tokens: crate::theme::Tokens,
-        motion: emerge::Emerge,
-    ) -> Self {
+    fn new(shell: Entity<ShellApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let weak_view = cx.weak_entity();
@@ -4519,8 +4559,6 @@ impl ClipboardHistoryView {
         });
         Self {
             shell,
-            motion,
-            tokens,
             selected_index: 0,
             focus_handle,
             _key_subscription: key_subscription,
@@ -4546,19 +4584,11 @@ impl ClipboardHistoryView {
         });
     }
 
-    fn request_close(&self, cx: &mut Context<Self>) {
-        let shell = self.shell.clone();
-        cx.defer(move |cx| {
-            shell.update(cx, |shell, cx| shell.retract_clipboard_history(cx));
-        });
-    }
-
     fn handle_key(&mut self, key: ClipboardKey, cx: &mut Context<Self>) -> bool {
         match key {
             ClipboardKey::Down => self.move_selection(1, cx),
             ClipboardKey::Up => self.move_selection(-1, cx),
             ClipboardKey::Enter => self.copy_selected(cx),
-            ClipboardKey::Escape => self.request_close(cx),
             ClipboardKey::Clear => self.clear_history(cx),
         }
         cx.notify();
@@ -4572,18 +4602,9 @@ impl Focusable for ClipboardHistoryView {
     }
 }
 
-impl emerge::EmergeView for ClipboardHistoryView {
-    fn motion(&mut self) -> &mut emerge::Emerge {
-        &mut self.motion
-    }
-}
-
 impl Render for ClipboardHistoryView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.tokens.clone();
-        self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (_, ink, secondary) = materials::frost_palette(&tokens);
-        let (entries, status, enabled) = {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (tokens, entries, status, enabled) = {
             let shell = self.shell.read(cx);
             let entries: Vec<String> = shell
                 .clipboard_history()
@@ -4591,11 +4612,13 @@ impl Render for ClipboardHistoryView {
                 .map(|entry| entry.preview(120))
                 .collect();
             (
+                shell.tokens().clone(),
                 entries,
                 shell.clipboard_status().clone(),
                 shell.clipboard_history_enabled(),
             )
         };
+        let (_, _, secondary) = materials::frost_palette(&tokens);
         if self.selected_index >= entries.len() {
             self.selected_index = entries.len().saturating_sub(1);
         }
@@ -4669,17 +4692,16 @@ impl Render for ClipboardHistoryView {
         });
         let clear_button =
             materials::control("clear-clipboard-history", &tokens, ControlState::Resting)
+                .flex_shrink_0()
                 .on_click(on_clear)
                 .child("Clear history");
 
-        let content = emerge::frost_content(&tokens, cx)
-            .child(
-                div()
-                    .text_color(ink)
-                    .text_size(px(18.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Clipboard History"),
-            )
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .track_focus(&self.focus_handle)
             .child(
                 div()
                     .text_color(secondary)
@@ -4699,15 +4721,16 @@ impl Render for ClipboardHistoryView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_color(secondary)
                             .text_size(px(11.0))
-                            .child("Up/Down select • Enter copy • Delete clear • Escape close"),
+                            .min_w(px(0.))
+                            .child("↑/↓ select · Enter copy · Delete clear"),
                     )
                     .child(clear_button),
-            );
-        self.motion.panel(window, &tokens, content)
+            )
     }
 }
 
@@ -5125,7 +5148,7 @@ mod tests {
         assert_eq!(ClipboardKey::from_key("Down"), Some(ClipboardKey::Down));
         assert_eq!(ClipboardKey::from_key("arrowup"), Some(ClipboardKey::Up));
         assert_eq!(ClipboardKey::from_key("ENTER"), Some(ClipboardKey::Enter));
-        assert_eq!(ClipboardKey::from_key("Escape"), Some(ClipboardKey::Escape));
+        assert_eq!(ClipboardKey::from_key("Escape"), None);
         assert_eq!(ClipboardKey::from_key("Delete"), Some(ClipboardKey::Clear));
         assert_eq!(ClipboardKey::from_key("a"), None);
 
