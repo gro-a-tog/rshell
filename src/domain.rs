@@ -266,8 +266,8 @@ impl Notification {
         }
     }
 
-    pub fn with_desktop_entry(mut self, desktop_entry: Option<String>) -> Self {
-        self.desktop_entry = desktop_entry;
+    pub fn with_desktop_entry(mut self, desktop_entry: impl Into<String>) -> Self {
+        self.desktop_entry = Some(desktop_entry.into());
         self
     }
 

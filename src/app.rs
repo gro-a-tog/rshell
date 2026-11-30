@@ -1967,13 +1967,7 @@ impl ShellApp {
         let Some(app) = app else {
             return;
         };
-        let focused = self.state().focused_window();
-        let target = app
-            .windows
-            .iter()
-            .find(|window| focused.is_some_and(|id| id.as_str() == window.address))
-            .or_else(|| app.windows.first());
-        if let Some(window) = target {
+        if let Some(window) = app.preferred_window(self.state().focused_window()) {
             self.request_window_action(WindowId::new(window.address.clone()), true);
             return;
         }

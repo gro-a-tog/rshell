@@ -183,10 +183,7 @@ fn notification_target(
     if matches.next().is_some() {
         return None;
     }
-    app.windows
-        .iter()
-        .find(|window| focused.is_some_and(|id| id.as_str() == window.address))
-        .or_else(|| app.windows.first())
+    app.preferred_window(focused)
         .map(|window| WindowId::new(window.address.clone()))
 }
 
@@ -283,16 +280,18 @@ impl Render for ToastView {
 
 #[cfg(test)]
 mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
     use super::*;
     use crate::domain::NotificationId;
     use crate::services::dock::{DockApp, DockWindow};
 
     #[test]
     fn test_app_toast_notification_target_uses_desktop_entry_and_prefers_focused_window()
-    -> crate::Result<()> {
+    -> Result<()> {
         // -- Setup & Fixtures
         let notice = Notification::new(NotificationId::new("Editor", 1), "Other", "Saved", "")
-            .with_desktop_entry(Some("org.test.Editor.desktop".to_owned()));
+            .with_desktop_entry("org.test.Editor.desktop");
         let app = DockApp {
             key: "org.test.Editor".to_owned(),
             name: "Editor".to_owned(),
@@ -308,16 +307,17 @@ mod tests {
         };
         let focused = WindowId::new("0x2".to_owned());
 
-        // -- Exec & Check
-        assert_eq!(
-            notification_target(&notice, &[app], Some(&focused)),
-            Some(focused)
-        );
+        // -- Exec
+        let target = notification_target(&notice, &[app], Some(&focused));
+
+        // -- Check
+        assert_eq!(target, Some(focused));
+
         Ok(())
     }
 
     #[test]
-    fn test_app_toast_notification_target_skips_unknown_or_ambiguous_apps() -> crate::Result<()> {
+    fn test_app_toast_notification_target_skips_unknown_or_ambiguous_apps() -> Result<()> {
         // -- Setup & Fixtures
         let notice = Notification::new(NotificationId::new("Editor", 1), "Editor", "Saved", "");
         let app = |key: &str| DockApp {
@@ -329,12 +329,14 @@ mod tests {
             }],
         };
 
-        // -- Exec & Check
-        assert_eq!(notification_target(&notice, &[], None), None);
-        assert_eq!(
-            notification_target(&notice, &[app("first"), app("second")], None),
-            None
-        );
+        // -- Exec
+        let unknown = notification_target(&notice, &[], None);
+        let ambiguous = notification_target(&notice, &[app("first"), app("second")], None);
+
+        // -- Check
+        assert_eq!(unknown, None);
+        assert_eq!(ambiguous, None);
+
         Ok(())
     }
 }

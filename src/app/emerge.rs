@@ -697,6 +697,7 @@ impl Emerge {
             .child(div().size_full().opacity(0.).child(content))
             .into_any_element()
     }
+
     fn paint_outline(outline: Vec<Point<Pixels>>, fill: gpui_kit::Rgba) -> impl IntoElement {
         canvas(
             |_, _, _| (),
