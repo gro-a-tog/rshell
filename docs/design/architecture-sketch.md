@@ -1,6 +1,6 @@
 # Architecture sketch: modules, services, and entity state
 
-This is the target shape for rshell's module tree, its service API, and its entity state. It is a sketch: the Rust below has `todo!()` bodies, and nothing in `src/` implements it yet. The lanes at the end build it one pull request at a time. The decisions behind it are recorded in ADRs [0002](../adr/0002-services-are-gpui-models-with-private-workers.md), [0003](../adr/0003-blocking-work-needs-a-blocking-token.md) and [0004](../adr/0004-every-entity-is-a-model.md).
+This is the target shape for rshell's module tree, its service API, and its entity state. It is a sketch: the Rust below has `todo!()` bodies, and `src/` implements only lane 1 of it so far. The lanes at the end build it one pull request at a time. The decisions behind it are recorded in ADRs [0002](../adr/0002-services-are-gpui-models-with-private-workers.md), [0003](../adr/0003-blocking-work-needs-a-blocking-token.md) and [0004](../adr/0004-every-entity-is-a-model.md).
 
 GPUI citations are under `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.11/src/`, the crate behind `gpui-kit = "=0.9.0"`. Current code is cited at `main` `1777ac0`.
 
@@ -1237,11 +1237,15 @@ Recorded on 30 November 2026.
 
 ## Next implementation step
 
-Lane 1:
+Lane 1 (`entry-layout`) has landed, so lane 2 (`ui-layout`) is next. Lane 1 differs from the sketch in these places:
 
-1. Move `main.rs`'s flag loop into `cli/args.rs`, keeping every quirk and usage text byte for byte.
-2. Move each print into its own `cli/print.rs` fn with its own expect.
-3. Add the `file_level_lint`, `wiring_only` and directory checks to `scripts/check`.
+- **`theme/`.** The Meniscus tokens rebuilt `src/theme/` before the lane ran, so `theme.rs` already held only wiring. The lane renamed it to `theme/mod.rs` and moved no code.
+- **`capture/`.** `mod.rs` split into `controller.rs`, `frame.rs`, `status.rs` and `harness.rs`, with its tests in `mod_tests.rs`. `harness.rs` is the `--capture-test` window that lane 2 moves to `ui/harness/`. The tests build `CaptureController` and `CaptureTestApp` by their fields, which are `pub(super)` for that.
+- **`cli/client.rs`** calls `services::command_server::connect_and_send`. The socket client itself moves in with lane 13.
+- **`cli/launch.rs`** keeps the run modes in the one closure that `main` held, so the move changes no code. `load_emoji_fallback` is `pub(crate)`, because its scenario test stays in `src/app/scenario_tests.rs` until lane 2.
+- **`Args::parse`** returns `crate::Result`, and the error's text is the usage line. `Args` derives neither `Debug` nor `PartialEq`, because `greeter::Config` has neither.
+- **The directory check** waits for lane 2, as the lanes table says, because `app.rs` still sits beside `app/`.
+- **`scripts/cli-matrix`** is new. It runs two binaries over every form of the command line and compares their stdout, stderr and exit status. A later lane runs it to show that the command line's bytes did not change.
 
 ## Evidence
 

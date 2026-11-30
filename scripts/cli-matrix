@@ -1,0 +1,192 @@
+#!/bin/sh
+# Shows that a change kept the command line's bytes: runs two rshell binaries
+# over every form of the command line and compares their stdout, stderr, and
+# exit status.
+#
+#   usage: scripts/cli-matrix BEFORE AFTER [KEEP_DIR]
+#
+# Exits with 0 when the two binaries agree on every case and 1 when they
+# differ. KEEP_DIR keeps what each binary printed, under before/ and after/.
+#
+# Each case runs in an empty HOME and XDG_RUNTIME_DIR with no display and no
+# session bus. GPUI runs headless there, so the run modes are covered too, and
+# nothing reaches the session of the person running this.
+set -eu
+
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+    echo "usage: scripts/cli-matrix BEFORE AFTER [KEEP_DIR]" >&2
+    exit 2
+fi
+for binary in "$1" "$2"; do
+    if [ ! -x "$binary" ]; then
+        echo "error: $binary is not an executable file." >&2
+        exit 2
+    fi
+done
+before=$(realpath "$1")
+after=$(realpath "$2")
+
+work=$(mktemp -d)
+shell_pid=
+cleanup() {
+    [ -z "$shell_pid" ] || kill "$shell_pid" 2>/dev/null || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# Both binaries run in the same directory, one after the other, so a path in a
+# message is the same text for both.
+box=$work/box
+
+new_box() {
+    rm -rf "$box"
+    mkdir -p "$box/home" "$box/run"
+    chmod 700 "$box/run"
+}
+
+# Replaces the calling subshell with a command that runs in the box.
+# XDG_RUNTIME_DIR is relative so that the path of the command socket fits
+# sun_path wherever TMPDIR is.
+in_box() {
+    cd "$box"
+    exec env -i PATH="$PATH" HOME="$box/home" XDG_RUNTIME_DIR=run \
+        ${greetd_sock:+GREETD_SOCK="$greetd_sock"} "$@"
+}
+
+# Records stdout, stderr, and the exit status of one run. Log lines lose their
+# timestamp, which is the only text that differs between two runs.
+record() {
+    name=$1
+    shift
+    status=0
+    (in_box timeout "${limit:-20}" "$binary" "$@") >"$out/$name.stdout" 2>"$out/$name.stderr.raw" ||
+        status=$?
+    sed -E 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z /[/' \
+        "$out/$name.stderr.raw" >"$out/$name.stderr"
+    rm "$out/$name.stderr.raw"
+    {
+        printf 'arguments:'
+        printf ' [%s]' "$@"
+        printf '\nstatus: %s\n' "$status"
+    } >"$out/$name.status"
+}
+
+# One case: the arguments in a fresh box.
+run_case() {
+    new_box
+    record "$@"
+}
+
+# Starts the shell headless in a fresh box and waits for its command socket.
+start_shell() {
+    new_box
+    (in_box "$binary") >/dev/null 2>&1 &
+    shell_pid=$!
+    tries=0
+    while [ ! -S "$box/run/rshell.sock" ]; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 200 ] || ! kill -0 "$shell_pid" 2>/dev/null; then
+            echo "error: $binary did not open its command socket." >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+}
+
+stop_shell() {
+    kill "$shell_pid" 2>/dev/null || true
+    wait "$shell_pid" 2>/dev/null || true
+    shell_pid=
+}
+
+matrix() {
+    binary=$1
+    out=$2
+    mkdir -p "$out"
+    limit=
+    greetd_sock=
+
+    # -- A flag without its value: status 2
+    run_case missing-smoke-test-seconds --smoke-test-seconds
+    run_case missing-layer-shell-test-seconds --layer-shell-test-seconds
+    run_case missing-capture-test-seconds --capture-test-seconds
+    run_case missing-capture-app-id --capture-app-id
+    run_case missing-after-mode --smoke-test --smoke-test-seconds
+    run_case missing-after-valid --smoke-test-seconds 5 --capture-app-id
+    run_case missing-after-command ping --capture-test-seconds
+
+    # -- A value that is not a whole number of seconds: status 2
+    run_case invalid-smoke-test-seconds --smoke-test-seconds soon
+    run_case invalid-layer-shell-test-seconds --layer-shell-test-seconds soon
+    run_case invalid-capture-test-seconds --capture-test-seconds soon
+    run_case invalid-negative --smoke-test-seconds -1
+    run_case invalid-fraction --smoke-test-seconds 1.5
+    run_case invalid-empty --smoke-test-seconds ''
+    run_case invalid-flag-as-value --smoke-test-seconds --smoke-test
+    run_case invalid-first-error-wins --capture-test-seconds soon --capture-app-id
+
+    # -- --greeter: status 2 until the command line and GREETD_SOCK are complete
+    run_case greeter-alone --greeter
+    run_case greeter-empty-user --greeter ''
+    run_case greeter-no-separator --greeter user
+    run_case greeter-no-command --greeter user --
+    run_case greeter-wrong-separator --greeter user sway
+    run_case greeter-empty-command --greeter user -- ''
+    run_case greeter-after-command ping --greeter
+    run_case greeter-no-socket --greeter user -- sway
+    greetd_sock=run/greetd.sock
+    limit=3
+    run_case greeter-runs --greeter user -- sway --smoke-test-seconds
+    greetd_sock=
+    limit=
+
+    # -- A command with no shell running: status 1
+    run_case command-ping-no-shell ping
+    run_case command-settings-no-shell settings
+    run_case command-launcher-no-shell launcher
+
+    # -- The test modes
+    run_case smoke-test --smoke-test --smoke-test-seconds 1
+    run_case smoke-test-flags-reversed --smoke-test-seconds 1 --smoke-test
+    run_case smoke-test-last-value --smoke-test-seconds 9 --smoke-test --smoke-test-seconds 1
+    run_case layer-shell-test --layer-shell-test --layer-shell-test-seconds 1
+    run_case capture-test --capture-test --capture-test-seconds 1 --capture-app-id none
+    run_case last-mode-wins --smoke-test --smoke-test-seconds 1 --layer-shell-test
+
+    # -- The shell: it runs until the limit stops it, which is status 124
+    limit=3
+    run_case shell-no-arguments
+    run_case shell-unknown-argument bogus
+    run_case shell-unknown-flag --no-such-flag
+    run_case shell-command-with-argument ping extra
+    run_case shell-command-not-first --smoke-test-seconds 5 ping
+    run_case shell-two-commands settings launcher
+    run_case shell-unused-seconds --capture-test-seconds 5 --capture-app-id none
+    limit=
+
+    # -- A command with a shell running: status 0 and the reply on stdout
+    start_shell
+    record command-ping ping
+    record command-settings settings
+    record command-launcher launcher
+    record command-ping-again ping
+    stop_shell
+}
+
+matrix "$before" "$work/before"
+matrix "$after" "$work/after"
+
+cases=$(find "$work/before" -name '*.status' | wc -l)
+status=0
+diff -r "$work/before" "$work/after" || status=$?
+if [ -n "${3:-}" ]; then
+    mkdir -p "$3"
+    rm -rf "$3/before" "$3/after"
+    cp -r "$work/before" "$work/after" "$3/"
+fi
+if [ "$status" -ne 0 ]; then
+    echo "error: the two binaries differ on the cases above ($cases cases)." >&2
+    exit 1
+fi
+echo "ok: $cases cases, and stdout, stderr, and exit status are the same for both binaries."
