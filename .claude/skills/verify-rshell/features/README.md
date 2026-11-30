@@ -47,4 +47,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
 - [Launcher](./launcher.md) covers opening and closing the application launcher, and records search and app launch as unreachable for now.
 - [Settings panel](./settings-panel.md) covers opening and closing Settings, and records page navigation and Apply as unreachable for now.
+- [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.

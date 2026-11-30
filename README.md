@@ -7,7 +7,9 @@ rshell is a personal GPUI desktop shell for Hyprland. It uses the [Meniscus desi
 rshell implements a GPUI-based desktop shell with:
 
 - Layer-shell top bar with workspaces, window title, clock, system status, and actions
-- Settings pages for Wallpaper, Appearance, and Shell configuration
+- Settings pages for Wallpaper, Appearance, Shell configuration, and Default Apps
+- Default applications for PDF files, web links, email links, folders, and plain text, changed through GIO
+- Emoji in shell text, in color where the text system falls back to Noto Color Emoji
 - Static wallpaper and slideshow modes with fit, shuffle, interval, pause, and persistence controls
 - XDG application launcher with icons, ranked search, keyboard controls, and terminal launches
 - Dock grouping for running windows with saved favorites and compositor activation requests
