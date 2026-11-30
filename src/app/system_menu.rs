@@ -242,15 +242,6 @@ impl ShellApp {
         }
     }
 
-    pub(super) fn open_notification_history(
-        &mut self,
-        anchor: Option<emerge::OverlayAnchor>,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_system_menu(cx);
-        self.show_system_menu(MenuEntry::Notifications, anchor, cx);
-    }
-
     fn show_system_menu(
         &mut self,
         entry: MenuEntry,
@@ -599,7 +590,6 @@ impl ShellApp {
 pub(super) enum MenuEntry {
     Controls,
     Settings,
-    Notifications,
     Sensors,
 }
 
@@ -609,6 +599,7 @@ pub(super) struct SystemMenu {
     showing_notifications: bool,
     settings: Option<Entity<super::SettingsPanel>>,
     information: Option<Entity<super::DiagnosticsView>>,
+    clipboard: Option<Entity<ClipboardHistoryView>>,
     showing_sensors: bool,
     quick_controls: Option<quick_controls::State>,
     quick_request: u64,
@@ -640,9 +631,10 @@ impl SystemMenu {
         let mut menu = Self {
             shell,
             focus,
-            showing_notifications: entry == MenuEntry::Notifications,
+            showing_notifications: false,
             settings: None,
             information: None,
+            clipboard: None,
             showing_sensors: entry == MenuEntry::Sensors,
             quick_controls: None,
             quick_request: 0,
@@ -694,6 +686,14 @@ impl SystemMenu {
         cx.notify();
     }
 
+    pub(super) fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tokens = self.shell.read(cx).tokens().clone();
+        self.clipboard = Some(
+            cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), window, cx, tokens, None)),
+        );
+        cx.notify();
+    }
+
     pub(super) fn back_to_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
             self.shell.update(cx, |shell, cx| {
@@ -705,6 +705,7 @@ impl SystemMenu {
             });
         }
         self.information = None;
+        self.clipboard = None;
         self.quick_controls = None;
         self.quick_pending = false;
         self.showing_sensors = false;
@@ -1184,16 +1185,11 @@ impl SystemMenu {
                     match id {
                         "settings" => view.open_settings(window, cx),
                         "information" => view.open_information(cx),
+                        "clipboard" => view.open_clipboard(window, cx),
                         _ => {
                             let shell = view.shell.clone();
                             cx.defer(move |cx| {
-                                shell.update(cx, |shell, cx| {
-                                    if id == "overview" {
-                                        shell.toggle_overview(cx);
-                                    } else {
-                                        shell.toggle_clipboard_history(None, cx);
-                                    }
-                                })
+                                shell.update(cx, |shell, cx| shell.toggle_overview(cx))
                             });
                             return;
                         }
@@ -1560,7 +1556,8 @@ impl Render for SystemMenu {
             || showing_sensors
             || showing_quick_controls
             || showing_settings
-            || showing_information;
+            || showing_information
+            || self.clipboard.is_some();
         let shell = self.shell.read(cx);
         let show_volume = Control::Volume.enabled(shell);
         let outputs: Vec<_> = if Control::Brightness.enabled(shell) {
@@ -1573,7 +1570,13 @@ impl Render for SystemMenu {
             Vec::new()
         };
         let sensor_panel = showing_sensors.then(|| Self::sensor_readings(&shell.sensors, &tokens));
-        let content = emerge::frost_content(&tokens, cx)
+        let showing_clipboard = self.clipboard.is_some();
+        let content = div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
@@ -1588,6 +1591,8 @@ impl Render for SystemMenu {
                     .child(icon(
                         if showing_notifications {
                             IconName::Bell
+                        } else if showing_clipboard {
+                            IconName::Clipboard
                         } else if showing_settings {
                             IconName::Settings
                         } else if showing_information {
@@ -1606,6 +1611,8 @@ impl Render for SystemMenu {
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(if showing_settings {
                                 "Settings".to_owned()
+                            } else if showing_clipboard {
+                                "Clipboard history".to_owned()
                             } else if showing_information {
                                 "Information".to_owned()
                             } else if showing_quick_controls {
@@ -1676,6 +1683,15 @@ impl Render for SystemMenu {
                         .child(information),
                 )
             })
+            .when_some(self.clipboard.clone(), |menu, clipboard| {
+                menu.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .child(clipboard),
+                )
+            })
             .when(showing_quick_controls, |menu| {
                 menu.child(self.quick_controls(&tokens, cx))
             })
@@ -1727,9 +1743,12 @@ impl Render for SystemMenu {
                 menu.child(controls_page)
             });
         let page_size = self.motion.content_size(window.viewport_size());
-        let (content, outline) = self.page_motion.page(window, &tokens, page_size, content);
-        self.motion
-            .panel_with_page(window, &tokens, content, outline)
+        let content = self.page_motion.page(window, &tokens, page_size, content);
+        self.motion.panel(
+            window,
+            &tokens,
+            emerge::frost_surface(&tokens, cx).child(content),
+        )
     }
 }
 

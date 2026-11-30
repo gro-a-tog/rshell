@@ -245,6 +245,7 @@ impl Window {
 pub struct Notification {
     id: NotificationId,
     app_name: String,
+    desktop_entry: Option<String>,
     summary: String,
     body: String,
 }
@@ -259,9 +260,19 @@ impl Notification {
         Self {
             id,
             app_name: app_name.into(),
+            desktop_entry: None,
             summary: summary.into(),
             body: body.into(),
         }
+    }
+
+    pub fn with_desktop_entry(mut self, desktop_entry: Option<String>) -> Self {
+        self.desktop_entry = desktop_entry;
+        self
+    }
+
+    pub fn desktop_entry(&self) -> Option<&str> {
+        self.desktop_entry.as_deref()
     }
 
     pub fn id(&self) -> &NotificationId {

@@ -1668,7 +1668,7 @@ impl ShellApp {
                         window,
                         cx,
                         tokens_snapshot.clone(),
-                        motion,
+                        Some(motion),
                     )
                 });
                 *captured_for_open.borrow_mut() = Some(entity.clone());
@@ -4456,7 +4456,7 @@ impl Render for DiagnosticsView {
 /// entry, Delete clears the history, and Escape closes the window.
 pub struct ClipboardHistoryView {
     shell: Entity<ShellApp>,
-    motion: emerge::Emerge,
+    motion: Option<emerge::Emerge>,
     tokens: crate::theme::Tokens,
     selected_index: usize,
     focus_handle: FocusHandle,
@@ -4494,7 +4494,7 @@ impl ClipboardHistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
         tokens: crate::theme::Tokens,
-        motion: emerge::Emerge,
+        motion: Option<emerge::Emerge>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -4555,7 +4555,8 @@ impl ClipboardHistoryView {
             ClipboardKey::Down => self.move_selection(1, cx),
             ClipboardKey::Up => self.move_selection(-1, cx),
             ClipboardKey::Enter => self.copy_selected(cx),
-            ClipboardKey::Escape => self.request_close(cx),
+            ClipboardKey::Escape if self.motion.is_some() => self.request_close(cx),
+            ClipboardKey::Escape => return false,
             ClipboardKey::Clear => self.clear_history(cx),
         }
         cx.notify();
@@ -4571,14 +4572,16 @@ impl Focusable for ClipboardHistoryView {
 
 impl emerge::EmergeView for ClipboardHistoryView {
     fn motion(&mut self) -> &mut emerge::Emerge {
-        &mut self.motion
+        self.motion.get_or_insert_with(emerge::Emerge::settled)
     }
 }
 
 impl Render for ClipboardHistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens.clone();
-        self.motion.finish_popup(&self.shell, window, &tokens, cx);
+        if let Some(motion) = &mut self.motion {
+            motion.finish_popup(&self.shell, window, &tokens, cx);
+        }
         let (_, ink, secondary) = materials::frost_palette(&tokens);
         let (entries, status, enabled) = {
             let shell = self.shell.read(cx);
@@ -4666,17 +4669,25 @@ impl Render for ClipboardHistoryView {
         });
         let clear_button =
             materials::control("clear-clipboard-history", &tokens, ControlState::Resting)
+                .flex_shrink_0()
                 .on_click(on_clear)
                 .child("Clear history");
 
-        let content = emerge::frost_content(&tokens, cx)
-            .child(
-                div()
-                    .text_color(ink)
-                    .text_size(px(18.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Clipboard History"),
-            )
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .track_focus(&self.focus_handle)
+            .when(self.motion.is_some(), |content| {
+                content.child(
+                    div()
+                        .text_color(ink)
+                        .text_size(px(18.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child("Clipboard History"),
+                )
+            })
             .child(
                 div()
                     .text_color(secondary)
@@ -4696,15 +4707,25 @@ impl Render for ClipboardHistoryView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_color(secondary)
                             .text_size(px(11.0))
-                            .child("Up/Down select • Enter copy • Delete clear • Escape close"),
+                            .min_w(px(0.))
+                            .child("↑/↓ select · Enter copy · Delete clear"),
                     )
                     .child(clear_button),
             );
-        self.motion.panel(window, &tokens, content)
+        if let Some(motion) = &mut self.motion {
+            motion.panel(
+                window,
+                &tokens,
+                emerge::frost_surface(&tokens, cx).p_4().child(content),
+            )
+        } else {
+            content.into_any_element()
+        }
     }
 }
 

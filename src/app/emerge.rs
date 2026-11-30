@@ -20,7 +20,7 @@ const CLOSE_MS: f32 = 360.;
 const REDUCED_MS: f32 = 120.;
 const SEED: f32 = 24.;
 
-pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
+pub(super) fn frost_surface(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
     let (tint, ink, _) = materials::frost_palette(tokens);
     div()
         .size_full()
@@ -32,10 +32,6 @@ pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
         .rounded(px(materials::radius(MaterialType::Frost, tokens)))
         .border_1()
         .border_color(materials::bar_edge(tokens))
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
 }
 
 /// Use the laid-out control bounds for mouse and keyboard activation.
@@ -445,16 +441,6 @@ impl Emerge {
         tokens: &Tokens,
         content: impl IntoElement,
     ) -> AnyElement {
-        self.panel_with_page(window, tokens, content, None)
-    }
-
-    pub fn panel_with_page(
-        &mut self,
-        window: &mut Window,
-        tokens: &Tokens,
-        content: impl IntoElement,
-        page_outline: Option<Vec<Point<Pixels>>>,
-    ) -> AnyElement {
         let viewport = window.viewport_size();
         let size = self.panel_size(viewport);
         let progress = self.frame(window, tokens.preferences.reduced_motion);
@@ -486,14 +472,7 @@ impl Emerge {
         // Only an unanchored panel can use GPUI's full-surface blur.
         let outline = self.frame_outline(size, tokens, progress);
         if has_gutter || self.blur_origin.is_some() {
-            let page_outline = page_outline.map(|mut points| {
-                for point in &mut points {
-                    point.y += content_top;
-                }
-                points
-            });
-            let mask = outline.as_deref().or(page_outline.as_deref());
-            self.sync_blur(size, content_top, tokens, progress, mask);
+            self.sync_blur(size, content_top, tokens, progress, outline.as_deref());
         } else if self.armed {
             if progress == 1. {
                 materials::set_frost_backdrop(window, tokens);
@@ -576,11 +555,26 @@ impl Emerge {
         tokens: &Tokens,
         size: Size<Pixels>,
         content: impl IntoElement,
-    ) -> (AnyElement, Option<Vec<Point<Pixels>>>) {
+    ) -> Div {
         let progress = self.frame(window, tokens.preferences.reduced_motion);
         let outline = self.frame_outline(size, tokens, progress);
-        let page = self.draw(tokens, progress, outline.clone(), content);
-        (page, outline)
+        let (mut tint, _, _) = materials::resolve_style(
+            crate::theme::ControlState::Focused,
+            MaterialType::Utility,
+            tokens,
+        );
+        tint.a *= 0.35 * (1. - progress);
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .children(outline.map(|outline| Self::paint_outline(outline, tint)))
+            .child(
+                div()
+                    .size_full()
+                    .opacity(phase(progress, 0., 0.85))
+                    .child(content),
+            )
     }
 
     fn panel_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
@@ -692,30 +686,31 @@ impl Emerge {
             .size_full()
             .relative()
             .overflow_hidden()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let mut path = PathBuilder::fill();
-                        if let Some((first, rest)) = outline.split_first() {
-                            path.move_to(bounds.origin + *first);
-                            for vertex in rest {
-                                path.line_to(bounds.origin + *vertex);
-                            }
-                            path.close();
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, base);
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
+            .child(Self::paint_outline(outline, base))
             // Keep focused controls mounted so Escape still works mid-motion.
             .child(div().size_full().opacity(0.).child(content))
             .into_any_element()
+    }
+    fn paint_outline(outline: Vec<Point<Pixels>>, fill: gpui_kit::Rgba) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let mut path = PathBuilder::fill();
+                if let Some((first, rest)) = outline.split_first() {
+                    path.move_to(bounds.origin + *first);
+                    for vertex in rest {
+                        path.line_to(bounds.origin + *vertex);
+                    }
+                    path.close();
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, fill);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 }
 

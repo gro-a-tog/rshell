@@ -46,7 +46,7 @@ impl NotificationInterface {
         summary: &str,
         body: &str,
         _actions: Vec<&str>,
-        _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
+        hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
         use crate::domain::{Notification, NotificationId};
@@ -70,7 +70,13 @@ impl NotificationInterface {
             let serial = coord.state_mut().allocate_serial();
             NotificationId::new(app_name, serial)
         };
-        let notif = Notification::new(id.clone(), app_name, summary, body);
+        let desktop_entry = hints
+            .get("desktop-entry")
+            .and_then(|value| <&str>::try_from(value).ok())
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned);
+        let notif = Notification::new(id.clone(), app_name, summary, body)
+            .with_desktop_entry(desktop_entry);
         coord.state_mut().upsert(id.clone(), notif);
         if let Some(deadline) = deadline {
             coord.state_mut().set_expiry(&id, deadline);
