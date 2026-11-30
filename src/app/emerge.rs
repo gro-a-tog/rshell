@@ -578,7 +578,7 @@ impl Emerge {
             .child(
                 div()
                     .size_full()
-                    .opacity(phase(progress, 0., 0.85))
+                    .opacity(page_opacity(progress, tokens.preferences.reduced_motion))
                     .child(content),
             )
     }
@@ -832,6 +832,16 @@ fn neck_center(x: f32, left: f32, width: f32, inset: f32) -> f32 {
     left + (x - left).clamp(inset, width - inset)
 }
 
+/// Reduced motion replaces a page's emerge with a crossfade that lasts the
+/// whole reduced duration.
+fn page_opacity(progress: f32, reduced: bool) -> f32 {
+    if reduced {
+        progress
+    } else {
+        phase(progress, 0., 0.85)
+    }
+}
+
 fn phase(progress: f32, start: f32, end: f32) -> f32 {
     ((progress - start) / (end - start)).clamp(0., 1.)
 }
@@ -966,6 +976,17 @@ mod tests {
         assert!(covers(50, 35));
         assert!(!covers(28, 5));
         assert!(!covers(12, 20));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_page_opacity_reduced_motion_fades_for_the_whole_duration() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(page_opacity(0.5, true), 0.5);
+        assert!(page_opacity(0.9, true) < 1.);
+        assert_eq!(page_opacity(1., true), 1.);
+        assert_eq!(page_opacity(0.85, false), 1.);
 
         Ok(())
     }
