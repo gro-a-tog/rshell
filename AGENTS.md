@@ -28,6 +28,7 @@ rshell follows Semantic Versioning 2.0.0 (<https://semver.org>) to the letter.
 
 - Before you change how a surface looks or moves, read `docs/design/meniscus/meniscus-design-language.md`. Section 1 decides which material an element gets, sections 2 to 5 hold the material, shape, droplet, colour, and type values, and section 6 holds the motion tokens.
 - Section 7.1 holds rshell's own rules for the bar, dock, OSD, notifications, panels, workspace drag pane, and greeter. `src/theme/` turns the document's values into the `Tokens` views draw with, and `docs/tokens.md` documents `tokens.toml` and the appearance settings that override them.
+- Before you change how something opens, closes, takes focus, gives feedback, or is worded, read `docs/design/rshell-hig.md`. Its Rules bind. Its Proposals do not bind until the owner adopts them.
 
 ## Verify behavior in the real shell
 
@@ -61,6 +62,7 @@ Run `scripts/check` before you commit. CI runs the same script on every pull req
 | Tag every release `vX.Y.Z` and publish its GitHub Release page. | The `release` job in `.github/workflows/check.yml` runs `scripts/release`. |
 | Tests never connect to a real display. A test that needs a compositor goes through `verify-rshell`. | `scripts/check` runs `cargo test` with `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, and `DISPLAY` unset, so a helper that connects fails instead of reaching the owner's session. |
 | Prove a UI, CLI, or socket change in the real shell with `verify-rshell`, never in the owner's session. | Judgment. |
+| Follow the Rules in `docs/design/rshell-hig.md` when a change affects how a surface opens, closes, takes focus, gives feedback, or is worded. Build a Proposal only after the owner adopts it. | Judgment. |
 | Do file, process, D-Bus, and socket work on a worker thread, not in a GPUI handler or `render`. | Judgment. Past fixes: `a74ddcf`, `5273129`, `37cd133`. |
 | Start a thread with `std::thread::Builder::new().name("rshell-<purpose>".into()).spawn(...)` and return its `io::Error` as `crate::Error`. If the shell cannot run without the thread, log the failure with `error!` and exit, as `open_shell` does when `Session::start` fails. Otherwise log it with `error!` and run without that feature. | `std::thread::spawn` panics when the OS refuses a thread, so `disallowed-methods` in `clippy.toml` bans it, in tests too. The thread name and the failure handling are judgment. |
 | After a handler changes an entity's state, call `cx.notify()` so GPUI re-renders. | Judgment. Past fixes: `a28c170`, `8d37492`, `449c6d3`. |
