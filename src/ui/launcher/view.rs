@@ -93,6 +93,9 @@ enum LauncherKey {
 
     /// A character to type. Space is not one: it activates a row.
     Text(String),
+
+    /// Backspace, which edits the query.
+    Backspace,
 }
 
 impl LauncherKey {
@@ -106,6 +109,7 @@ impl LauncherKey {
                 back: keystroke.modifiers.shift,
             }),
             "space" => None,
+            "backspace" => Some(Self::Backspace),
             _ => {
                 let modifiers = keystroke.modifiers;
                 let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
@@ -197,6 +201,15 @@ impl LauncherView {
             state.value().to_string()
         });
         self.set_query(query, cx);
+    }
+
+    /// Press Backspace in the query from a row, and give the query the
+    /// keyboard, as typing from a row does. The query answers with a change
+    /// event, which filters the list.
+    fn backspace_in_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| state.focus(window, cx));
+        let query = self.search.read(cx).focus_handle(cx);
+        query.dispatch_action(&gpui_kit::component::input::Backspace, window, cx);
     }
 
     pub(in crate::ui) fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
@@ -306,6 +319,9 @@ impl LauncherView {
             // The query takes its own typing.
             LauncherKey::Text(_) if !on_row => return false,
             LauncherKey::Text(text) => self.type_into_query(text, window, cx),
+            // The query takes its own Backspace too.
+            LauncherKey::Backspace if !on_row => return false,
+            LauncherKey::Backspace => self.backspace_in_query(window, cx),
         }
         cx.notify();
         true
@@ -585,6 +601,7 @@ mod tests {
             Some(LauncherKey::Text("a".to_owned()))
         );
         assert_eq!(LauncherKey::from_keystroke(&typed("space", " ")), None);
+        assert_eq!(key("backspace")?, Some(LauncherKey::Backspace));
 
         Ok(())
     }

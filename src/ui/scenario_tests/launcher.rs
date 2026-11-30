@@ -278,3 +278,78 @@ fn test_ui_launcher_shrinking_list_passes_the_keyboard_on_and_every_key_still_wo
         Ok(())
     });
 }
+
+#[gpui_kit::test]
+fn test_ui_launcher_backspace_on_a_row_edits_the_query_also_after_the_list_shrank(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("launcher-backspace");
+        let shell = create_shell(cx, &config_path)?;
+        let (launcher, view, _launches, _results) =
+            open_launcher(cx, &shell, &["Alpha", "Alto", "Beta"])?;
+        let mut launcher = gpui_kit::VisualTestContext::from_window(launcher, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).rows.focused(window))
+        };
+        let query =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| view.read(cx).query.clone());
+        let listed = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                let view = view.read(cx);
+                view.matching_items(cx)
+                    .into_iter()
+                    .map(|item| item.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        launcher.simulate_input("alp");
+        launcher.run_until_parked();
+        assert_eq!(listed(&mut launcher), ["alpha"]);
+        press_key(&mut launcher, "tab");
+        assert_eq!(focused_row(&mut launcher), Some(0));
+
+        // -- Exec
+        press_key(&mut launcher, "backspace");
+
+        // -- Check
+        // The query lost its last character, the list grew back, and the
+        // query has the keyboard, as it has after typing from a row.
+        assert_eq!(query(&mut launcher), "al");
+        assert_eq!(listed(&mut launcher), ["alpha", "alto"]);
+        assert_eq!(focused_row(&mut launcher), None);
+        // Backspace in the query is the query's own.
+        press_key(&mut launcher, "backspace");
+        assert_eq!(query(&mut launcher), "a");
+
+        // -- Exec & Check
+        // The row that has the keyboard leaves the catalog. Backspace on
+        // the row that took the keyboard still edits the query.
+        assert_eq!(listed(&mut launcher), ["alpha", "alto", "beta"]);
+        press_key(&mut launcher, "shift-tab");
+        assert_eq!(focused_row(&mut launcher), Some(2));
+        list_applications(&mut launcher, &shell, &["Alpha", "Beta"])?;
+        assert_eq!(focused_row(&mut launcher), Some(1));
+        press_key(&mut launcher, "backspace");
+        assert_eq!(query(&mut launcher), "");
+        assert_eq!(listed(&mut launcher), ["alpha", "beta"]);
+        assert_eq!(focused_row(&mut launcher), None);
+        // Backspace on a row over an empty query changes nothing, and the
+        // launcher still takes its keys.
+        press_key(&mut launcher, "tab");
+        press_key(&mut launcher, "backspace");
+        assert_eq!(query(&mut launcher), "");
+        launcher.simulate_keystrokes("escape");
+        let closing = launcher.read(|cx| {
+            shell.read(cx).launcher_window.is_none() || view.read(cx).motion.retracting()
+        });
+        assert!(closing);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
