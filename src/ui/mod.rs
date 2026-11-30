@@ -11,10 +11,15 @@
 
 // region:    --- Modules
 
+mod background;
 mod bar;
+mod clipboard;
+mod diagnostics;
 mod dock;
 mod emerge;
+mod launcher;
 mod osd;
+mod overview;
 mod settings;
 mod system_menu;
 mod toast;

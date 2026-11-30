@@ -13,11 +13,11 @@ use gpui_kit::{
 use crate::services::network::{ConnectionKind, NetworkStatus};
 use crate::services::quick_controls;
 use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::clipboard::ClipboardHistoryView;
+use crate::ui::diagnostics::DiagnosticsView;
 use crate::ui::osd::mishap;
 use crate::ui::settings::SettingsPanel;
-use crate::ui::shell::{
-    ClipboardHistoryView, DeferredWindowRequest, DiagnosticsView, ShellApp, defer_window_open,
-};
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
 use crate::ui::{emerge, tooltip};
 
 /// The layer-shell namespace of the system menu and the panels it shows.

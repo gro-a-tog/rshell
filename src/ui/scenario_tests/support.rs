@@ -27,12 +27,12 @@ use crate::services::session::{Session, SessionUpdate};
 use crate::services::shell_config::{ClockFormat, ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
 use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::background::{wallpaper_overscan, wallpaper_size};
+use crate::ui::clipboard::ClipboardHistoryWindow;
+use crate::ui::launcher::LauncherView;
 use crate::ui::osd::Mishap;
 use crate::ui::settings::{DefaultAppsPage, Row, SettingsPanel};
-use crate::ui::shell::{
-    BAR_NAMESPACE, ClipboardHistoryWindow, LAUNCHER_NAMESPACE, LauncherView, ShellApp,
-    StartupRuntimes, backdrop, wallpaper_overscan, wallpaper_size,
-};
+use crate::ui::shell::{BAR_NAMESPACE, LAUNCHER_NAMESPACE, ShellApp, StartupRuntimes, backdrop};
 use crate::ui::{bar, dock, emerge, osd, settings, system_menu, toast, tooltip};
 
 #[gpui_kit::test]

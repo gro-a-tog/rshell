@@ -115,7 +115,7 @@ pub(super) fn launch(args: Args) -> Outcome {
                             }
                             shell::open_shell(cx, cmd_rx);
                         }
-                        RunMode::SmokeTest => shell::open_smoke_window(cx, smoke_test_seconds),
+                        RunMode::SmokeTest => harness::open_smoke_window(cx, smoke_test_seconds),
                         RunMode::LayerShellTest => match harness::layer_shell::open(cx) {
                             Ok(()) => {
                                 print::layer_shell_test_opened(layer_shell_test_seconds);
