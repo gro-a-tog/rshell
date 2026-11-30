@@ -102,7 +102,7 @@ Glass thins only over light wallpaper, because `#6E7274` reads at only about 4.6
 | Pale, `#F2F1EB` to `#FFFFFA` | 85% | 54%, its floor |
 | White | 52%, its floor | 54%, its floor |
 
-The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
+The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, the OSD pill, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
 
 ## `shell.json` appearance settings
 

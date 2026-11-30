@@ -124,7 +124,7 @@ Stable handles:
 
 - Layer-shell namespaces, read from `hyprctl -j layers` and awaited with `wait-layer`:
   - Always mapped at baseline: `rshell-bar` (one, on the bar output) and `rshell.wallpaper` (one per output).
-  - Mapped on demand: `rshell-launcher`, `rshell-system-menu` (Settings, the system menu, sensors, and notification history share it), `rshell-notification-toast`, `rshell-dock`, `rshell-dock-edge`, `rshell-overview`, `rshell-clipboard`, `rshell-tooltip`, and `rshell-workspace-drag`.
+  - Mapped on demand: `rshell-launcher`, `rshell-system-menu` (Settings, the system menu, sensors, and notification history share it), `rshell-notification-toast`, `rshell-osd` (the feedback pill, for about two seconds), `rshell-dock`, `rshell-dock-edge`, `rshell-overview`, `rshell-clipboard`, `rshell-tooltip`, and `rshell-workspace-drag`.
   - Mapped with every popup: `rshell-popup-backdrop`, plus `rshell-popup-blur` behind the launcher.
 - Command socket replies: `pong`, `opened`, or `closed` with exit 0. A failure prints `rshell: ...` on stderr and exits 1.
 - D-Bus names on the private bus: `org.freedesktop.Notifications` (`GetServerInformation` returns `rshell`) and `org.kde.StatusNotifierWatcher`.
