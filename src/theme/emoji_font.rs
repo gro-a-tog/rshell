@@ -550,12 +550,46 @@ mod tests {
         Ok(())
     }
 
+    /// Production has the installed font and its copy under one family
+    /// name. Only the copy has the semibold and bold weights.
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_beside_installed_font_draws_emoji_in_colour()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let text_system = text_system_with_monochrome_fonts()?;
+        text_system.add_fonts(vec![emoji_font()?.into()])?;
+        let installed = text_system.all_font_names();
+        assert!(installed.iter().any(|family| family == EMOJI_FONT_FAMILY));
+        let font_file = TempPath::new("beside-installed").with_font(&emoji_font()?)?;
+
+        // -- Exec
+        let loaded = crate::cli::load_emoji_fallback(&text_system, &installed, Some(&font_file.0));
+
+        // -- Check
+        assert!(loaded);
+        for weight in WEIGHTS {
+            for emoji in [GRIN, ROCKET] {
+                assert!(
+                    draws_in_colour(&text_system, weight, emoji)?,
+                    "{emoji} at weight {weight} should come from the copy"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     /// Runs where `RSHELL_EMOJI_FONT` names the font, as the Nix shell and
-    /// CI do.
+    /// CI do. Elsewhere it says in the output of the test run that it was
+    /// skipped.
     #[test]
     fn test_theme_emoji_font_fallback_copy_of_rshell_emoji_font_draws_in_colour() -> Result<()> {
         // -- Setup & Fixtures
         let Some(font_file) = std::env::var_os("RSHELL_EMOJI_FONT").map(PathBuf::from) else {
+            say(
+                "skipped test_theme_emoji_font_fallback_copy_of_rshell_emoji_font_draws_in_colour: \
+                 RSHELL_EMOJI_FONT names no font file",
+            );
             return Ok(());
         };
         let text_system = text_system_with_monochrome_fonts()?;
@@ -1012,6 +1046,17 @@ mod tests {
             Some(path) => path.split_once(' ').ok_or("Should give a reason")?.1,
             None => reason,
         })
+    }
+
+    /// Writes `line` to the output of the test run. The test harness shows
+    /// what a passing test prints only on request, so this goes around it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a skipped test says so in the output of the test run, which shows no log record"
+    )]
+    fn say(line: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
 
     /// The same numbers in every run, from a xorshift generator.
