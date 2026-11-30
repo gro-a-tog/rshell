@@ -5,6 +5,7 @@ pub mod backlight;
 pub mod backlight_worker;
 pub mod battery;
 pub mod battery_worker;
+pub mod bus_name;
 pub mod clipboard_history;
 pub mod clipboard_worker;
 pub mod command_server;
@@ -35,6 +36,8 @@ pub mod shell_config;
 pub mod software_brightness;
 pub mod state_sync;
 pub mod status_notifier;
+#[cfg(test)]
+pub mod test_log;
 pub mod thread_name;
 pub mod tray_dock_state;
 pub mod tray_worker;

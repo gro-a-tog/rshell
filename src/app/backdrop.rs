@@ -19,7 +19,7 @@ use crate::services::hyprland::{Blur, OutputSurfaces, SurfaceLayout};
 use crate::services::output_router::Area;
 use crate::services::wallpaper::{ImageRegion, WallpaperFit};
 use crate::services::wallpaper_runtime::DecodedWallpaper;
-use crate::theme::{Backdrop, Tokens};
+use crate::theme::{Backdrop, Color, Tokens};
 
 /// The layer-shell namespace of the wallpaper surfaces.
 pub(super) const WALLPAPER_NAMESPACE: &str = "rshell.wallpaper";
@@ -49,6 +49,10 @@ pub(super) struct Backdrops {
     /// right, bottom, and left px: the room a frost surface keeps for its
     /// shadow. A surface without an entry is all card.
     card_insets: HashMap<String, [i32; 4]>,
+
+    /// Whether the wallpaper behind the card of some mapped surface asks for
+    /// other tints than the assumed backdrop does.
+    wallpaper_matters: bool,
 }
 
 /// The wallpaper's colours, measured region by region.
@@ -164,11 +168,26 @@ impl Backdrops {
             .reduce(|(range, moving), (other, also)| (range.union(other), moving || also))
     }
 
+    /// Whether a window that moves or changes size could change a surface's
+    /// tint.
+    ///
+    /// The compositor sends no event for that, so the shell polls the layout
+    /// while this holds. It holds while the wallpaper behind the card of
+    /// some mapped surface, with nothing else there, asks for other tints
+    /// than the assumed backdrop: a window that arrives would raise them,
+    /// and one that leaves would lower them. It never holds while measuring is off, and
+    /// every surface is drawn for the assumed backdrop while it does not.
+    pub(super) fn window_can_change_tint(&self) -> bool {
+        self.wallpaper_matters
+    }
+
     /// Work out every mapped surface's backdrop again and start a fade for
     /// each one that changed. Returns whether any did.
     fn refresh(&mut self, tokens: &Tokens) -> bool {
         let assumed = tokens.meniscus().contrast.backdrop();
         let measure = tokens.meniscus().contrast.measure_wallpaper;
+        let assumed_tints = tints(&tokens.over(assumed));
+        self.wallpaper_matters = false;
         let mut targets = Vec::new();
         for output in self.layout.iter().flat_map(|layout| &layout.outputs) {
             let mut namespaces: Vec<&str> = output
@@ -187,9 +206,12 @@ impl Backdrops {
                     .as_ref()
                     .map_or(Blur::Unknown, |layout| layout.blur);
                 let inset = self.card_insets.get(namespace).copied().unwrap_or_default();
-                let proven = measure
+                let wallpaper = measure
                     .then(|| wallpaper_behind(output, namespace, inset, blur, &mut self.wallpaper))
                     .flatten();
+                self.wallpaper_matters |=
+                    wallpaper.is_some_and(|(range, _)| tints(&tokens.over(range)) != assumed_tints);
+                let proven = wallpaper.and_then(|(range, alone)| alone.then_some(range));
                 targets.push((
                     (namespace.to_owned(), output.name.clone()),
                     proven.unwrap_or(assumed),
@@ -243,23 +265,25 @@ impl Backdrops {
 }
 
 /// The wallpaper's colours behind the cards of the surfaces of `namespace`
-/// on `output`, when rshell can prove that nothing else is behind them. A
-/// card is its surface without `inset` px at its top, right, bottom, and
-/// left.
+/// on `output`, and whether rshell can prove that nothing else is behind
+/// them. A card is its surface without `inset` px at its top, right, bottom,
+/// and left.
 ///
-/// That holds while rshell's wallpaper surface covers the output, and no
-/// window on a visible workspace and no drawn layer surface below the
-/// surface touches it, or the strip around it that the compositor's blur
-/// mixes in. Another program's wallpaper is such a layer surface. With xray
-/// the blur mixes in only the wallpaper, so only what lies under the surface
-/// itself counts.
+/// `None` unless rshell's wallpaper surface covers the output, the blur is
+/// one whose colours rshell can bound, and the wallpaper there is measured.
+///
+/// Nothing else is behind the cards while no window on a visible workspace
+/// and no drawn layer surface below them touches them, or the strip around
+/// them that the compositor's blur mixes in. Another program's wallpaper is
+/// such a layer surface. With xray the blur mixes in only the wallpaper, so
+/// only what lies under the card itself counts.
 fn wallpaper_behind(
     output: &OutputSurfaces,
     namespace: &str,
     inset: [i32; 4],
     blur: Blur,
     wallpaper: &mut Measurements,
-) -> Option<Backdrop> {
+) -> Option<(Backdrop, bool)> {
     let (reach, xray, tone) = match blur {
         Blur::Off => (0, false, None),
         Blur::Kawase { reach, xray, tone } => (reach, xray, Some(tone)),
@@ -278,6 +302,7 @@ fn wallpaper_behind(
         return None;
     }
     let mut range: Option<Backdrop> = None;
+    let mut alone = true;
     let [top, right, bottom, left] = inset;
     for (depth, (_, surface)) in output.layers.iter().enumerate() {
         if output.layers[depth].0 != namespace {
@@ -298,16 +323,25 @@ fn wallpaper_behind(
         let layer = output.layers[..depth].iter().any(|(name, below)| {
             name != namespace && !UNDRAWN.contains(&name.as_str()) && below.intersects(&behind)
         });
-        if window || layer {
-            return None;
-        }
+        alone &= !window && !layer;
         let measured = wallpaper.backdrop(output.size, mixed)?;
         range = Some(range.map_or(measured, |range| range.union(measured)));
     }
-    match tone {
-        Some(tone) => range?.through(tone),
-        None => range,
-    }
+    let range = match tone {
+        Some(tone) => range?.through(tone)?,
+        None => range?,
+    };
+    Some((range, alone))
+}
+
+/// The tints the translucent materials are drawn with.
+fn tints(tokens: &Tokens) -> [Color; 4] {
+    [
+        tokens.ambient.background,
+        tokens.utility.background,
+        tokens.frost.background,
+        tokens.see_through,
+    ]
 }
 
 // endregion: --- Backdrops

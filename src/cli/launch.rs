@@ -79,7 +79,7 @@ pub(super) fn launch(args: Args) -> Outcome {
                             let (cmd_tx, cmd_rx) = async_channel::bounded(1);
                             let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
                             let worker = std::thread::Builder::new()
-                                .name("rshell-command-socket".into())
+                                .name(services::thread_name::COMMAND_SOCKET.into())
                                 .spawn(
                                     move || match services::command_server::CommandServer::bind() {
                                         Ok(server) => {

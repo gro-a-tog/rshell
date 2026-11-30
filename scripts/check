@@ -5,18 +5,23 @@ cd "$(dirname "$0")/.."
 # Prints file:line and the matched text for every match of the named check in
 # the files listed on stdin. It reads each file whole, so a match can span the
 # lines rustfmt splits a signature or type into, and it fails when a file
-# cannot be read.
+# cannot be read. A check reads code only: the text of comments, string
+# literals, and char literals is blanked first.
 scan() {
     perl -we '
         use strict;
 
+        # Angle brackets that nest, where the > of a -> closes nothing.
+        my $nested = qr/(<(?:->|[^<>{}-]|-(?!>)|(?-1))*>)/;
+
         my %patterns = (
-            # Result<T, String>, however the brackets nest or break across lines.
-            string_result => qr/\bResult\s*<(?:[^<>{}]|(<(?:[^<>{}]|(?-1))*>))*,\s*(?:\w+\s*::\s*)*String\s*,?\s*>/,
+            # Result<T, String> and Result::<T, String>, however the brackets
+            # nest or break across lines, and whatever path leads to String.
+            string_result => qr/\bResult\s*(?:::\s*)?<(?:->|[^<>{}-]|-(?!>)|$nested)*,\s*(?:::\s*)?(?:\w+\s*::\s*)*String\s*,?\s*>/,
 
             # A no-argument fn new, any const qualifier, and the { or ; that
             # ends its signature.
-            no_arg_new => qr/(\bconst\s+(?:unsafe\s+)?)?\bfn\s+new\s*(<(?:[^<>]|(?-1))*>)?\s*\(\s*\)(?:[^{;\[]|\[[^\]]*\])*([{;])/,
+            no_arg_new => qr/(\bconst\s+(?:unsafe\s+)?)?\bfn\s+new\s*$nested?\s*\(\s*\)(?:[^{;\[]|\[[^\]]*\])*([{;])/,
 
             # A lint level set for a whole file: a file-level allow or expect,
             # on its own or inside cfg_attr.
@@ -29,26 +34,39 @@ scan() {
                               (fn\s+(\w+)|struct\b|enum\b|union\b|impl\b|trait\b|static\b|const\b|type\b|macro_rules!|mod\s+\w+\s*\{)/mx,
         );
 
-        # Which matches break the rule, given the file and the capture groups.
-        my %breaks_rule = (
-            string_result => sub { 1 },
+        # A comment, a string literal, or a char literal.
+        my $unread = qr~
+                //[^\n]*
+            |   (?<block>/\*(?:[^*/]++|\*(?!/)|/(?!\*)|(?&block))*+\*/)
+            |   (?<!\w)[bc]?r(?<hashes>\#*)".*?"\k<hashes>
+            |   (?<!\w)[bc]?"(?:[^"\\]++|\\.)*+"
+            |   (?<!\w)b?\x27(?:[^\x27\\\n\x80-\xff]|[\xc0-\xff][\x80-\xbf]+|\\(?:u\{[^}\n]*\}|x[0-9a-fA-F]{2}|.))\x27
+        ~sx;
 
-            # A static initializer needs const fn new(), and a trait method
-            # declaration ends in ; with no body.
-            no_arg_new => sub { !defined $_[1] && $_[3] eq "{" },
+        # The text with every comment, string literal, and char literal
+        # replaced by spaces. Newlines stay, so an offset means the same in
+        # both texts.
+        sub code_only {
+            my ($text) = @_;
+            $text =~ s{($unread)}{ (my $blank = $1) =~ tr/\n/ /c; $blank }ge;
+            return $text;
+        }
 
-            # A cfg_attr breaks the rule only when it sets allow or expect.
-            file_level_lint => sub { !defined $_[1] || $_[1] =~ /\b(?:allow|expect)\s*\(/ },
-
-            root_pub => sub { 1 },
-
-            # main.rs and every mod.rs hold only module wiring, and fn main in
-            # src/main.rs is the one item that wiring needs.
-            wiring_only => sub { !($_[0] eq "src/main.rs" && defined $_[2] && $_[2] eq "main") },
-        );
+        # The type that the last impl block opened in the text implements.
+        sub impl_type {
+            my ($before) = @_;
+            my $header;
+            $header = $1 while $before =~ /\bimpl\b([^{;]*)\{/g;
+            return undef unless defined $header;
+            $header =~ s/\bwhere\b.*//s;
+            $header =~ s/^\s*$nested//;
+            $header =~ s/^.*?\bfor\s+(?!<)//s;
+            return $header =~ /^\s*(?:\w+\s*::\s*)*(\w+)/ ? $1 : undef;
+        }
 
         my $check = shift;
         my $pattern = $patterns{$check} or die "scan: unknown check $check\n";
+        my (@files, %text, %code);
         while (my $file = <STDIN>) {
             chomp $file;
             # git ls-files --cached also lists a tracked file deleted from the
@@ -57,9 +75,52 @@ scan() {
             open my $handle, "<", $file or die "scan: cannot read $file: $!\n";
             my $text = do { local $/; <$handle> };
             defined $text or die "scan: cannot read $file: $!\n";
-            while ($text =~ /$pattern/g) {
+            push @files, $file;
+            $text{$file} = $text;
+            $code{$file} = code_only($text);
+        }
+
+        # The types whose no-argument new() a static initializer calls, in
+        # any of the files.
+        my %static_new;
+        for my $code (values %code) {
+            while ($code =~ /(?<!\x27)\bstatic\s+(?:mut\s+)?\w+\s*:(?:[^;=\[]|\[[^\]]*\])*=((?:[^;\[]|\[[^\]]*\])*);/g) {
+                my $initializer = $1;
+                $static_new{$1} = 1 while $initializer =~ /\b(\w+)\s*::\s*new\s*\(\s*\)/g;
+            }
+        }
+
+        # Which matches break the rule, given the file, its code, where the
+        # match starts, and the capture groups.
+        my %breaks_rule = (
+            string_result => sub { 1 },
+
+            # A trait method declaration ends in ; with no body. A const fn
+            # new() passes only for a type that a static initializer builds
+            # with it, since Default::default() is not const.
+            no_arg_new => sub {
+                my ($file, $code, $start, $const, $generics, $end) = @_;
+                return 0 if $end ne "{";
+                return 1 unless defined $const;
+                my $type = impl_type(substr($code, 0, $start));
+                return !(defined $type && $static_new{$type});
+            },
+
+            # A cfg_attr breaks the rule only when it sets allow or expect.
+            file_level_lint => sub { !defined $_[3] || $_[3] =~ /\b(?:allow|expect)\s*\(/ },
+
+            root_pub => sub { 1 },
+
+            # main.rs and every mod.rs hold only module wiring, and fn main in
+            # src/main.rs is the one item that wiring needs.
+            wiring_only => sub { !($_[0] eq "src/main.rs" && defined $_[4] && $_[4] eq "main") },
+        );
+
+        for my $file (@files) {
+            my ($text, $code) = ($text{$file}, $code{$file});
+            while ($code =~ /$pattern/g) {
                 my ($start, $end, @groups) = ($-[0], $+[0], $1, $2, $3);
-                next unless $breaks_rule{$check}->($file, @groups);
+                next unless $breaks_rule{$check}->($file, $code, $start, @groups);
                 my $line = 1 + (substr($text, 0, $start) =~ tr/\n//);
                 # Show the whole lines the match touches, joined into one.
                 my $from = $start > 0 ? rindex($text, "\n", $start - 1) + 1 : 0;

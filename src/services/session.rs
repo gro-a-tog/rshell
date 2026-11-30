@@ -5,7 +5,9 @@
 //! - the event worker subscribes to `.socket2.sock`, then takes a request-socket
 //!   snapshot, then forwards parsed events in order;
 //! - the command worker turns typed workspace intent into compositor commands;
-//! - the surface worker polls where the windows and layer surfaces are.
+//! - the surface worker reads where the windows and layer surfaces are: on
+//!   each compositor event, when the view asks, and on a timer only while the
+//!   view asked for one.
 //!
 //! The event worker reconnects with bounded backoff and always takes a fresh
 //! snapshot. Every connection attempt gets a new session number so the view can
@@ -43,7 +45,8 @@ pub const COMMAND_QUEUE_CAPACITY: usize = 16;
 /// How long one poll waits before the worker checks its stop flag.
 const POLL_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// How often the surface worker asks the compositor where its windows are.
+/// How often the surface worker asks the compositor where its windows are,
+/// while the view asked it to poll.
 const SURFACE_POLL: Duration = Duration::from_millis(250);
 
 /// Upper bound for one unparsed event line, to keep a malformed stream bounded.
@@ -255,8 +258,11 @@ pub struct Session {
     updates: Receiver<SessionUpdate>,
     commands: Sender<Command>,
 
-    /// Wakes the surface worker before its next poll is due.
+    /// Wakes the surface worker to read the layout now.
     surfaces: mpsc::SyncSender<()>,
+
+    /// Whether the surface worker also reads the layout on a timer.
+    surface_poll: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     inert: bool,
 }
@@ -274,6 +280,7 @@ impl Session {
             updates: update_rx,
             commands: command_tx,
             surfaces,
+            surface_poll: Arc::default(),
             stop: Arc::new(AtomicBool::new(false)),
             inert: false,
         };
@@ -285,9 +292,10 @@ impl Session {
             let update_tx = update_tx.clone();
             let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
+            let surfaces = session.surfaces.clone();
             thread::Builder::new()
                 .name(crate::services::thread_name::HYPRLAND_EVENTS.to_owned())
-                .spawn(move || event_worker(config, update_tx, stop, current_session))?;
+                .spawn(move || event_worker(config, update_tx, surfaces, stop, current_session))?;
         }
 
         {
@@ -312,9 +320,10 @@ impl Session {
 
         {
             let stop = Arc::clone(&session.stop);
+            let poll = Arc::clone(&session.surface_poll);
             thread::Builder::new()
-                .name("rshell-hyprland-surfaces".to_owned())
-                .spawn(move || surface_worker(config, surface_wake, update_tx, stop))?;
+                .name(crate::services::thread_name::HYPRLAND_SURFACES.to_owned())
+                .spawn(move || surface_worker(config, surface_wake, poll, update_tx, stop))?;
         }
 
         Ok(session)
@@ -333,6 +342,7 @@ impl Session {
             updates,
             commands,
             surfaces: mpsc::sync_channel(1).0,
+            surface_poll: Arc::default(),
             stop: Arc::new(AtomicBool::new(false)),
             inert: true,
         }
@@ -346,6 +356,7 @@ impl Session {
             updates,
             commands: queue.commands.clone(),
             surfaces: mpsc::sync_channel(1).0,
+            surface_poll: Arc::default(),
             stop: Arc::new(AtomicBool::new(false)),
             inert: true,
         }
@@ -452,10 +463,28 @@ impl Session {
         self.try_send(Command::RefreshWorkspaceFocus { session, workspace })
     }
 
-    /// Ask for the surface layout now instead of at the next poll. A request
-    /// made while one is waiting is the same request.
+    /// Ask for the surface layout now. A request made while one is waiting
+    /// is the same request.
     pub fn refresh_surfaces(&self) {
         let _ = self.surfaces.try_send(());
+    }
+
+    /// Read the surface layout every [`SURFACE_POLL`] while `poll`, and
+    /// otherwise only on a compositor event or a request.
+    ///
+    /// Hyprland sends no event when a window moves or changes size, so the
+    /// view asks for the timer while such a move could change what it draws.
+    pub fn poll_surfaces(&self, poll: bool) {
+        if self.surface_poll.swap(poll, Ordering::AcqRel) != poll {
+            // The worker picks its next wait when it wakes.
+            let _ = self.surfaces.try_send(());
+        }
+    }
+
+    /// Whether the view asked the surface worker to poll.
+    #[cfg(test)]
+    pub fn polls_surfaces(&self) -> bool {
+        self.surface_poll.load(Ordering::Acquire)
     }
 
     /// Queue a monitor geometry refresh.
@@ -527,6 +556,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // The surface worker may be waiting for a wake with no timeout.
+        let _ = self.surfaces.try_send(());
     }
 }
 
@@ -563,6 +594,7 @@ impl CommandQueue {
 fn event_worker(
     config: SessionConfig,
     updates: Sender<SessionUpdate>,
+    surfaces: mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
     current_session: Arc<AtomicU64>,
 ) {
@@ -611,6 +643,8 @@ fn event_worker(
         {
             return;
         }
+        // A compositor that was away may have put its surfaces anywhere.
+        let _ = surfaces.try_send(());
 
         match Snapshot::fetch(&paths) {
             Ok(snapshot) => {
@@ -636,7 +670,7 @@ fn event_worker(
             }
         }
 
-        let reason = match read_events(&stream, &updates, &stop, session) {
+        let reason = match read_events(&stream, &updates, &surfaces, &stop, session) {
             Ok(()) => Error::custom("event stream closed"),
             Err(error) => Error::custom(format!("event stream: {error}")),
         };
@@ -655,9 +689,14 @@ fn event_worker(
 }
 
 /// Read event lines until EOF, the stop flag, or an error.
+///
+/// Every line wakes the surface worker, whether or not the view takes the
+/// event: most events move a window or a layer surface, and the layer events
+/// are among those the view does not take.
 fn read_events(
     stream: &UnixStream,
     updates: &Sender<SessionUpdate>,
+    surfaces: &mpsc::SyncSender<()>,
     stop: &AtomicBool,
     session: u64,
 ) -> io::Result<()> {
@@ -697,6 +736,7 @@ fn read_events(
                 while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = buffer.drain(..=end).collect();
                     let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+                    let _ = surfaces.try_send(());
                     if let Some(event) = hyprland::parse_event(&text)
                         && updates
                             .send_blocking(SessionUpdate::Event { session, event })
@@ -758,13 +798,16 @@ fn report_and_wait(
     true
 }
 
-/// Poll where the windows and layer surfaces are, and report each change.
+/// Read where the windows and layer surfaces are, and report each change.
 ///
-/// Hyprland sends no event when a window moves or changes size, so the
-/// layout is polled. A wake from the view polls at once.
+/// The worker reads when it starts and on every wake: the event worker wakes
+/// it for each compositor event, and the view when it needs the layout.
+/// Hyprland sends no event when a window moves or changes size, so while
+/// `poll` is set the worker also reads every [`SURFACE_POLL`].
 fn surface_worker(
     config: SessionConfig,
     wake: mpsc::Receiver<()>,
+    poll: Arc<AtomicBool>,
     updates: Sender<SessionUpdate>,
     stop: Arc<AtomicBool>,
 ) {
@@ -773,20 +816,26 @@ fn surface_worker(
     };
     let mut reported = None;
     loop {
-        if wake.recv_timeout(SURFACE_POLL) == Err(mpsc::RecvTimeoutError::Disconnected)
-            || stop.load(Ordering::Acquire)
-        {
+        if stop.load(Ordering::Acquire) {
             return;
         }
         let layout = hyprland::fetch_surface_layout(paths).ok();
-        if reported.as_ref() == Some(&layout) {
-            continue;
+        if reported.as_ref() != Some(&layout) {
+            reported = Some(layout.clone());
+            if updates
+                .send_blocking(SessionUpdate::SurfaceLayout { layout })
+                .is_err()
+            {
+                return;
+            }
         }
-        reported = Some(layout.clone());
-        if updates
-            .send_blocking(SessionUpdate::SurfaceLayout { layout })
-            .is_err()
-        {
+        let woken = if poll.load(Ordering::Acquire) {
+            wake.recv_timeout(SURFACE_POLL)
+        } else {
+            wake.recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        if woken == Err(mpsc::RecvTimeoutError::Disconnected) {
             return;
         }
     }
@@ -1001,16 +1050,25 @@ fn command_worker(
             Command::RefreshDragLayout { session, drag } => {
                 if live == session
                     && let Some(paths) = config.paths.as_ref()
-                    && let Ok(rectangles) = hyprland::fetch_workspace_rectangles(paths)
-                    && updates
-                        .send_blocking(SessionUpdate::WorkspaceDragLayout {
-                            session,
-                            drag,
-                            rectangles,
-                        })
-                        .is_err()
                 {
-                    return;
+                    match hyprland::fetch_workspace_rectangles(paths) {
+                        Ok(rectangles) => {
+                            if updates
+                                .send_blocking(SessionUpdate::WorkspaceDragLayout {
+                                    session,
+                                    drag,
+                                    rectangles,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        // The view asks once for each drag.
+                        Err(error) => warn!(
+                            "could not read where the windows are for workspace drag {drag}, so its cards stay empty: {error}"
+                        ),
+                    }
                 }
             }
             Command::RefreshWorkspaceFocus { session, workspace } => {
@@ -1111,7 +1169,7 @@ fn command_worker(
 // region:    --- Tests
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
@@ -1119,7 +1177,8 @@ mod tests {
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixListener,
         path::PathBuf,
-        sync::mpsc,
+        sync::{atomic::AtomicUsize, mpsc},
+        time::Instant,
     };
 
     #[test]
@@ -1237,6 +1296,53 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_surface_worker_reads_on_events_and_requests_and_polls_only_when_asked()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // Longer than a read in flight takes to reach the fixture.
+        let settle = Duration::from_millis(150);
+        let three_polls = 3 * SURFACE_POLL;
+        let mut fixture = Fixture::start()?;
+        let session = Session::start(SessionConfig {
+            paths: Some(fixture.paths()),
+        })?;
+        let updates = session.receiver();
+        while !matches!(recv(&updates)?, SessionUpdate::Snapshot { .. }) {}
+        // The worker reads when it starts and when the compositor connects.
+        thread::sleep(settle);
+        let started = fixture.surface_reads();
+
+        // -- Exec & Check
+        // No timer runs until the view asks for one.
+        thread::sleep(three_polls);
+        assert_eq!(fixture.surface_reads(), started);
+
+        // A layer surface maps. The view does not take this event.
+        fixture.send_event("openlayer>>rshell-launcher")?;
+        fixture.wait_for_surface_reads(started + 1)?;
+        // The view needs the layout.
+        session.refresh_surfaces();
+        fixture.wait_for_surface_reads(started + 2)?;
+        thread::sleep(settle);
+        assert_eq!(fixture.surface_reads(), started + 2);
+
+        // The view asks for the timer: one read at once and one each poll.
+        session.poll_surfaces(true);
+        thread::sleep(three_polls + settle);
+        let polled = fixture.surface_reads() - (started + 2);
+        assert!((3..=5).contains(&polled), "{polled} reads in three polls");
+
+        // The view turns it off again.
+        session.poll_surfaces(false);
+        thread::sleep(settle);
+        let stopped = fixture.surface_reads();
+        thread::sleep(three_polls);
+        assert_eq!(fixture.surface_reads(), stopped);
 
         Ok(())
     }
@@ -1450,6 +1556,34 @@ mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_refresh_drag_layout_failure_is_logged() -> Result<()> {
+        // -- Setup & Fixtures
+        crate::services::test_log::start();
+        // No compositor listens under this root.
+        let root = std::env::temp_dir().join(format!("rsfx{}-no-compositor", std::process::id()));
+        let (commands, updates) = spawn_command_worker(SocketPaths::new(&root, "fixture"), 4)?;
+        // Only this test's records carry this drag.
+        let drag = 7_301_946;
+
+        // -- Exec
+        commands.send_blocking(Command::RefreshDragLayout { session: 4, drag })?;
+        // The worker takes its commands in order, so the layout request has
+        // failed once this later one is answered.
+        commands.send_blocking(Command::SwitchKeyboardLayout { session: 4 })?;
+        let answered = updates.recv_blocking()?;
+
+        // -- Check
+        assert!(
+            matches!(answered, SessionUpdate::KeyboardLayoutChanged { .. }),
+            "{answered:?}"
+        );
+        let warnings = crate::services::test_log::warnings_with(&format!("drag {drag}"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         Ok(())
     }
@@ -1916,16 +2050,20 @@ mod tests {
 
     /// A minimal Hyprland fixture: a command socket that answers the five
     /// snapshot queries and a live event stream that the test drives.
-    struct Fixture {
+    ///
+    /// It counts the surface layout requests and leaves them unanswered, so
+    /// `requests` lists only what the event and command workers asked.
+    pub(crate) struct Fixture {
         root: PathBuf,
         requests: mpsc::Receiver<String>,
+        surface_reads: Arc<AtomicUsize>,
         accepted: mpsc::Receiver<UnixStream>,
         event_stream: Option<UnixStream>,
         stop: Arc<AtomicBool>,
     }
 
     impl Fixture {
-        fn start() -> Result<Self> {
+        pub(crate) fn start() -> Result<Self> {
             Self::start_with_options("0.56.1", false, false)
         }
 
@@ -1972,8 +2110,10 @@ mod tests {
 
             let version = version.to_owned();
             let (request_tx, request_rx) = mpsc::channel();
+            let surface_reads = Arc::new(AtomicUsize::new(0));
             {
                 let stop = Arc::clone(&stop);
+                let surface_reads = Arc::clone(&surface_reads);
                 thread::Builder::new().spawn(move || {
                     let mut switched = false;
                     let mut minimized = false;
@@ -1993,6 +2133,10 @@ mod tests {
                         let mut reader = BufReader::new(read_half);
                         let _ = reader.read_line(&mut request);
                         let request = request.trim().to_owned();
+                        if request.starts_with("[[BATCH]]j/monitors;j/clients;j/layers;") {
+                            surface_reads.fetch_add(1, Ordering::AcqRel);
+                            continue;
+                        }
                         let _ = request_tx.send(request.clone());
 
                         let reply: String = match request.as_str() {
@@ -2072,14 +2216,34 @@ mod tests {
             Ok(Self {
                 root,
                 requests: request_rx,
+                surface_reads,
                 accepted: accepted_rx,
                 event_stream: None,
                 stop,
             })
         }
 
-        fn paths(&self) -> SocketPaths {
+        pub(crate) fn paths(&self) -> SocketPaths {
             SocketPaths::new(&self.root, "fixture")
+        }
+
+        /// How many times the surface worker has asked for the layout.
+        pub(crate) fn surface_reads(&self) -> usize {
+            self.surface_reads.load(Ordering::Acquire)
+        }
+
+        /// Wait until the surface worker has asked for the layout `count`
+        /// times.
+        fn wait_for_surface_reads(&self, count: usize) -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.surface_reads() < count {
+                if Instant::now() > deadline {
+                    let reads = self.surface_reads();
+                    return Err(format!("Should read the layout {count} times, not {reads}").into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
         }
 
         /// Wait until the runtime subscribed to the event stream.
@@ -2117,8 +2281,15 @@ mod tests {
         }
     }
 
+    /// The next update of the event and command workers. The surface worker
+    /// reports on its own schedule, so its updates are left out.
     fn recv(receiver: &Receiver<SessionUpdate>) -> Result<SessionUpdate> {
-        Ok(receiver.recv_blocking()?)
+        loop {
+            let update = receiver.recv_blocking()?;
+            if !matches!(update, SessionUpdate::SurfaceLayout { .. }) {
+                return Ok(update);
+            }
+        }
     }
 
     /// Run a command worker against `paths` with session `live` current.
@@ -2131,18 +2302,16 @@ mod tests {
     ) -> Result<(Sender<Command>, Receiver<SessionUpdate>)> {
         let (command_tx, command_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
-        thread::Builder::new()
-            .name("rshell-test-commands".to_owned())
-            .spawn(move || {
-                command_worker(
-                    SessionConfig { paths: Some(paths) },
-                    command_rx,
-                    update_tx,
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU64::new(live)),
-                    Arc::new(AtomicU8::new(SYNTAX_UNKNOWN)),
-                )
-            })?;
+        thread::Builder::new().spawn(move || {
+            command_worker(
+                SessionConfig { paths: Some(paths) },
+                command_rx,
+                update_tx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(live)),
+                Arc::new(AtomicU8::new(SYNTAX_UNKNOWN)),
+            )
+        })?;
         Ok((command_tx, update_rx))
     }
 

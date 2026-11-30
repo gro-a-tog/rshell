@@ -188,7 +188,11 @@ impl ShellApp {
             },
             |shell| shell.workspace_drag.pending = None,
         );
-        let _ = self.session.refresh_drag_layout(session, generation);
+        if let Err(error) = self.session.refresh_drag_layout(session, generation) {
+            warn!(
+                "could not ask where the windows are for workspace drag {generation}, so its cards stay empty: {error}"
+            );
+        }
         if let Some(paths) = hyprland::SocketPaths::from_env() {
             cx.spawn(async move |shell, cx| {
                 let probe = paths.clone();
@@ -356,24 +360,30 @@ impl ShellApp {
         // Each capture worker stops after the first frame, and all workers
         // stop when the drag ends.
         cx.spawn(async move |shell, cx| {
+            let mut missing = MissingMiniatures::default();
             let mut pending = Vec::new();
             for address in addresses {
                 let Some(window) = address
                     .strip_prefix("0x")
                     .and_then(|hex| u64::from_str_radix(hex, 16).ok())
                 else {
+                    missing.add(
+                        &address,
+                        crate::Error::custom("its address is not a hexadecimal number"),
+                    );
                     continue;
                 };
-                if let Ok((controller, frames, statuses)) =
-                    CaptureController::start(CaptureOptions {
-                        target_address: Some(window),
-                        ..Default::default()
-                    })
-                {
-                    pending.push((address, controller, frames, statuses));
+                match CaptureController::start(CaptureOptions {
+                    target_address: Some(window),
+                    ..Default::default()
+                }) {
+                    Ok((controller, frames, statuses)) => {
+                        pending.push((address, controller, frames, statuses));
+                    }
+                    Err(error) => missing.add(&address, error),
                 }
             }
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + CAPTURE_WAIT;
             while !pending.is_empty() && Instant::now() < deadline {
                 cx.background_executor()
                     .timer(Duration::from_millis(32))
@@ -384,31 +394,33 @@ impl ShellApp {
                         ready.push((address.clone(), frame));
                         return false;
                     }
-                    !statuses.try_iter().any(|status| {
-                        matches!(
-                            status,
-                            CaptureStatus::Unavailable { .. }
-                                | CaptureStatus::Error(_)
-                                | CaptureStatus::SourceClosed
-                        )
-                    })
+                    match statuses.try_iter().find_map(capture_failure) {
+                        Some(reason) => {
+                            missing.add(address, reason);
+                            false
+                        }
+                        None => true,
+                    }
                 });
-                let images = if ready.is_empty() {
+                let thumbnails = if ready.is_empty() {
                     Vec::new()
                 } else {
                     cx.background_executor()
                         .spawn(async move {
                             ready
                                 .into_iter()
-                                .filter_map(|(address, frame)| {
-                                    frame_to_thumbnail(&frame)
-                                        .ok()
-                                        .map(|image| (address, image))
-                                })
+                                .map(|(address, frame)| (frame_to_thumbnail(&frame), address))
                                 .collect::<Vec<_>>()
                         })
                         .await
                 };
+                let mut images = Vec::new();
+                for (thumbnail, address) in thumbnails {
+                    match thumbnail {
+                        Ok(image) => images.push((address, image)),
+                        Err(error) => missing.add(&address, error),
+                    }
+                }
                 let result = shell.update(cx, |shell, cx| {
                     if !shell.workspace_drag.accepts(generation) {
                         return false;
@@ -423,8 +435,62 @@ impl ShellApp {
                     break;
                 }
             }
+            // A drag that ends sooner leaves captures behind that did not fail.
+            if Instant::now() >= deadline {
+                for (address, ..) in &pending {
+                    missing.add(
+                        address,
+                        crate::Error::custom("the compositor sent no frame in time"),
+                    );
+                }
+            }
+            missing.report();
         })
         .detach();
+    }
+}
+
+/// How long a drag waits for the first frame of each window.
+const CAPTURE_WAIT: Duration = Duration::from_secs(3);
+
+/// The windows whose miniature one drag could not draw.
+///
+/// A drag captures up to [`MAX_CAPTURES`] windows over many frames, so the
+/// failures are counted and logged in one warning when the captures end.
+#[derive(Default)]
+struct MissingMiniatures {
+    count: usize,
+
+    /// The first window without a miniature, and why it has none.
+    first: Option<(String, crate::Failure)>,
+}
+
+impl MissingMiniatures {
+    /// Count the window `address`, which has no miniature for `reason`.
+    fn add(&mut self, address: &str, reason: impl Into<crate::Failure>) {
+        self.count += 1;
+        if self.first.is_none() {
+            self.first = Some((address.to_owned(), reason.into()));
+        }
+    }
+
+    /// Log one warning for all the windows counted, if any was.
+    fn report(&self) {
+        if let Some((address, reason)) = &self.first {
+            warn!(
+                "the workspace drag shows {} windows without a miniature, the first of them {address}: {reason}",
+                self.count
+            );
+        }
+    }
+}
+
+/// Why a capture ended without a frame, when `status` says that it did.
+fn capture_failure(status: CaptureStatus) -> Option<crate::Failure> {
+    match status {
+        CaptureStatus::Unavailable { reason } | CaptureStatus::Error(reason) => Some(reason),
+        CaptureStatus::SourceClosed => Some(crate::Error::custom("the window closed").into()),
+        _ => None,
     }
 }
 
@@ -1068,6 +1134,45 @@ mod tests {
             .map(|window| format!("0x{window:x}"))
             .collect();
         assert_eq!(addresses, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_missing_miniatures_report_warns_once_for_every_window() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        crate::services::test_log::start();
+        let mut missing = MissingMiniatures::default();
+        let failures = [
+            CaptureStatus::Unavailable {
+                reason: crate::Error::custom("no capture protocol").into(),
+            },
+            CaptureStatus::Error(crate::Error::custom("the buffer was lost").into()),
+            CaptureStatus::SourceClosed,
+        ];
+        // Only this test's records carry these addresses.
+        let addresses = ["0x7e57a001", "0x7e57a002", "0x7e57a003"];
+
+        // -- Exec
+        // The captures of three windows fail, each on another frame.
+        for (status, address) in failures.into_iter().zip(addresses) {
+            let reason = capture_failure(status).ok_or("Should end the capture")?;
+            missing.add(address, reason);
+        }
+        missing.report();
+        // A drag that draws every miniature reports nothing.
+        MissingMiniatures::default().report();
+
+        // -- Check
+        assert_eq!(capture_failure(CaptureStatus::Starting), None);
+        let warnings = crate::services::test_log::warnings_with("0x7e57a00");
+        assert_eq!(
+            warnings,
+            [
+                "the workspace drag shows 3 windows without a miniature, the first of them 0x7e57a001: no capture protocol"
+            ]
+        );
 
         Ok(())
     }

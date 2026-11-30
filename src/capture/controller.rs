@@ -41,7 +41,7 @@ impl CaptureController {
         let worker_stop = Arc::clone(&stop);
         let worker_visible = Arc::clone(&visible);
         let worker = std::thread::Builder::new()
-            .name("rshell-capture".to_owned())
+            .name(crate::services::thread_name::CAPTURE.to_owned())
             .spawn(move || {
                 if let Err(error) = hyprland::run(
                     options,

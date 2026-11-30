@@ -134,7 +134,7 @@ impl NotificationServer {
             coordinator: coordinator.clone(),
         };
         conn.object_server().at(NOTIFICATION_PATH, interface)?;
-        conn.request_name(NOTIFICATION_BUS_NAME)?;
+        crate::services::bus_name::claim(&conn, NOTIFICATION_BUS_NAME)?;
         Ok(Self { conn, coordinator })
     }
 
@@ -492,6 +492,84 @@ mod tests {
             .map_err(|_| "Should join the notification worker")??;
         let has_owner: bool = bus.call("NameHasOwner", &(NOTIFICATION_BUS_NAME,))?;
         assert!(!has_owner, "notification bus name was not released");
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_dbus_notification_from_coordinator_second_server_leaves_the_name_with_the_first()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let _guard = NOTIFICATION_TEST_LOCK
+            .lock()
+            .map_err(|err| err.to_string())?;
+        let first = NotificationServer::from_coordinator(Arc::default())?;
+        let client = Connection::session()?;
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        let owner = || bus.call::<_, _, String>("GetNameOwner", &(NOTIFICATION_BUS_NAME,));
+        let first_owner = owner()?;
+
+        // -- Exec
+        // A second shell starts beside the first, as a test mode does, and
+        // then exits.
+        let second = NotificationServer::from_coordinator(Arc::default());
+        let refused = matches!(second, Err(zbus::Error::NameTaken));
+        let owner_beside_second = owner();
+        drop(second);
+        let owner_after_second = owner();
+
+        // -- Check
+        assert_eq!(owner_beside_second?, first_owner);
+        assert_eq!(owner_after_second?, first_owner);
+        assert!(refused, "Should refuse the name to the second server");
+
+        drop(first);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_dbus_notification_from_coordinator_takes_the_name_from_an_owner_that_allows_it()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let _guard = NOTIFICATION_TEST_LOCK
+            .lock()
+            .map_err(|err| err.to_string())?;
+        let replaceable = Connection::session()?;
+        replaceable.request_name_with_flags(
+            NOTIFICATION_BUS_NAME,
+            zbus::fdo::RequestNameFlags::AllowReplacement | zbus::fdo::RequestNameFlags::DoNotQueue,
+        )?;
+        let client = Connection::session()?;
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        let owner = || bus.call::<_, _, String>("GetNameOwner", &(NOTIFICATION_BUS_NAME,));
+        let replaceable_owner = owner()?;
+
+        // -- Exec
+        let server = NotificationServer::from_coordinator(Arc::default())?;
+        let owner_beside_server = owner()?;
+
+        // -- Check
+        let server_name = server
+            .conn
+            .unique_name()
+            .ok_or("Should have a unique name on the bus")?;
+        assert_ne!(owner_beside_server, replaceable_owner);
+        assert_eq!(owner_beside_server, server_name.as_str());
+
+        drop(server);
 
         Ok(())
     }
