@@ -3932,11 +3932,12 @@ impl OverviewPanel {
                     ("overview-workspace", id.value()),
                     tokens,
                     if active {
-                        ControlState::Focused
+                        ControlState::Selected
                     } else {
                         ControlState::Resting
                     },
                 )
+                .aria_selected(active)
                 .w_full()
                 .child(format!("Workspace {label}"))
                 .on_click(move |_, window, cx| {
@@ -4819,7 +4820,7 @@ impl Render for ClipboardHistoryView {
         for (index, preview) in entries.iter().enumerate() {
             let selected = index == self.selected_index;
             let state = if selected {
-                ControlState::Focused
+                ControlState::Selected
             } else {
                 ControlState::Resting
             };
@@ -4844,7 +4845,10 @@ impl Render for ClipboardHistoryView {
                 .text_color(text)
                 .text_size(px(13.0))
                 .cursor_pointer()
-                .hover(move |style| style.bg(hover_background))
+                .when(selected, |row| row.font_weight(gpui_kit::FontWeight::BOLD))
+                .when(!selected, |row| {
+                    row.hover(move |style| style.bg(hover_background))
+                })
                 .on_click(on_copy)
                 .child(preview.clone());
             if let Some(border) = border {
@@ -5097,11 +5101,11 @@ impl gpui_kit::Render for LauncherView {
                     let tokens = &row_tokens;
                     let selected = index == selection;
                     let state = if selected {
-                        ControlState::Focused
+                        ControlState::Selected
                     } else {
                         ControlState::Resting
                     };
-                    let (background, border, _) =
+                    let (background, border, selected_ink) =
                         materials::resolve_style(state, MaterialType::Utility, tokens);
                     let resting = gpui_kit::rgba(0);
                     let (hover_background, _, _) = materials::resolve_style(
@@ -5170,13 +5174,13 @@ impl gpui_kit::Render for LauncherView {
                         } else {
                             gpui_kit::rgba(0)
                         })
-                        .text_color(ink)
+                        .text_color(if selected { selected_ink } else { ink })
                         .text_size(px(14.0))
-                        .when(selected, |row| {
-                            row.font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        })
+                        .when(selected, |row| row.font_weight(gpui_kit::FontWeight::BOLD))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(hover_background))
+                        .when(!selected, |row| {
+                            row.hover(move |style| style.bg(hover_background))
+                        })
                         .on_click(on_launch)
                         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                             pin_shell.update(cx, |shell, cx| shell.toggle_dock_pin(&pin_id, cx));
