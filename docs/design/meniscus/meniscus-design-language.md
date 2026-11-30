@@ -8,7 +8,7 @@ Working draft v0.2 · 23 November 2026 · Rust + GPUI implementation direction �
 - **Shapes carry meaning:** circles and pills mean *do the main thing*; rounded rectangles mean *tools*; paper means *work*.
 - **Motion carries relationships:** things flow into one another like water. They merge, split, stretch and emerge instead of blinking in and out.
 - **Three specimen sheets** accompany this document: foundations, components, and motion (animated). This text explains the reasoning and holds the numbers.
-- **Provenance tags:** values marked *(rcodE)* are carried over from the editor mocks and were built and checked there; values marked *(new)* are proposals written for this language and have not been tried in an app yet.
+- **Provenance tags:** values marked *(rcodE)* are carried over from the editor mocks and were built and checked there; values marked *(new)* are proposals written for this language and have not been tried in an app yet; rules marked *(new, rshell)* are rshell’s own decisions for its shell surfaces.
 
 ## 1. The attention rule
 
@@ -255,6 +255,22 @@ Replace every study with a 120 ms crossfade between its end states. No squash, s
 | Toast | frost | pill | rises from the bottom edge and leaves the same way *(new)* |
 | Dialog | paper over dimmed glass | r 14; the answer is a droplet | grows from its trigger when it has one *(new)* |
 
+### 7.1 Shell surfaces *(new, rshell)*
+
+A desktop shell has surfaces an editor does not: a bar that never closes, a dock, an on-screen display, notifications and a greeter. Each rule below applies the attention rule to one of them.
+
+- **Dock.** The persistent dock is utility glass. It is frost only when it is revealed from the screen edge, because then it exists for seconds. *(new, rshell)*
+- **On-screen display.** The OSD is a single-line frost pill under the bar. An error uses the danger tone, danger ink with an icon, never colour alone. *(new, rshell)*
+- **Notifications.** Notifications stay frost cards, rounded rectangles at r 14 rather than pills, because they carry more than one line. *(new, rshell)*
+- **Panels with fields.** A long-lived panel that holds fields, such as Settings, keeps its frost and uses ghost controls on it. A ghost control has no fill until hover, so its text sits on the frost and glass is never stacked on glass. *(new, rshell)*
+- **Menu pages.** A page of the system menu, such as Settings or Clipboard history, emerges inside the menu’s one frost surface instead of opening a surface of its own. It grows from its control as a blob of that control’s focused fill at 35%, which thins out as the page settles, and its content has faded in by 85% of the emerge. Under reduced motion the page crossfades for the whole 120 ms. *(new, rshell)*
+- **Greeter.** The greeter is a paper card on glass, or on the wallpaper when no glass is drawn. People type into it, so it is paper. *(new, rshell)*
+- **Workspace drag pane.** While a window is dragged, the strip of workspace miniatures under the bar is see-through frost at 20%, because the compositor draws the dragged window below it. Its labels and window titles sit on frost raised until their inks read, and the strip turns solid with frost when transparency is off. *(new, rshell)*
+- **Blur.** The blur radius and saturation belong to the compositor (Hyprland’s `decoration:blur`). rshell asks for blur or no blur and never sets a radius. *(new, rshell)*
+- **Keyboard.** The bar stays out of Tab order. It is glanced at, and its panels also open from compositor shortcuts bound to `rshell launcher` and `rshell settings`. *(new, rshell)*
+- **Contrast.** Text on glass and frost keeps its designed ink. The surface’s tint opacity rises until every ink reaches 4.5:1 over the worst backdrop, which is black unless the token manifest names a lighter one. When transparency is off, the tint is laid over the solid fallback instead, as far as the inks need. Control text is checked in every enabled state. A user’s opacity setting is a minimum. Contrast can raise it, and nothing lowers it. *(new, rshell)*
+- **Corners.** A corner inside a panel follows the concentric rule of section 3 with a minimum of 6 px. Panels keep 16 px of padding, so their contents take the minimum unless the user sets another. *(new, rshell)*
+
 ## 8. Accessibility and fallbacks
 
 - **Contrast:** text on glass must reach 4.5:1 against the *worst* backdrop under it, not the average. If a user wallpaper breaks that, raise the tint opacity of the surface until it holds *(new)*.
@@ -291,7 +307,7 @@ Use GPUI focus handles and key contexts. Preserve normal text input, IME composi
 
 ### 9.4 Token source and portability
 
-Keep a human-reviewed token manifest (for example tokens.toml) with stable semantic names. Apps can embed or consume the same values through Rust data types; any generated code must be reproducible and checked in or regenerated during a documented build step. No Qt dependency, QML module, Qt shader effect or JavaScript engine is required by the GPUI suite.
+Keep a human-reviewed token manifest (for example tokens.toml) with stable semantic names. rshell reads an optional `tokens.toml` beside its `shell.json` that overrides any token by its semantic name and is validated against this document’s rules. Apps can embed or consume the same values through Rust data types; any generated code must be reproducible and checked in or regenerated during a documented build step. No Qt dependency, QML module, Qt shader effect or JavaScript engine is required by the GPUI suite.
 
 ### 9.5 Release gates and performance
 

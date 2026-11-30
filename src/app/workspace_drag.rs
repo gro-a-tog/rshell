@@ -3,6 +3,7 @@
 use super::*;
 use crate::capture::frame_to_thumbnail;
 use crate::services::hyprland::{self, WorkspaceRectangle};
+use crate::theme::{CubicBezier, DragMotion};
 use gpui_kit::RenderImage;
 use std::{sync::Arc, time::Instant};
 
@@ -10,33 +11,29 @@ const PANE_HEIGHT_RATIO: f32 = 0.20;
 const CARD_ASPECT_RATIO: f32 = 1.6;
 const GAP: f32 = 10.;
 const PADDING: f32 = 12.;
-const MOTION_SECONDS: f32 = 0.18;
-const SHRINK_SETTLE_SECONDS: f32 = 0.55;
 const MAX_CAPTURES: usize = 12;
 pub(super) const DEFAULT_ELASTICITY: u8 = 50;
 
-/// The most tint the pane keeps while transparency is allowed.
-///
-/// The compositor draws the dragged window below this overlay, so the pane
-/// stays thin enough to show it. Meniscus defines no see-through frost, so
-/// this departs from the frost tint on purpose.
-const SEE_THROUGH_TINT: f32 = 0.20;
-
-fn shrink_progress(elapsed: f32, elasticity: u8) -> f32 {
-    if elapsed >= SHRINK_SETTLE_SECONDS {
+fn shrink_progress(elapsed: f32, elasticity: u8, drag: &DragMotion) -> f32 {
+    if elapsed >= drag.settle.as_secs_f32() {
         return 1.;
     }
     let damping_ratio = 1. - (f32::from(elasticity) / 100.) * 0.6;
-    gpui_kit::SpringConfig::new(484., 44. * damping_ratio, 1.)
-        .step(
-            gpui_kit::SpringState {
-                position: 0.,
-                velocity: 0.,
-            },
-            1.,
-            elapsed,
-        )
-        .position
+    let spring = drag.spring;
+    gpui_kit::SpringConfig::new(
+        spring.stiffness(),
+        spring.damping_coefficient() * damping_ratio,
+        1.,
+    )
+    .step(
+        gpui_kit::SpringState {
+            position: 0.,
+            velocity: 0.,
+        },
+        1.,
+        elapsed,
+    )
+    .position
 }
 
 #[derive(Default)]
@@ -52,7 +49,7 @@ pub(super) struct WorkspaceDrag {
     pane_size: [f32; 2],
     requested_shrink: bool,
     shrink_started: Option<Instant>,
-    started: Option<Instant>,
+    slide: Option<Slide>,
     cards: Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)>,
 }
 
@@ -138,8 +135,8 @@ impl ShellApp {
             .filter(|interval| !interval.is_zero())
             .unwrap_or(Duration::from_secs_f64(1. / 60.));
         self.workspace_drag.address = address;
-        let started = Instant::now();
-        self.workspace_drag.started = (!self.tokens.preferences.reduced_motion).then_some(started);
+        let slide = Slide::new(&self.tokens.motion.drag, self.tokens.motion.ease_out);
+        self.workspace_drag.slide = (!self.tokens.preferences().reduced_motion).then_some(slide);
         self.workspace_drag.pane_size = [width, height];
         self.workspace_drag.origin = origin;
         self.workspace_drag.cards = cards;
@@ -180,7 +177,7 @@ impl ShellApp {
                     shell,
                     width,
                     height,
-                    started,
+                    slide,
                 })
             },
             |shell, handle| {
@@ -228,12 +225,14 @@ impl ShellApp {
                             }
                         };
                         let pointer = shell.workspace_drag.local_point(Some(global_pointer));
-                        let reduced_motion = shell.tokens.preferences.reduced_motion;
+                        let reduced_motion = shell.tokens.preferences().reduced_motion;
+                        let motion = shell.tokens.motion.drag;
                         let elasticity = shell.drag_elasticity;
                         let drag = &mut shell.workspace_drag;
                         if let Some(request) = drag.window_request(
                             pointer,
                             native_preview,
+                            &motion,
                             reduced_motion,
                             elasticity,
                             Instant::now(),
@@ -458,11 +457,12 @@ impl WorkspaceDrag {
     /// Entering the pane previews or shrinks the window, and leaving it
     /// restores the window. The patched compositor runs the preview spring
     /// itself. Otherwise each sample resizes the window until the spring
-    /// settles.
+    /// settles, along `motion`'s spring and within its settle time.
     fn window_request(
         &self,
         pointer: Option<[f32; 2]>,
         native_preview: bool,
+        motion: &DragMotion,
         reduced_motion: bool,
         elasticity: u8,
         now: Instant,
@@ -483,11 +483,11 @@ impl WorkspaceDrag {
         }
         let started = self.shrink_started.unwrap_or(now);
         let elapsed = now.saturating_duration_since(started).as_secs_f32();
-        let settled = reduced_motion || elapsed >= SHRINK_SETTLE_SECONDS;
+        let settled = reduced_motion || elapsed >= motion.settle.as_secs_f32();
         let progress = if settled {
             1.
         } else {
-            shrink_progress(elapsed, elasticity)
+            shrink_progress(elapsed, elasticity, motion)
         };
         Some(WindowRequest::Shrink {
             address: address.clone(),
@@ -518,8 +518,8 @@ impl WorkspaceDrag {
         if !(0. ..self.pane_size[1]).contains(&y) {
             return None;
         }
-        let offset = self.started.map_or(0., |started| {
-            slide_offset(self.pane_size[1], slide_progress(started))
+        let offset = self.slide.map_or(0., |slide| {
+            slide.offset(self.pane_size[1], slide.progress())
         });
         self.cards
             .iter()
@@ -528,26 +528,38 @@ impl WorkspaceDrag {
     }
 }
 
-fn slide_progress(started: Instant) -> f32 {
-    (started.elapsed().as_secs_f32() / MOTION_SECONDS).min(1.)
+/// The strip sliding down from the bar.
+#[derive(Clone, Copy)]
+struct Slide {
+    started: Instant,
+    duration: Duration,
+    ease: CubicBezier,
 }
 
-fn slide_offset(height: f32, progress: f32) -> f32 {
-    -height * (1. - progress).powi(3)
-}
-
-/// The pane's fill: the frost tint, thinned to `SEE_THROUGH_TINT` unless the
-/// preferences ask for solid surfaces.
-fn pane_fill(tokens: &Tokens) -> gpui_kit::Rgba {
-    let (tint, _, _) = materials::frost_palette(tokens);
-    if tokens.preferences.reduced_transparency || tokens.preferences.high_contrast {
-        tint
-    } else {
-        gpui_kit::Rgba {
-            a: tint.a.min(SEE_THROUGH_TINT),
-            ..tint
+impl Slide {
+    fn new(drag: &DragMotion, ease: CubicBezier) -> Self {
+        Self {
+            started: Instant::now(),
+            duration: drag.slide,
+            ease,
         }
     }
+
+    fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() / self.duration.as_secs_f32()).min(1.)
+    }
+
+    /// The strip's vertical offset: a full height above at 0, in place at 1.
+    fn offset(&self, height: f32, progress: f32) -> f32 {
+        -height * (1. - self.ease.ease(progress))
+    }
+}
+
+/// The pane's fill: see-through frost, thin enough to show the dragged
+/// window the compositor draws below it, or solid frost when the preferences
+/// ask for solid surfaces.
+fn pane_fill(tokens: &Tokens) -> gpui_kit::Rgba {
+    materials::to_rgba(tokens.see_through)
 }
 
 fn card_layout(
@@ -600,7 +612,7 @@ struct DragStrip {
     shell: Entity<ShellApp>,
     width: f32,
     height: f32,
-    started: Instant,
+    slide: Slide,
     _subscription: Subscription,
 }
 
@@ -610,16 +622,16 @@ impl Render for DragStrip {
         let tokens = shell.tokens();
         let state = shell.state();
         let (tint, ink, secondary) = materials::frost_palette(tokens);
-        let progress = if tokens.preferences.reduced_motion {
+        let progress = if tokens.preferences().reduced_motion {
             1.0
         } else {
-            slide_progress(self.started)
+            self.slide.progress()
         };
         if progress < 1.0 {
             window.request_animation_frame();
         }
         let drag = &shell.workspace_drag;
-        let vertical_offset = slide_offset(self.height, progress);
+        let vertical_offset = self.slide.offset(self.height, progress);
         let mut pane = div()
             .absolute()
             .top(px(vertical_offset))
@@ -670,8 +682,8 @@ impl Render for DragStrip {
                             )
                         })
                         .when(!drag.images.contains_key(&rect.address), |tile| {
-                            // Like the card label, the title needs the full
-                            // frost tint under its ink.
+                            // Like the card label, the title sits on frost
+                            // raised until its ink reads.
                             tile.child(div().truncate().bg(tint).child(rect.title.clone()))
                         }),
                 );
@@ -696,8 +708,8 @@ impl Render for DragStrip {
                     .overflow_hidden()
                     .child(miniature)
                     .child(
-                        // The label keeps the full frost tint that its ink was
-                        // chosen for, because the pane alone is too thin.
+                        // The label sits on frost raised until its designed
+                        // ink reads, because the pane alone is too thin.
                         div()
                             .px_1()
                             .bg(tint)
@@ -725,15 +737,16 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
-    use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
+    use crate::theme::{MIN_TEXT_CONTRAST, Meniscus, Preferences};
 
     #[test]
     fn test_app_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
         // -- Exec & Check
-        assert_eq!(shrink_progress(0., DEFAULT_ELASTICITY), 0.);
-        assert!(shrink_progress(0.2, DEFAULT_ELASTICITY) > 1.);
-        assert!(shrink_progress(0.2, 0) < 1.);
-        assert_eq!(shrink_progress(SHRINK_SETTLE_SECONDS, 100), 1.);
+        let drag = Tokens::default().motion.drag;
+        assert_eq!(shrink_progress(0., DEFAULT_ELASTICITY, &drag), 0.);
+        assert!(shrink_progress(0.2, DEFAULT_ELASTICITY, &drag) > 1.);
+        assert!(shrink_progress(0.2, 0, &drag) < 1.);
+        assert_eq!(shrink_progress(drag.settle.as_secs_f32(), 100, &drag), 1.);
 
         Ok(())
     }
@@ -783,11 +796,12 @@ mod tests {
     fn test_app_workspace_drag_window_request_native_preview_once_per_entry() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
+        let motion = Tokens::default().motion.drag;
         let now = Instant::now();
 
         // -- Exec & Check
         let preview = drag
-            .window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .window_request(INSIDE, true, &motion, false, DEFAULT_ELASTICITY, now)
             .ok_or("Should preview the window on entry")?;
         assert_eq!(
             preview,
@@ -797,22 +811,22 @@ mod tests {
         );
         drag.record_queued(&preview);
         assert_eq!(
-            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            drag.window_request(INSIDE, true, &motion, false, DEFAULT_ELASTICITY, now),
             None
         );
 
         let restore = drag
-            .window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .window_request(OUTSIDE, true, &motion, false, DEFAULT_ELASTICITY, now)
             .ok_or("Should restore the window on exit")?;
         assert_eq!(restore, WindowRequest::Restore);
         drag.record_queued(&restore);
         assert_eq!(
-            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            drag.window_request(OUTSIDE, true, &motion, false, DEFAULT_ELASTICITY, now),
             None
         );
 
         assert_eq!(
-            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            drag.window_request(INSIDE, true, &motion, false, DEFAULT_ELASTICITY, now),
             Some(preview)
         );
 
@@ -823,24 +837,25 @@ mod tests {
     fn test_app_workspace_drag_window_request_repeats_until_queued() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
+        let motion = Tokens::default().motion.drag;
         let now = Instant::now();
 
         // -- Exec & Check
         // A full command queue rejects the request, so nothing is recorded.
-        let request = drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now);
+        let request = drag.window_request(INSIDE, true, &motion, false, DEFAULT_ELASTICITY, now);
         assert!(request.is_some());
         assert_eq!(
-            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            drag.window_request(INSIDE, true, &motion, false, DEFAULT_ELASTICITY, now),
             request
         );
 
         drag.record_queued(&WindowRequest::Preview {
             address: "0xabc".to_owned(),
         });
-        let restore = drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now);
+        let restore = drag.window_request(OUTSIDE, true, &motion, false, DEFAULT_ELASTICITY, now);
         assert_eq!(restore, Some(WindowRequest::Restore));
         assert_eq!(
-            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            drag.window_request(OUTSIDE, true, &motion, false, DEFAULT_ELASTICITY, now),
             restore
         );
 
@@ -851,6 +866,7 @@ mod tests {
     fn test_app_workspace_drag_window_request_fallback_shrinks_until_settled() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
+        let motion = Tokens::default().motion.drag;
         let start = Instant::now();
         let shrink = |started, progress, settled| WindowRequest::Shrink {
             address: "0xabc".to_owned(),
@@ -861,14 +877,14 @@ mod tests {
 
         // -- Exec & Check
         let first = drag
-            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, start)
+            .window_request(INSIDE, false, &motion, false, DEFAULT_ELASTICITY, start)
             .ok_or("Should start the shrink on entry")?;
         assert_eq!(first, shrink(start, 0., false));
         drag.record_queued(&first);
 
         let later = start + Duration::from_millis(200);
         let bounce = drag
-            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, later)
+            .window_request(INSIDE, false, &motion, false, DEFAULT_ELASTICITY, later)
             .ok_or("Should keep shrinking while the spring moves")?;
         let WindowRequest::Shrink {
             started, progress, ..
@@ -880,9 +896,9 @@ mod tests {
         assert!(progress > 1., "the spring overshoots: {progress}");
         drag.record_queued(&bounce);
 
-        let settle = start + Duration::from_millis(600);
+        let settle = start + motion.settle;
         let last = drag
-            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, settle)
+            .window_request(INSIDE, false, &motion, false, DEFAULT_ELASTICITY, settle)
             .ok_or("Should send the settled size")?;
         assert_eq!(last, shrink(start, 1., true));
         drag.record_queued(&last);
@@ -890,6 +906,7 @@ mod tests {
             drag.window_request(
                 INSIDE,
                 false,
+                &motion,
                 false,
                 DEFAULT_ELASTICITY,
                 settle + Duration::from_millis(100)
@@ -898,7 +915,7 @@ mod tests {
         );
 
         assert_eq!(
-            drag.window_request(OUTSIDE, false, false, DEFAULT_ELASTICITY, settle),
+            drag.window_request(OUTSIDE, false, &motion, false, DEFAULT_ELASTICITY, settle),
             Some(WindowRequest::Restore)
         );
 
@@ -909,10 +926,11 @@ mod tests {
     fn test_app_workspace_drag_window_request_reduced_motion_shrinks_at_once() -> Result<()> {
         // -- Setup & Fixtures
         let drag = dragging_window();
+        let motion = Tokens::default().motion.drag;
         let now = Instant::now();
 
         // -- Exec
-        let request = drag.window_request(INSIDE, false, true, DEFAULT_ELASTICITY, now);
+        let request = drag.window_request(INSIDE, false, &motion, true, DEFAULT_ELASTICITY, now);
 
         // -- Check
         assert_eq!(
@@ -935,12 +953,20 @@ mod tests {
             address: None,
             ..dragging_window()
         };
+        let motion = Tokens::default().motion.drag;
         let now = Instant::now();
 
         // -- Exec & Check
         for native_preview in [true, false] {
             assert_eq!(
-                drag.window_request(INSIDE, native_preview, false, DEFAULT_ELASTICITY, now),
+                drag.window_request(
+                    INSIDE,
+                    native_preview,
+                    &motion,
+                    false,
+                    DEFAULT_ELASTICITY,
+                    now
+                ),
                 None
             );
         }
@@ -964,13 +990,12 @@ mod tests {
 
         // -- Exec & Check
         for preferences in solid {
-            let tokens = Tokens {
-                preferences,
-                ..Tokens::built_in()
-            };
+            let tokens = Tokens::new(Meniscus::default(), preferences);
             assert_eq!(pane_fill(&tokens).a, 1., "{preferences:?}");
         }
-        assert!(pane_fill(&Tokens::built_in()).a <= SEE_THROUGH_TINT);
+        let see_through = Meniscus::default().frost.see_through_opacity;
+        let thin = materials::to_color(pane_fill(&Tokens::default()));
+        assert!(thin.alpha <= see_through.alpha(), "{thin}");
 
         Ok(())
     }
@@ -978,13 +1003,17 @@ mod tests {
     #[test]
     fn test_app_workspace_drag_pane_fill_needs_text_backing_for_readable_inks() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
         let (text_backing, ink, secondary) = materials::frost_palette(&tokens);
 
         // -- Exec & Check
-        // A black wallpaper is the darkest backdrop the strip can cover. Card
-        // labels use `ink`, and the titles of uncaptured windows `secondary`.
-        for ink in [ink, secondary].map(materials::to_color) {
+        // Card labels use `ink`, and the titles of uncaptured windows
+        // `secondary`. Both are the designed inks, and the backing rises to
+        // meet them.
+        let inks = [ink, secondary].map(materials::to_color);
+        assert_eq!(inks, [tokens.colors.ink, tokens.colors.ink_2]);
+        // A black wallpaper is the darkest backdrop the strip can cover.
+        for ink in inks {
             let thin = ink.contrast_ratio(over_black(pane_fill(&tokens)));
             assert!(thin < MIN_TEXT_CONTRAST, "{ink} on the pane: {thin}");
             let backed = ink.contrast_ratio(over_black(text_backing));

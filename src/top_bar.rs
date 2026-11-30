@@ -33,11 +33,6 @@ pub const BAR_HEIGHT: f32 = 36.0;
 pub const MAX_TITLE_CHARS: usize = 60;
 
 const MAX_MEDIA_CHARS: usize = 24;
-const MEDIA_SCROLL_PAUSE: Duration = Duration::from_millis(1500);
-const MEDIA_SCROLL_SPEED: f32 = 36.0;
-
-/// Corner radius of a workspace chip.
-pub const CHIP_RADIUS: f32 = 8.0;
 
 /// Height of a workspace chip. This is also the pointer hit target.
 pub const CHIP_HEIGHT: f32 = 28.0;
@@ -201,7 +196,7 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
         .id(("workspace", id.value()))
         .h(px(CHIP_HEIGHT))
         .px_2()
-        .rounded(px(CHIP_RADIUS))
+        .rounded(px(tokens.radii.chip))
         .flex()
         .items_center()
         .bg(bg)
@@ -311,13 +306,13 @@ fn media_prefix_end(label: &str) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn media_scroll_progress(elapsed: f32, scroll_seconds: f32) -> f32 {
-    ((elapsed - MEDIA_SCROLL_PAUSE.as_secs_f32()) / scroll_seconds).clamp(0.0, 1.0)
+fn media_scroll_progress(elapsed: f32, pause: Duration, scroll_seconds: f32) -> f32 {
+    ((elapsed - pause.as_secs_f32()) / scroll_seconds).clamp(0.0, 1.0)
 }
 
 fn render_media_label(
     label: String,
-    reduced_motion: bool,
+    tokens: &Tokens,
     window: &Window,
     cx: &Context<ShellApp>,
 ) -> Div {
@@ -326,7 +321,7 @@ fn render_media_label(
     let Some(prefix_end) = media_prefix_end(&label) else {
         return viewport.child(label);
     };
-    if reduced_motion {
+    if tokens.preferences().reduced_motion {
         return viewport.child(label[..prefix_end].to_owned());
     }
 
@@ -358,13 +353,14 @@ fn render_media_label(
     if distance <= px(0.0) {
         return viewport.child(label);
     }
-    let scroll_seconds = f32::from(distance) / MEDIA_SCROLL_SPEED;
-    let cycle = MEDIA_SCROLL_PAUSE + Duration::from_secs_f32(scroll_seconds);
+    let marquee = tokens.motion.marquee;
+    let scroll_seconds = f32::from(distance) / marquee.speed;
+    let cycle = marquee.pause + Duration::from_secs_f32(scroll_seconds);
     let animation = Animation::new(cycle)
         .repeat()
         .with_max_fps(30.0)
         .with_easing(move |phase| {
-            media_scroll_progress(phase * cycle.as_secs_f32(), scroll_seconds)
+            media_scroll_progress(phase * cycle.as_secs_f32(), marquee.pause, scroll_seconds)
         });
 
     viewport.w(viewport_width).flex_shrink_0().child(
@@ -449,12 +445,7 @@ fn render_status(
                             ink,
                         )),
                 )
-                .child(render_media_label(
-                    label,
-                    tokens.preferences.reduced_motion,
-                    window,
-                    cx,
-                )),
+                .child(render_media_label(label, tokens, window, cx)),
         );
     }
     if let Some(osd) = osd {
@@ -553,10 +544,11 @@ mod tests {
     #[test]
     fn test_top_bar_media_scroll_progress_holds_at_start_then_moves_linearly() -> Result<()> {
         // -- Exec & Check
-        assert_eq!(media_scroll_progress(0.0, 2.0), 0.0);
-        assert_eq!(media_scroll_progress(1.5, 2.0), 0.0);
-        assert_eq!(media_scroll_progress(2.5, 2.0), 0.5);
-        assert_eq!(media_scroll_progress(3.5, 2.0), 1.0);
+        let pause = Tokens::default().motion.marquee.pause;
+        assert_eq!(media_scroll_progress(0.0, pause, 2.0), 0.0);
+        assert_eq!(media_scroll_progress(1.5, pause, 2.0), 0.0);
+        assert_eq!(media_scroll_progress(2.5, pause, 2.0), 0.5);
+        assert_eq!(media_scroll_progress(3.5, pause, 2.0), 1.0);
 
         Ok(())
     }

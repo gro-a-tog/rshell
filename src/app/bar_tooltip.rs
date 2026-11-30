@@ -55,10 +55,9 @@ impl ShellApp {
         let x = window.mouse_position().x;
         self.bar_tooltip.target = Some(id);
         let generation = self.bar_tooltip.generation;
+        let delay = self.tokens.motion.tooltip_delay;
         cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(450))
-                .await;
+            cx.background_executor().timer(delay).await;
             cx.update(move |cx| {
                 let Some(shell) = weak.upgrade() else {
                     return;
