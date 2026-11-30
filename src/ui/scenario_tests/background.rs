@@ -130,6 +130,49 @@ fn test_ui_background_wallpaper_overscan_enlarged_image_gets_room_for_its_blende
 }
 
 #[test]
+fn test_ui_background_wallpaper_overscan_small_image_hides_the_edge_that_the_overscan_enlarges()
+-> Result<()> {
+    // -- Setup & Fixtures
+    let overscan = |fitted: f32, image: f32| {
+        f32::from(
+            wallpaper_overscan(size(px(fitted), px(fitted)), size(px(image), px(image))).width,
+        )
+    };
+
+    // -- Exec & Check
+    // The overscan draws a 16 px image over 1280 px at 1366 px, so half an
+    // image pixel is 42.7 px, and each side gets 43 px. The half pixel of
+    // the fitted image and one more would be 41 px.
+    assert_eq!(overscan(1280., 16.), 86.);
+    assert_eq!(overscan(1280., 8.), 184.);
+    assert_eq!(overscan(720., 8.), 104.);
+    // The clip shows a 2 px image from the middle of one pixel to the
+    // middle of the other.
+    assert_eq!(overscan(1280., 2.), 1280.);
+    // Each side hides half an image pixel of the image as it is drawn, at
+    // every size and on every output.
+    for fitted in [720., 1280., 2160., 3840.] {
+        for image in 2..=512_u16 {
+            let image = f32::from(image);
+            let side = overscan(fitted, image) / 2.;
+            if fitted > image {
+                let half_pixel = (fitted + 2. * side) / image / 2.;
+                assert!(side >= half_pixel, "{image} px over {fitted} px");
+            }
+        }
+    }
+    // An image of one pixel is drawn 511 times its fitted size.
+    assert_eq!(overscan(1280., 1.), 2. * 255. * 1280.);
+    // An image of 64 px or more keeps the half pixel and one more.
+    for (fitted, image) in [(1280., 64.), (720., 64.), (3840., 1920.), (1280., 640.)] {
+        let side = (fitted / image / 2_f32).ceil() + 1.;
+        assert_eq!(overscan(fitted, image), 2. * side, "{image} px");
+    }
+
+    Ok(())
+}
+
+#[test]
 fn test_ui_background_wallpaper_overscan_image_drawn_at_its_size_or_smaller_gets_none() -> Result<()>
 {
     use crate::services::wallpaper::WallpaperFit;
