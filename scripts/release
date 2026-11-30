@@ -35,14 +35,83 @@ is_newer() {
     [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
 }
 
-# Sets latest to the highest vMAJOR.MINOR.PATCH tag on the remote, without the
-# v, or to nothing when no version is released.
-read_latest_release() {
-    if ! tag_refs=$(git ls-remote --tags --refs "$remote" 'v*'); then
+# Sets releases to a "VERSION COMMIT" line for every vMAJOR.MINOR.PATCH tag on
+# the remote, lowest version first, and latest to the highest of those
+# versions. Both are empty when no version is released.
+read_releases() {
+    if ! tag_refs=$(git ls-remote --tags "$remote" 'v*'); then
         echo "error: cannot list the tags on $remote." >&2
         exit 1
     fi
-    latest=$(printf '%s\n' "$tag_refs" | sed -n 's#.*refs/tags/v##p' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+    # An annotated tag names the commit it marks on its ^{} line. A lightweight
+    # tag has no such line, because it is the commit itself.
+    releases=$(printf '%s\n' "$tag_refs" | awk '
+        {
+            version = substr($2, length("refs/tags/v") + 1)
+            if (substr(version, length(version) - 2) == "^{}") {
+                peeled[substr(version, 1, length(version) - 3)] = $1
+            } else {
+                plain[version] = $1
+            }
+        }
+        END {
+            for (version in plain) {
+                if (version ~ /^[0-9]+\.[0-9]+\.[0-9]+$/) {
+                    print version, (version in peeled ? peeled[version] : plain[version])
+                }
+            }
+        }' | sort -t ' ' -k 1,1V)
+    latest=$(printf '%s\n' "$releases" | tail -n 1 | cut -d ' ' -f 1)
+}
+
+# Versions rise along main, so this commit may publish a version that is not
+# higher than a released one only when that release already contains the
+# commit, which means its own release job ran late. Any other commit would
+# publish a version behind the one main already reached.
+refuse_version_behind_release() {
+    while read -r released commit; do
+        if [ -z "$released" ] || is_newer "$version" "$released"; then
+            continue
+        fi
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            echo "error: v$released is already released, and a shallow clone cannot show whether it contains this commit." >&2
+            echo "Fetch the whole history with git fetch --unshallow $remote, then run scripts/release again." >&2
+            exit 1
+        fi
+        if ! git cat-file -e "$commit^{commit}" 2>/dev/null &&
+            ! git fetch --quiet --no-tags "$remote" "refs/tags/v$released" </dev/null; then
+            echo "error: cannot fetch v$released from $remote." >&2
+            exit 1
+        fi
+        if ! git merge-base --is-ancestor "$head" "$commit"; then
+            echo "error: Cargo.toml has $version, but v$released is already released and does not contain this commit ($(printf '%.7s' "$head"))." >&2
+            echo "Set a version higher than $latest in Cargo.toml as AGENTS.md describes, run cargo update -p rshell --offline, and land that on main. Its release carries this commit too." >&2
+            exit 1
+        fi
+    done <<RELEASES
+$releases
+RELEASES
+}
+
+# Another release job can publish a higher version after this one listed the
+# tags and before it created its page, and that page then loses Latest to this
+# one. So list the tags again once the page exists, and give Latest to the
+# highest released version that has a page. A version whose page is still
+# missing takes Latest when its own job creates the page.
+hand_latest_to_higher_release() {
+    marked=$version
+    while read_releases && is_newer "$latest" "$marked"; do
+        if higher_page=$(gh api "repos/$repo/releases/tags/v$latest" --jq .html_url 2>&1); then
+            gh release edit "v$latest" --repo "$repo" --latest
+            echo "v$latest was released meanwhile, so it is marked Latest instead of v$marked."
+            marked=$latest
+        elif printf '%s\n' "$higher_page" | grep -q 'HTTP 404'; then
+            return 0
+        else
+            echo "error: cannot check the v$latest release page on $repo: $higher_page" >&2
+            exit 1
+        fi
+    done
 }
 
 # Sets main_commit to the tip of main on the remote and fetches that commit if
@@ -75,7 +144,7 @@ fi
 tag="v$version"
 
 if [ "$mode" = check ]; then
-    read_latest_release
+    read_releases
     if [ -n "$latest" ] && ! is_newer "$version" "$latest"; then
         echo "error: Cargo.toml has $version, but v$latest is already released." >&2
         echo "Set the next version in Cargo.toml as AGENTS.md describes, then run cargo update -p rshell --offline." >&2
@@ -105,22 +174,15 @@ fi
 
 remote_url=$(git remote get-url "$remote")
 repo=$(printf '%s\n' "$remote_url" | sed -e 's#^https://github.com/##' -e 's#^git@github.com:##' -e 's#\.git$##')
-if ! tag_refs=$(git ls-remote --tags "$remote" "refs/tags/$tag" "refs/tags/$tag^{}"); then
-    echo "error: cannot list the tags on $remote." >&2
-    exit 1
-fi
-# An annotated tag names the commit it marks on its ^{} line. A lightweight tag
-# has no such line, because it is the commit itself.
-remote_commit=$(printf '%s\n' "$tag_refs" | awk -v tag="refs/tags/$tag" '
-    $2 == tag "^{}" { peeled = $1 }
-    $2 == tag { plain = $1 }
-    END { print (peeled != "" ? peeled : plain) }')
+read_releases
+remote_commit=$(printf '%s\n' "$releases" | awk -v version="$version" '$1 == version { print $2 }')
 if [ -n "$remote_commit" ] && [ "$remote_commit" != "$head" ]; then
     echo "error: $tag is already released at $(printf '%.7s' "$remote_commit"). Set a new version in Cargo.toml for this release." >&2
     exit 1
 elif [ -n "$remote_commit" ]; then
     echo "$tag already marks this commit on $remote."
 else
+    refuse_version_behind_release
     local_commit=$(git rev-parse --quiet --verify "refs/tags/$tag^{commit}" || true)
     if [ -n "$local_commit" ] && [ "$local_commit" != "$head" ]; then
         echo "error: the local tag $tag marks $(printf '%.7s' "$local_commit"), not HEAD. Delete it with git tag -d $tag." >&2
@@ -139,7 +201,7 @@ if page=$(gh api "repos/$repo/releases/tags/$tag" --jq .html_url 2>&1); then
 elif printf '%s\n' "$page" | grep -q 'HTTP 404'; then
     # Releases can publish out of order, so mark this one Latest only when no
     # released version is higher.
-    read_latest_release
+    read_releases
     if [ -z "$latest" ] || ! is_newer "$latest" "$version"; then
         latest_flag=--latest
     else
@@ -149,6 +211,9 @@ elif printf '%s\n' "$page" | grep -q 'HTTP 404'; then
         echo "would publish the $tag release page on $repo with $latest_flag"
     else
         gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag "$latest_flag"
+        if [ "$latest_flag" = --latest ]; then
+            hand_latest_to_higher_release
+        fi
     fi
 else
     echo "error: cannot check the $tag release page on $repo: $page" >&2

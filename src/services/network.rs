@@ -94,7 +94,7 @@ fn wifi_strength(connection: &Connection, active: &Proxy<'_>) -> zbus::Result<u8
 pub fn watch() -> crate::Result<async_channel::Receiver<NetworkStatus>> {
     let (tx, rx) = async_channel::bounded(1);
     thread::Builder::new()
-        .name("rshell-network".into())
+        .name(crate::services::thread_name::NETWORK.into())
         .spawn(move || {
             let mut connection = None;
             let mut previous = NetworkStatus::Unavailable;

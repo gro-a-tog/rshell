@@ -35,7 +35,7 @@ impl VolumeWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<VolumeCommand>();
         let (res_tx, result_rx) = mpsc::channel::<VolumeResult>();
         std::thread::Builder::new()
-            .name("rshell-volume".into())
+            .name(crate::services::thread_name::VOLUME.into())
             .spawn(move || {
                 let mut last: Option<crate::services::volume::VolumeReading> = None;
                 loop {

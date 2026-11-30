@@ -242,7 +242,7 @@ pub fn watch_with(
     let (commands, requests) = mpsc::sync_channel(1);
     let (updates, receiver) = async_channel::unbounded();
     std::thread::Builder::new()
-        .name("rshell-default-apps".into())
+        .name(crate::services::thread_name::DEFAULT_APPS.into())
         .spawn(move || {
             while let Ok(command) = requests.recv() {
                 if updates.send_blocking(answer(&backend, command)).is_err() {

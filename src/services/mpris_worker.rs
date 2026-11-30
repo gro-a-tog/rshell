@@ -31,7 +31,7 @@ impl MediaWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<MediaCommand>();
         let (res_tx, result_rx) = mpsc::channel::<MediaResult>();
         std::thread::Builder::new()
-            .name("rshell-media".into())
+            .name(crate::services::thread_name::MEDIA.into())
             .spawn(move || {
                 loop {
                     match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {

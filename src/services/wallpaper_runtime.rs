@@ -144,7 +144,7 @@ impl WallpaperRuntime {
         let (result_tx, result_rx): ResultPair = mpsc::channel();
 
         thread::Builder::new()
-            .name("rshell-wallpaper".into())
+            .name(crate::services::thread_name::WALLPAPER.into())
             .spawn(move || {
                 while let Ok((generation, item)) = work_rx.recv() {
                     let result = match item {

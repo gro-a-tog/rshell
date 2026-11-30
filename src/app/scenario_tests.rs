@@ -942,6 +942,79 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
 }
 
 #[gpui_kit::test]
+fn test_app_diagnostics_report_failed_worker_start_is_unavailable_with_reason(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::services::diagnostics::{Availability, Worker};
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("worker-start-failed");
+        let shell = create_shell(cx, &config_path)?;
+        // Each worker with the Diagnostics row of the feature it serves.
+        let workers = [
+            (Worker::Notifications, "Notifications"),
+            (Worker::Tray, "System tray"),
+            (Worker::Launcher, "Application launcher"),
+            (Worker::Media, "Media playback"),
+            (Worker::Volume, "Volume"),
+            (Worker::Backlight, "Screen brightness"),
+            (Worker::Battery, "Battery"),
+            (Worker::Sensors, "Sensors"),
+            (Worker::Network, "Network"),
+        ];
+        let healthy = cx.read(|cx| shell.read(cx).diagnostics_report());
+        assert!(
+            !healthy
+                .features
+                .iter()
+                .any(|row| row.availability == Availability::Unavailable
+                    && row.detail.contains("could not start")),
+            "{:?}",
+            healthy.features
+        );
+
+        // -- Exec
+        // Startup passes every spawn result through `record_start`. This is
+        // the error a spawn returns when the OS refuses the thread.
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                for (worker, _) in workers {
+                    let refused = std::io::Error::other("the OS refused a thread");
+                    let started = shell
+                        .failure_history
+                        .record_start::<()>(worker, Err(refused.into()));
+                    assert_eq!(started, None);
+                }
+            })
+        });
+
+        // -- Check
+        let report = cx.read(|cx| shell.read(cx).diagnostics_report());
+        let dishonest: Vec<_> = workers
+            .iter()
+            .map(|(_, feature)| {
+                let row = report.features.iter().find(|row| row.name == *feature);
+                (feature, row)
+            })
+            .filter(|(_, row)| {
+                !row.is_some_and(|row| {
+                    row.availability == Availability::Unavailable
+                        && row
+                            .detail
+                            .ends_with("could not start: the OS refused a thread")
+                })
+            })
+            .collect();
+        assert!(dishonest.is_empty(), "{dishonest:#?}");
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
