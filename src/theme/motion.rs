@@ -42,8 +42,11 @@ pub struct Motion {
     /// The dock's edge reveal. *(new, rshell)*
     pub dock: DockMotion,
 
-    /// The pointer dwell before a bar tooltip appears, 450 ms. *(new, rshell)*
+    /// The pointer dwell before a tooltip appears, 450 ms. *(new, rshell)*
     pub tooltip_delay: Duration,
+
+    /// A tooltip fading in and rising into place. *(new)* §7
+    pub tooltip: TooltipMotion,
 
     /// The scrolling media title in the bar. *(new, rshell)*
     pub marquee: MarqueeMotion,
@@ -149,6 +152,19 @@ pub struct DockMotion {
     pub enter_timeout: Duration,
 }
 
+/// A tooltip appearing: a fade with a rise, eased with [`Motion::ease_out`].
+/// Under reduced motion it crossfades in place for [`Motion::reduced`].
+/// *(new)* §7
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct TooltipMotion {
+    /// The fade in, 90 ms, the micro duration.
+    pub fade: Duration,
+
+    /// How far the tooltip rises into place while it fades in, 4 px.
+    pub rise: f32,
+}
+
 /// The scrolling media title in the bar. *(new, rshell)*
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -207,6 +223,10 @@ impl Default for Motion {
                 enter_timeout: Duration::from_millis(750),
             },
             tooltip_delay: Duration::from_millis(450),
+            tooltip: TooltipMotion {
+                fade: Duration::from_millis(90),
+                rise: 4.,
+            },
             marquee: MarqueeMotion {
                 pause: Duration::from_millis(1500),
                 speed: 36.,

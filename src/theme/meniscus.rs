@@ -28,6 +28,7 @@ pub struct Meniscus {
     pub frost: Frost,
     pub dark_frost: DarkFrost,
     pub osd: Osd,
+    pub tooltip: Tooltip,
     pub droplet: Droplet,
     pub fallback: Fallbacks,
     pub radii: Radii,
@@ -231,6 +232,26 @@ pub struct Osd {
     pub icon_gap: f32,
 
     /// The widest the pill grows before its text ends in an ellipsis, 480.
+    pub max_width: f32,
+}
+
+/// The tooltip, a single line on dark frost next to its trigger. Its
+/// material is [`DarkFrost`], its radius [`Radii::chip`], and its motion
+/// `motion.tooltip` (§7). *(new, rshell)*
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Tooltip {
+    /// The tooltip's height, 30.
+    pub height: f32,
+
+    /// The space between the trigger's surface and the tooltip, 6, a spacing
+    /// step.
+    pub gap: f32,
+
+    /// The padding at each end of the label, 12, a spacing step.
+    pub padding: f32,
+
+    /// The widest the tooltip grows before its label ends in an ellipsis, 360.
     pub max_width: f32,
 }
 
@@ -695,6 +716,17 @@ impl Default for Osd {
             padding: 18.,
             icon_gap: 8.,
             max_width: 480.,
+        }
+    }
+}
+
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self {
+            height: 30.,
+            gap: 6.,
+            padding: 12.,
+            max_width: 360.,
         }
     }
 }
