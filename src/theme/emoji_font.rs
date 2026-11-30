@@ -21,8 +21,9 @@
 //! change.
 //!
 //! The font file is whatever its path holds, so nothing in it is trusted.
-//! `fallback_copy` returns an error for a font it cannot copy within these
-//! bounds, which a well-formed font keeps:
+//! `fallback_copy_of_file` reads only a regular file of at most
+//! `MAX_FILE_LEN` bytes, and `fallback_copy` returns an error for a font it
+//! cannot copy within these bounds, which a well-formed font keeps:
 //!
 //! - The copy is at most three times the size of the font. The tables of a
 //!   font share no bytes, so together they are no longer than the file, and
@@ -38,6 +39,12 @@
 use crate::{Error, Result};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+/// The largest font file `fallback_copy_of_file` reads: 64 MiB, six times
+/// the size of Noto Color Emoji, which is about 10 MB.
+pub const MAX_FILE_LEN: u64 = 64 << 20;
 
 /// The size of the header that starts a font file.
 const HEADER_LEN: usize = 12;
@@ -66,6 +73,36 @@ const CMAP_RANGE_LEN: usize = 12;
 const AXIS_NAME: u16 = 256;
 
 // region:    --- Fallback copy
+
+/// Returns the fallback copy of the emoji font in the file at `path`.
+///
+/// It reads only a regular file of at most [`MAX_FILE_LEN`] bytes. A
+/// directory, a pipe, and a file above that size are refused before they
+/// are opened, so none of them holds up the caller.
+pub fn fallback_copy_of_file(path: &Path) -> Result<Vec<u8>> {
+    let too_long = || {
+        let limit = MAX_FILE_LEN >> 20;
+        Error::custom(format!("{} is larger than {limit} MiB", path.display()))
+    };
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        let path = path.display();
+        return Err(Error::custom(format!("{path} is not a regular file")));
+    }
+    if metadata.len() > MAX_FILE_LEN {
+        return Err(too_long());
+    }
+
+    // The file can grow after the check, so the read stops past the limit.
+    let mut font = Vec::with_capacity(metadata.len() as usize);
+    std::fs::File::open(path)?
+        .take(MAX_FILE_LEN + 1)
+        .read_to_end(&mut font)?;
+    if font.len() as u64 > MAX_FILE_LEN {
+        return Err(too_long());
+    }
+    fallback_copy(&font)
+}
 
 /// Returns a copy of the emoji `font` that GPUI keeps as a font fallback and
 /// that cosmic-text picks for text of every weight.
@@ -425,6 +462,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::services::test_log::{Logged, logged_during};
     use crate::theme::materials::EMOJI_FONT_FAMILY;
     use gpui_kit::{FontFallbacks, FontWeight, TextRun, TextSystem, WindowTextSystem, font, px};
     use std::path::PathBuf;
@@ -452,7 +490,7 @@ mod tests {
     fn test_theme_emoji_font_fallback_copy_draws_emoji_in_colour_at_every_weight() -> Result<()> {
         // -- Setup & Fixtures
         let text_system = text_system_with_monochrome_fonts()?;
-        let font_file = FontFile::new("every-weight", &emoji_font()?)?;
+        let font_file = TempPath::new("every-weight").with_font(&emoji_font()?)?;
 
         // -- Exec
         let loaded = crate::cli::load_emoji_fallback(&text_system, &[], Some(&font_file.0));
@@ -735,6 +773,77 @@ mod tests {
         Ok(())
     }
 
+    // -- Font file on disk
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_of_file_refuses_directory() -> Result<()> {
+        // -- Setup & Fixtures
+        let directory = TempPath::new("directory");
+        std::fs::create_dir(&directory.0)?;
+
+        // -- Exec
+        let (loaded, logged) = load_logged(&directory)?;
+
+        // -- Check
+        assert!(!loaded);
+        assert_eq!(warning(&logged)?, "is not a regular file");
+
+        Ok(())
+    }
+
+    /// Nothing writes to the pipe, so opening it would never return.
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_of_file_refuses_pipe_without_opening_it() -> Result<()> {
+        // -- Setup & Fixtures
+        let pipe = TempPath::new("pipe");
+        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pipe.0, mode)?;
+
+        // -- Exec
+        let (loaded, logged) = load_logged(&pipe)?;
+
+        // -- Check
+        assert!(!loaded);
+        assert_eq!(warning(&logged)?, "is not a regular file");
+
+        Ok(())
+    }
+
+    /// A file that was read would be rejected for what it holds, which is
+    /// no font, instead of for its size.
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_of_file_refuses_oversized_file_without_reading_it()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let sparse = TempPath::new("oversized");
+        std::fs::File::create(&sparse.0)?.set_len(MAX_FILE_LEN + 1)?;
+
+        // -- Exec
+        let (loaded, logged) = load_logged(&sparse)?;
+
+        // -- Check
+        assert!(!loaded);
+        assert_eq!(warning(&logged)?, "is larger than 64 MiB");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_of_file_skips_font_it_cannot_copy() -> Result<()> {
+        // -- Setup & Fixtures
+        let font = font_with_tables_spanning_file(4094, 1 << 20)?;
+        let font_file = TempPath::new("spanning").with_font(&font)?;
+
+        // -- Exec
+        let (loaded, logged) = load_logged(&font_file)?;
+
+        // -- Check
+        assert!(!loaded);
+        assert_eq!(warning(&logged)?, "the emoji font has tables that overlap");
+
+        Ok(())
+    }
+
     // -- Test Support
 
     /// A text system with the fonts of a setup that draws emoji in
@@ -836,21 +945,54 @@ mod tests {
         Ok(copy.err().ok_or("Should reject the font")?.to_string())
     }
 
-    /// A font file in the temporary directory, removed when dropped.
-    struct FontFile(PathBuf);
+    /// Loads the emoji fallback from `path` into a text system that lacks
+    /// the family. Returns whether the family can be used, and what the
+    /// load logged.
+    fn load_logged(path: &TempPath) -> Result<(bool, Vec<Logged>)> {
+        let text_system = text_system_with_monochrome_fonts()?;
+        Ok(logged_during(|| {
+            crate::cli::load_emoji_fallback(&text_system, &[], Some(&path.0))
+        }))
+    }
 
-    impl FontFile {
-        fn new(name: &str, font: &[u8]) -> Result<Self> {
-            let file = format!("rshell-emoji-font-{name}-{}.ttf", std::process::id());
-            let path = std::env::temp_dir().join(file);
-            std::fs::write(&path, font)?;
-            Ok(Self(path))
+    /// The reason in the one warning of `logged`: what follows the path of
+    /// the font file, or all of it where it names no path.
+    fn warning(logged: &[Logged]) -> Result<&str> {
+        let [warning] = logged else {
+            return Err(format!("Should log one warning, not {logged:?}").into());
+        };
+        assert_eq!(warning.level, log::Level::Warn);
+        let reason = warning
+            .text
+            .strip_prefix("could not load the emoji font: ")
+            .ok_or("Should say that the emoji font did not load")?;
+        let temporary = std::env::temp_dir();
+        Ok(match reason.strip_prefix(&*temporary.to_string_lossy()) {
+            Some(path) => path.split_once(' ').ok_or("Should give a reason")?.1,
+            None => reason,
+        })
+    }
+
+    /// A path in the temporary directory, removed when dropped.
+    struct TempPath(PathBuf);
+
+    impl TempPath {
+        /// The path for `name`. Nothing is there until a test puts it there.
+        fn new(name: &str) -> Self {
+            let file = format!("rshell-emoji-font-{name}-{}", std::process::id());
+            Self(std::env::temp_dir().join(file))
+        }
+
+        /// Writes `font` to the path.
+        fn with_font(self, font: &[u8]) -> Result<Self> {
+            std::fs::write(&self.0, font)?;
+            Ok(self)
         }
     }
 
-    impl Drop for FontFile {
+    impl Drop for TempPath {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.0).or_else(|_| std::fs::remove_dir(&self.0));
         }
     }
 

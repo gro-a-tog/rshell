@@ -244,6 +244,10 @@ pub(super) fn launch(args: Args) -> Outcome {
 /// Only the copy draws every emoji in colour (`theme::emoji_font`). With the
 /// installed family alone, the text system picks the emoji font in its own
 /// order, after any monochrome font that has the emoji.
+///
+/// A `font_file` that cannot be copied is logged once and then counts as
+/// absent: one that is not a regular file, is larger than
+/// `theme::emoji_font::MAX_FILE_LEN`, or holds a font the copy rejects.
 pub(crate) fn load_emoji_fallback(
     text_system: &gpui_kit::TextSystem,
     installed: &[String],
@@ -258,14 +262,11 @@ pub(crate) fn load_emoji_fallback(
         }
         return installed;
     };
-    let result = std::fs::read(path)
-        .map_err(crate::Error::from)
-        .and_then(|font| theme::emoji_font::fallback_copy(&font))
-        .and_then(|font| {
-            text_system
-                .add_fonts(vec![font.into()])
-                .map_err(|error| crate::Error::custom(error.to_string()))
-        });
+    let result = theme::emoji_font::fallback_copy_of_file(path).and_then(|font| {
+        text_system
+            .add_fonts(vec![font.into()])
+            .map_err(|error| crate::Error::custom(error.to_string()))
+    });
     if let Err(error) = result {
         log::warn!("could not load the emoji font: {error}");
         return installed;
