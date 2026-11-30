@@ -18,23 +18,33 @@ scan() {
             # ends its signature.
             no_arg_new => qr/(\bconst\s+(?:unsafe\s+)?)?\bfn\s+new\s*(<(?:[^<>]|(?-1))*>)?\s*\(\s*\)(?:[^{;\[]|\[[^\]]*\])*([{;])/,
 
-            # A file-level allow, on its own or inside cfg_attr.
-            file_allow => qr/#!\s*\[\s*(?:allow\s*\(|cfg_attr\s*(\((?:[^()]|(?-1))*\)))/,
+            # A lint level set for a whole file: a file-level allow or expect,
+            # on its own or inside cfg_attr.
+            file_level_lint => qr/#!\s*\[\s*(?:(?:allow|expect)\s*\(|cfg_attr\s*(\((?:[^()]|(?-1))*\)))/,
 
             root_pub => qr/^[ \t]*pub[\s(]/m,
+
+            # An item or an inline module, and the name of a fn.
+            wiring_only => qr/^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*
+                              (fn\s+(\w+)|struct\b|enum\b|union\b|impl\b|trait\b|static\b|const\b|type\b|macro_rules!|mod\s+\w+\s*\{)/mx,
         );
 
-        # Which matches break the rule, given the capture groups.
+        # Which matches break the rule, given the file and the capture groups.
         my %breaks_rule = (
             string_result => sub { 1 },
 
             # A static initializer needs const fn new(), and a trait method
             # declaration ends in ; with no body.
-            no_arg_new => sub { !defined $_[0] && $_[2] eq "{" },
+            no_arg_new => sub { !defined $_[1] && $_[3] eq "{" },
 
-            file_allow => sub { !defined $_[0] || $_[0] =~ /\ballow\s*\(/ },
+            # A cfg_attr breaks the rule only when it sets allow or expect.
+            file_level_lint => sub { !defined $_[1] || $_[1] =~ /\b(?:allow|expect)\s*\(/ },
 
             root_pub => sub { 1 },
+
+            # main.rs and every mod.rs hold only module wiring, and fn main in
+            # src/main.rs is the one item that wiring needs.
+            wiring_only => sub { !($_[0] eq "src/main.rs" && defined $_[2] && $_[2] eq "main") },
         );
 
         my $check = shift;
@@ -49,7 +59,7 @@ scan() {
             defined $text or die "scan: cannot read $file: $!\n";
             while ($text =~ /$pattern/g) {
                 my ($start, $end, @groups) = ($-[0], $+[0], $1, $2, $3);
-                next unless $breaks_rule{$check}->(@groups);
+                next unless $breaks_rule{$check}->($file, @groups);
                 my $line = 1 + (substr($text, 0, $start) =~ tr/\n//);
                 # Show the whole lines the match touches, joined into one.
                 my $from = $start > 0 ? rindex($text, "\n", $start - 1) + 1 : 0;
@@ -87,9 +97,9 @@ if [ -n "$found" ]; then
     exit 1
 fi
 
-run_scan file_allow "$src_files"
+run_scan file_level_lint "$src_files"
 if [ -n "$found" ]; then
-    echo "error: a file-level #![allow] silences a lint for a whole file:" >&2
+    echo "error: a file-level #![allow] or #![expect] sets a lint level for a whole file:" >&2
     printf '%s\n' "$found" >&2
     echo "Put #[expect(lint, reason = \"...\")] on the narrowest item instead." >&2
     exit 1
@@ -108,6 +118,18 @@ if [ -n "$found" ]; then
     echo "error: src/main.rs declares public items, which hides dead code from forbid(dead_code):" >&2
     printf '%s\n' "$found" >&2
     echo "Keep crate-root items private: child modules still reach them through crate::." >&2
+    exit 1
+fi
+
+# src/main.rs and every mod.rs.
+wiring_files=$(printf '%s\n' "$src_files" | sed -n -e '/^src\/main\.rs$/p' -e '/\/mod\.rs$/p')
+
+run_scan wiring_only "$wiring_files"
+if [ -n "$found" ]; then
+    echo "error: src/main.rs and every mod.rs hold only module wiring, but these hold items:" >&2
+    printf '%s\n' "$found" >&2
+    echo "Keep the mod and use lines there, and fn main in src/main.rs. Move each item to a sibling" >&2
+    echo "file, and tests to a sibling mod_tests.rs declared with #[cfg(test)] and #[path]." >&2
     exit 1
 fi
 
