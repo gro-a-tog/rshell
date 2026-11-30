@@ -426,7 +426,10 @@ impl Render for Pill {
             self.left = true;
             let shell = self.shell.clone();
             let pill = window.window_handle();
-            cx.defer(move |cx| shell.update(cx, |shell, cx| shell.finish_osd(pill, cx)));
+            // GPUI updates the window once more after it has drawn this
+            // frame, so a task closes the surface once the frame is over.
+            cx.spawn(async move |_, cx| shell.update(cx, |shell, cx| shell.finish_osd(pill, cx)))
+                .detach();
         }
 
         let viewport = window.viewport_size();
