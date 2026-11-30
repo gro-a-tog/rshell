@@ -50,7 +50,7 @@ Classify each element with the questions in §1.1 before you choose a colour. In
 - **Why.** Material is Meniscus's main signal. It tells people how much to look at a thing.
 - **Do.** Put rows directly on frost, and show selection with a hug.
 - **Don't.** Stack glass on glass (§1.2).
-- **Today.** `Dock::palette` (`src/app/dock.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles.
+- **Today.** `Dock::palette` (`src/app/dock.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles. A dock revealed from the screen edge stays while the pointer is on it and hides 250 ms after the pointer has left its surface, from a tile, from the padding, or through the top edge (`Dock::set_pointer_over`).
 
 ### 1.2 Get contrast from the tint, never from the text colour
 
@@ -72,7 +72,7 @@ Frost draws the two-stage shadow (σ 16, y +12, black 20%, plus σ 3, y +2, blac
 - **Why.** Without a shadow, the system menu almost vanishes over a bright wallpaper.
 - **Do.** Draw the shadow and both rims on every frost surface.
 - **Don't.** Stand in for them with one 1 px border.
-- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. The OSD pill (`src/app/osd.rs`) draws them too: its surface starts at the bar's bottom edge and keeps 32 px at the sides and 44 px below. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) draw both rims of their material with `materials::rimmed` and no shadow, and no paper surface draws its shadow.
+- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. A panel that opens upward from the dock keeps the 44 px under its card as well, so its surface reaches over the dock's. The OSD pill (`src/app/osd.rs`) draws them too: its surface starts at the bar's bottom edge and keeps 32 px at the sides and 44 px below. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) draw both rims of their material with `materials::rimmed` and no shadow, and no paper surface draws its shadow.
 
 ### 1.4 Leave the blur to the compositor
 
@@ -266,7 +266,7 @@ A tooltip is dark frost (#2E3436 at 90%, rim white 18% plus black 35%), r 8, and
 - **Why.** Light text on dark frost measures 8.3:1 over white and 12.1:1 over black. A tooltip that outlives its trigger covers the surface the person opened.
 - **Do.** Hide a dock tooltip the moment the overview opens.
 - **Don't.** Draw the dock's tooltip inside the dock's own surface.
-- **Today.** `bar_tooltip::attach` (`src/app/bar_tooltip.rs`) gives a bar control or a dock tile a dark frost tooltip on its own `rshell-tooltip` layer surface, 6 px under the bar or over the dock and centred on its control. At most one exists. It closes on a press, when the pointer leaves its control, and when a panel, the launcher, the overview, or clipboard history opens (`ShellApp::tooltip_blocked`). The tooltips of the system menu's icon and tray rows (`shortcuts_and_tray` in `src/app/system_menu.rs`) are dark frost as well, but GPUI still draws them inside the menu's surface, through `bar_tooltip::inline`.
+- **Today.** `bar_tooltip::attach` (`src/app/bar_tooltip.rs`) gives a bar control or a dock tile a dark frost tooltip on its own `rshell-tooltip` layer surface, 6 px under the bar or over the dock and centred on its control. At most one exists. It closes on a press, when the pointer leaves its control, when its surface draws a frame without its control (`ShellApp::count_trigger`), and when a panel, the launcher, the overview, or clipboard history opens (`ShellApp::tooltip_blocked`). The tooltips of the system menu's icon and tray rows (`shortcuts_and_tray` in `src/app/system_menu.rs`) are dark frost as well, but GPUI still draws them inside the menu's surface, through `bar_tooltip::inline`.
 
 ### 5.5 Give every right-click action a visible and a keyboard path
 

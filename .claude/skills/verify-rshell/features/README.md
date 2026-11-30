@@ -51,13 +51,13 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Command socket CLI](./command-socket.md) covers `rshell ping`, `rshell settings`, and `rshell launcher` against a running shell, and the failure when no shell is running.
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
 - [Wallpaper backdrop](./wallpaper-backdrop.md) covers how opaque the bar and a panel are drawn over a dark, a mid-tone, and a pale wallpaper, with a window under them, and with xray blur.
-- [Frost depth](./frost-depth.md) covers the shadow, the rims, and the nub of the system menu, the launcher, and the notification toast, the room each surface keeps for its shadow, and a click in that room.
+- [Frost depth](./frost-depth.md) covers the shadow, the rims, and the nub of the system menu, the launcher, and the notification toast, the room each surface keeps for its shadow, a click in that room, and the shadow of a launcher opened from the dock.
 - [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Tab through the rows with the focus ring, Escape, the return of keyboard focus, and pinning.
 - [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, flipping a toggle with the pointer and with the keyboard, the focus ring on a row, a text field, and an Apply button, the Night Light sentence, Apply with its saved file, and Browse with and without a desktop portal.
 - [Clipboard history](./clipboard-history.md) covers turning the history on, its page in the system menu and its panel under the bar, Tab through the entries and the `Clear history` button with the focus ring, copying an entry, and clearing the list.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
 - [OSD pill](./osd.md) covers the feedback pill under the bar for a failed action and for a successful one, its text contrast, and the bar staying unchanged around it.
-- [Tooltips and dock](./tooltips-and-dock.md) covers the dark frost tooltip of a bar control and of a dock tile, how it closes when a surface opens, and the dock's utility glass.
+- [Tooltips and dock](./tooltips-and-dock.md) covers the dark frost tooltip of a bar control and of a dock tile, how it closes when a surface opens, the dock's utility glass, and the dock revealed from the screen edge: that it stays under the pointer and hides after the pointer leaves.
 - [Workspace drag](./workspace-drag.md) covers the workspace pane that opens while a window is dragged, the preview over a workspace card, and the drop.
 - [Tray](./tray.md) covers tray applications registering with the watcher, their icons on the bar, a stalled application, and removal.

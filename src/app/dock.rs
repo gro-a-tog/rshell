@@ -7,6 +7,7 @@ use super::bar_tooltip::{self, Edge};
 use super::*;
 use crate::theme::DockMotion;
 use gpui_kit::assets::IconName;
+use gpui_kit::{Div, Stateful};
 use std::time::Instant;
 
 /// The layer-shell namespace of the dock.
@@ -154,6 +155,7 @@ impl ShellApp {
                         shell,
                         surface,
                         edge_reveal,
+                        pointer_over: false,
                         _subscription: subscription,
                     }
                 })
@@ -197,6 +199,10 @@ struct Dock {
     /// Whether the dock was opened to be revealed from the screen edge. It
     /// decides the surface's margin and the dock's material.
     edge_reveal: bool,
+
+    /// Whether the pointer is on the surface: from its first motion there
+    /// until it leaves.
+    pointer_over: bool,
     _subscription: Subscription,
 }
 
@@ -222,6 +228,41 @@ impl Dock {
     /// The distance between the dock and the bottom edge of its output.
     fn bottom(&self) -> f32 {
         if self.edge_reveal { 0. } else { DOCK_BOTTOM }
+    }
+
+    /// Tell the dock when the pointer comes onto `surface`, its root or its
+    /// edge strip, and when it leaves. A surface that maps under a resting
+    /// pointer hears of it too: the compositor reports the pointer entering,
+    /// and GPUI passes that on as a motion.
+    fn watch_pointer(surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        bar_tooltip::on_pointer(
+            surface,
+            cx,
+            |dock, window, cx| dock.set_pointer_over(true, window, cx),
+            |dock, window, cx| dock.set_pointer_over(false, window, cx),
+        )
+    }
+
+    /// The pointer came onto the surface or left it: start or stop the wait
+    /// that reveals or hides the dock, once for each change.
+    fn set_pointer_over(&mut self, over: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.pointer_over == over {
+            return;
+        }
+        self.pointer_over = over;
+        let surface = self.surface;
+        self.shell.update(cx, |shell, _| {
+            if shell.shell_config.shell.dock_edge_reveal
+                && shell
+                    .dock_window
+                    .is_some_and(|handle| handle == window.window_handle())
+            {
+                let timing = shell.tokens.motion.dock;
+                shell
+                    .dock_reveal
+                    .hover(surface, over, Instant::now(), &timing);
+            }
+        });
     }
 
     /// The fill, ink, and rim of the dock's material. §2.1, §2.3
@@ -268,26 +309,8 @@ impl bar_tooltip::Host for Dock {
 
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = cx.listener(|dock, hovered: &bool, window, cx| {
-            dock.shell.update(cx, |shell, _| {
-                if shell.shell_config.shell.dock_edge_reveal
-                    && shell
-                        .dock_window
-                        .is_some_and(|handle| handle == window.window_handle())
-                {
-                    let timing = shell.tokens.motion.dock;
-                    shell
-                        .dock_reveal
-                        .hover(dock.surface, *hovered, Instant::now(), &timing);
-                }
-            });
-        });
         if self.surface == Surface::Edge {
-            return div()
-                .id("dock-edge")
-                .size_full()
-                .on_hover(hover)
-                .into_any_element();
+            return Self::watch_pointer(div().id("dock-edge").size_full(), cx).into_any_element();
         }
         let shell = self.shell.read(cx);
         let edge_reveal = self.edge_reveal;
@@ -409,7 +432,7 @@ impl Render for Dock {
         div()
             .id("dock")
             .size_full()
-            .when(edge_reveal, |dock| dock.on_hover(hover))
+            .when(edge_reveal, |dock| Self::watch_pointer(dock, cx))
             .child(materials::rimmed(fill, radius, rim, dock))
             .into_any_element()
     }

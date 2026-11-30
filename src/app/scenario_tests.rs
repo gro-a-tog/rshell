@@ -3034,6 +3034,159 @@ fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn test_app_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_rests(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("dock-edge-hide");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.shell_config.shell.show_launcher = true;
+                shell.shell_config.shell.dock_edge_reveal = true;
+            })
+        });
+        let timing = cx.read(|cx| shell.read(cx).tokens().motion.dock);
+        let margin = Duration::from_millis(20);
+        let shown = |cx: &mut TestAppContext| {
+            cx.read(|cx| shell.read(cx).dock_target.map(|(_, _, surface, _)| surface))
+        };
+        // The pointer dwells on the strip at the screen edge until the dock
+        // is revealed.
+        let reveal = |cx: &mut TestAppContext| -> Result<AnyWindowHandle> {
+            let edge = open_dock(cx, &shell)?;
+            assert_eq!(shown(cx), Some(dock::Surface::Edge));
+            gpui_kit::VisualTestContext::from_window(edge, cx).simulate_mouse_move(
+                gpui_kit::point(px(4.), px(1.)),
+                None,
+                gpui_kit::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            std::thread::sleep(timing.reveal_delay + margin);
+            let dock = open_dock(cx, &shell)?;
+            assert_eq!(shown(cx), Some(dock::Surface::Dock));
+            Ok(dock)
+        };
+
+        // -- Exec & Check
+        // The dock stays while the pointer rests on a tile, past the time
+        // the pointer has to reach it and past the hide delay.
+        let dock = reveal(cx)?;
+        let mut dock_cx = gpui_kit::VisualTestContext::from_window(dock, cx);
+        let tile = dock_cx
+            .debug_bounds("tooltip-trigger-dock-apps")
+            .ok_or("Should draw the Apps tile")?;
+        dock_cx.simulate_mouse_move(tile.center(), None, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        std::thread::sleep(timing.enter_timeout + margin);
+        assert_eq!(open_dock(cx, &shell)?, dock);
+        cx.update(|cx| dock.update(cx, |_, window, _| window.refresh()))?;
+        cx.run_until_parked();
+        std::thread::sleep(timing.hide_delay + margin);
+        assert_eq!(open_dock(cx, &shell)?, dock);
+        assert_eq!(shown(cx), Some(dock::Surface::Dock));
+
+        // It hides once the pointer has left its surface, wherever the
+        // pointer left from.
+        let leaves = [
+            ("a tile", tile.center()),
+            ("the padding", gpui_kit::point(px(3.), tile.center().y)),
+            ("the top edge", gpui_kit::point(tile.center().x, px(0.))),
+        ];
+        let mut dock = dock;
+        for (name, position) in leaves {
+            let mut dock_cx = gpui_kit::VisualTestContext::from_window(dock, cx);
+            dock_cx.simulate_mouse_move(position, None, gpui_kit::Modifiers::default());
+            dock_cx.simulate_event(gpui_kit::MouseExitEvent {
+                position,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            });
+            cx.run_until_parked();
+            // The dock's next frame tests hover against the place the
+            // pointer left from, and GPUI reports the dock hovered again.
+            cx.update(|cx| dock.update(cx, |_, window, _| window.refresh()))?;
+            cx.run_until_parked();
+            std::thread::sleep(timing.hide_delay + margin);
+            let edge = open_dock(cx, &shell)?;
+            assert_ne!(edge, dock, "leaving from {name} hides the dock");
+            assert_eq!(shown(cx), Some(dock::Surface::Edge), "{name}");
+            assert!(!cx.windows().contains(&dock), "{name}");
+            dock = reveal(cx)?;
+        }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_control(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("tooltip-control-gone");
+        let shell = create_shell(cx, &config_path)?;
+        // The weather is on the bar only while there is a reading.
+        let set_weather = |cx: &mut TestAppContext, shown: bool| {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.weather = shown.then(|| crate::services::weather::Reading {
+                        condition: "Clear".to_owned(),
+                        temperature: 21,
+                    });
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        set_weather(cx, true);
+        let bar = open_bar(cx, &shell)?;
+
+        // -- Exec & Check
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-weather")?;
+        let shown = shown_tooltip(cx, &shell).ok_or("Should show the weather's tooltip")?;
+        assert_eq!(bar_tooltip::drawn(shown, cx)?.label, "Lima, Clear, 21°C");
+
+        // A frame that draws the control again keeps its tooltip.
+        cx.update(|cx| shell.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        cx.update(|cx| bar.update(cx, |_, window, _| window.refresh()))?;
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), Some(shown));
+
+        // The reading goes while the pointer rests where the control was.
+        // No pointer event follows, and the bar's frame closes the tooltip.
+        set_weather(cx, false);
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert!(!cx.windows().contains(&shown));
+
+        // The control comes back under the resting pointer and goes again
+        // before the tooltip delay has passed: nothing opens.
+        set_weather(cx, true);
+        let mut bar_cx = gpui_kit::VisualTestContext::from_window(bar, cx);
+        let trigger = bar_cx
+            .debug_bounds("tooltip-trigger-weather")
+            .ok_or("Should draw the weather")?;
+        bar_cx.simulate_mouse_move(trigger.center(), None, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        set_weather(cx, false);
+        let delay = cx.read(|cx| shell.read(cx).tokens().motion.tooltip_delay);
+        cx.executor().advance_clock(delay);
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
     cx: &mut TestAppContext,
 ) {

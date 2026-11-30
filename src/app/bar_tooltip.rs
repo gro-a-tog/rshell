@@ -6,17 +6,15 @@
 //! it opens under the bar and over the dock, centred on its control. It
 //! takes no keyboard focus and no pointer input.
 //!
-//! A tooltip closes when its trigger is pressed or unhovered, and when the
-//! trigger's surface closes. It also closes the moment a panel, the
-//! launcher, the overview, or clipboard history opens, however that was
-//! opened (HIG 5.4): its view observes the shell and leaves as soon as
+//! A tooltip closes when its trigger is pressed or unhovered, when the
+//! trigger's surface closes, and when that surface draws a frame without
+//! the trigger. It also closes the moment a panel, the launcher, the
+//! overview, or clipboard history opens, however that was opened (HIG 5.4):
+//! its view observes the shell and leaves as soon as
 //! [`ShellApp::tooltip_blocked`] holds.
 //!
-//! A trigger learns that the pointer rests on it from pointer motion, not
-//! from GPUI's hover state. Once the pointer has left a surface, GPUI still
-//! tests hover against the pointer's last position there, so a trigger the
-//! pointer left through would report hover again on the surface's next
-//! frame.
+//! A trigger learns that the pointer rests on it through [`on_pointer`],
+//! from pointer motion and not from GPUI's hover state.
 //!
 //! It fades in with a short rise (design language 7), and under reduced
 //! motion it crossfades in place (6.5).
@@ -41,6 +39,10 @@ pub(super) struct Tooltips {
     /// Counts every change of the target, so a dwell that ends after the
     /// pointer has left its trigger opens nothing.
     generation: u64,
+
+    /// While the target's surface draws a frame that paints a trigger:
+    /// whether it has painted the target.
+    drawn: Option<bool>,
     window: Option<AnyWindowHandle>,
     request: Option<DeferredWindowRequest>,
 }
@@ -144,14 +146,24 @@ pub(crate) fn attach<V: Host>(
     let selector = id.clone();
     let bounds = Rc::new(Cell::new(None));
     let laid_out = bounds.clone();
-    control
+    let host = cx.weak_entity();
+    let painted = id.clone();
+    let control = control
         .debug_selector(move || format!("tooltip-trigger-{selector}"))
-        // The control's bounds, so the tooltip is centred on it. The canvas
-        // is out of the control's flow and draws nothing.
+        // The canvas is out of the control's flow and draws nothing. It
+        // takes the control's bounds, so the tooltip is centred on it, and
+        // tells the shell of every frame that paints the control.
         .child(
             canvas(
                 move |bounds, _, _| laid_out.set(Some(bounds)),
-                |_, _, _, _| {},
+                move |_, _, window, cx| {
+                    let surface = window.window_handle();
+                    let _ = host.update(cx, |host, cx| {
+                        host.update_shell(cx, |shell, cx| {
+                            shell.count_trigger(surface, &painted, cx);
+                        });
+                    });
+                },
             )
             .absolute()
             .inset_0(),
@@ -162,10 +174,13 @@ pub(crate) fn attach<V: Host>(
                 let target = (window.window_handle(), id.clone());
                 host.update_shell(cx, |shell, cx| shell.press_tooltip(target, cx));
             }
-        }))
-        .on_mouse_move(cx.listener({
+        }));
+    on_pointer(
+        control,
+        cx,
+        {
             let id = id.clone();
-            move |host, _, window, cx| {
+            move |host: &mut V, window, cx| {
                 let target = (window.window_handle(), id.clone());
                 let edge = host.edge();
                 let center = bounds
@@ -181,13 +196,33 @@ pub(crate) fn attach<V: Host>(
                     }
                 });
             }
-        }))
-        // Only the end of a hover is taken from GPUI: the pointer moved off
-        // the control, or left its surface.
-        .on_hover(cx.listener(move |host, hovered: &bool, window, cx| {
+        },
+        move |host: &mut V, window, cx| {
+            let target = (window.window_handle(), id.clone());
+            host.update_shell(cx, |shell, cx| shell.leave_tooltip(&target, cx));
+        },
+    )
+}
+
+/// Tell a view when the pointer is over `control`: `moved` runs for every
+/// motion of the pointer over the control, and `left` when the pointer has
+/// moved off it or has left its surface.
+///
+/// Only the end of a hover is taken from GPUI. Once the pointer has left a
+/// surface, GPUI still tests hover against the pointer's last position
+/// there, so a control the pointer left through reports hover again on the
+/// surface's next frame. `left` can run without a `moved` before it.
+pub(crate) fn on_pointer<V: 'static>(
+    control: Stateful<Div>,
+    cx: &Context<V>,
+    moved: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    left: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    control
+        .on_mouse_move(cx.listener(move |view, _, window, cx| moved(view, window, cx)))
+        .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
             if !*hovered {
-                let target = (window.window_handle(), id.clone());
-                host.update_shell(cx, |shell, cx| shell.leave_tooltip(&target, cx));
+                left(view, window, cx);
             }
         }))
 }
@@ -242,6 +277,7 @@ impl ShellApp {
     pub(super) fn close_tooltip(&mut self, cx: &mut Context<Self>) {
         self.tooltips.generation = self.tooltips.generation.wrapping_add(1);
         self.tooltips.target = None;
+        self.tooltips.drawn = None;
         if let Some(request) = self.tooltips.request.take() {
             request.cancel();
         }
@@ -259,6 +295,47 @@ impl ShellApp {
             .is_some_and(|(owner, _)| *owner == surface)
         {
             self.close_tooltip(cx);
+        }
+    }
+
+    /// A frame of `surface` painted the trigger `id`. A tooltip belongs to
+    /// one control, so once a frame of its trigger's surface is over without
+    /// having painted that trigger, the tooltip closes. Nothing else would
+    /// close it: GPUI ends no hover for a control that is gone.
+    ///
+    /// The triggers of a frame do the counting, so a frame that paints no
+    /// trigger at all is not counted.
+    fn count_trigger(
+        &mut self,
+        surface: AnyWindowHandle,
+        id: &SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((owner, target)) = &self.tooltips.target else {
+            return;
+        };
+        if *owner != surface {
+            return;
+        }
+        let painted = target == id;
+        match &mut self.tooltips.drawn {
+            Some(drawn) => *drawn |= painted,
+            // The first trigger of the frame: look again once the frame is
+            // over, which is when GPUI runs what the frame deferred.
+            None => {
+                self.tooltips.drawn = Some(painted);
+                let generation = self.tooltips.generation;
+                let shell = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if shell.tooltips.generation == generation
+                            && shell.tooltips.drawn.take() == Some(false)
+                        {
+                            shell.close_tooltip(cx);
+                        }
+                    });
+                });
+            }
         }
     }
 

@@ -339,11 +339,14 @@ impl PopoverPlacement {
             edge + top_inset
         };
         let card = Bounds::new(point(left, top), size(width, height));
-        // The surface ends at the control's edge, where the emerge's seed
-        // hides, so on that side the gutter is all the room the shadow gets.
+        // A card that opens downward ends its surface at the control's edge,
+        // where the emerge's seed hides, so on that side the gutter is all
+        // the room the shadow gets. A card that opens upward keeps the whole
+        // room under it, over the dock, and the emerge is cut off at the
+        // control's edge instead.
         let room = if opens_up {
             Edges {
-                bottom: top_inset,
+                bottom: shadow.bottom.max(top_inset),
                 ..shadow
             }
         } else {
@@ -643,10 +646,15 @@ impl Emerge {
         let blob = self
             .frame_outline(stage.size, tokens, progress)
             .map(|outline| {
-                outline
-                    .into_iter()
-                    .map(|vertex| vertex + stage.origin)
-                    .collect::<Vec<_>>()
+                let outline = outline.into_iter().map(|vertex| vertex + stage.origin);
+                // The surface of a panel that opens upward reaches past its
+                // control's edge, for the shadow. The blob ends at that
+                // edge, which keeps its seed hidden.
+                if self.opens_up {
+                    clip_under(outline.collect(), stage.bottom())
+                } else {
+                    outline.collect()
+                }
             });
         if self.size_limit.is_some() {
             // The compositor blurs only behind the frost: the blob while the
@@ -1047,6 +1055,26 @@ impl Outline {
     }
 }
 
+/// The part of `outline` that is not under the horizontal line `edge`.
+fn clip_under(outline: Vec<Point<Pixels>>, edge: Pixels) -> Vec<Point<Pixels>> {
+    let Some(mut previous) = outline.last().copied() else {
+        return outline;
+    };
+    let mut clipped = Vec::with_capacity(outline.len() + 2);
+    for vertex in outline {
+        let inside = vertex.y <= edge;
+        if inside != (previous.y <= edge) {
+            let crossing = (edge - previous.y) / (vertex.y - previous.y);
+            clipped.push(point(previous.x + (vertex.x - previous.x) * crossing, edge));
+        }
+        if inside {
+            clipped.push(vertex);
+        }
+        previous = vertex;
+    }
+    clipped
+}
+
 fn neck_center(x: f32, left: f32, width: f32, inset: f32) -> f32 {
     // Work in local coordinates to keep a zero-width interval valid at
     // fractional screen positions.
@@ -1070,7 +1098,7 @@ fn phase(progress: f32, start: f32, end: f32) -> f32 {
 }
 
 fn seed_top(anchor: f32, seed: f32, at_surface_edge: bool, progress: f32) -> f32 {
-    // An anchored surface ends at the button edge. Tuck the entire seed
+    // An anchored emerge ends at the button edge. Tuck the entire seed
     // behind that edge so retraction ends inside the button.
     let depth = if at_surface_edge { seed } else { seed / 2. };
     lerp(
@@ -1134,8 +1162,82 @@ mod tests {
 
         // -- Check
         assert!(popover.opens_up);
-        assert_eq!(popover.surface.bottom(), button.top());
+        assert_eq!(popover.card.bottom() + popover.top_inset, button.top());
         assert_eq!(popover.card.left() + popover.origin.x, button.center().x);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_popover_placement_new_dock_keeps_the_whole_room_for_the_shadow_under_the_card()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let output = size(px(1536.), px(864.));
+        // The Apps tile of a dock 12 px over the bottom of the output, and
+        // of a dock revealed at the bottom edge.
+        let tiles = [px(800.), px(812.)];
+
+        // -- Exec & Check
+        for top in tiles {
+            let button = Bounds::new(point(px(780.), top), size(px(44.), px(44.)));
+            let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
+            let motion = popover.motion();
+            // The card ends 12 px over the tile. The surface goes on for the
+            // 44 px of the shadow, over the dock, and has 20 px above and
+            // 32 px at each side.
+            assert_eq!(popover.card.bottom(), top - px(12.));
+            assert_eq!(popover.surface.bottom(), popover.card.bottom() + px(44.));
+            assert_eq!(
+                motion.margin(),
+                Edges {
+                    top: px(20.),
+                    right: px(32.),
+                    bottom: px(44.),
+                    left: px(32.),
+                }
+            );
+            // The emerge is still drawn in the card and the 12 px gutter
+            // that ends at the tile's edge.
+            let card = motion.card(popover.surface.size);
+            assert_eq!(card.size, popover.card.size);
+            assert_eq!(motion.stage(card).bottom(), card.bottom() + px(12.));
+        }
+        // A tile at the bottom of the output leaves the shadow the 26 px the
+        // output has under the card.
+        let button = Bounds::new(point(px(780.), px(850.)), size(px(44.), px(14.)));
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
+        assert_eq!(popover.surface.bottom(), output.height);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_clip_under_cuts_the_outline_at_the_edge() -> Result<()> {
+        // -- Setup & Fixtures
+        // A square from 10 to 30, cut at 20.
+        let square = vec![
+            point(px(10.), px(10.)),
+            point(px(30.), px(10.)),
+            point(px(30.), px(30.)),
+            point(px(10.), px(30.)),
+        ];
+
+        // -- Exec
+        let clipped = clip_under(square.clone(), px(20.));
+
+        // -- Check
+        assert_eq!(
+            clipped,
+            vec![
+                point(px(10.), px(20.)),
+                point(px(10.), px(10.)),
+                point(px(30.), px(10.)),
+                point(px(30.), px(20.)),
+            ]
+        );
+        // An outline over the edge stays whole, and one under it is gone.
+        assert_eq!(clip_under(square.clone(), px(40.)), square);
+        assert_eq!(clip_under(square, px(5.)), Vec::new());
 
         Ok(())
     }
