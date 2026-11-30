@@ -23,6 +23,27 @@ jobs:
       - name: Run scripts/check
         run: nix develop --command scripts/check
 
+      - name: Configure the binary cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE_NAME != ''
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME }}
+          skipPush: true
+      - name: Build the Nix package
+        id: nix-build
+        run: |
+          package=$(nix build .#default --no-link --no-write-lock-file --print-out-paths)
+          printf 'package=%s\n' "$package" >> "$GITHUB_OUTPUT"
+      - name: Publish the package to Cachix
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE_NAME != ''
+        env:
+          CACHIX_CACHE_NAME: ${{ vars.CACHIX_CACHE_NAME }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          RSHELL_PACKAGE: ${{ steps.nix-build.outputs.package }}
+        run: |
+          test -n "$CACHIX_AUTH_TOKEN"
+          cachix push "$CACHIX_CACHE_NAME" "$RSHELL_PACKAGE"
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: check
