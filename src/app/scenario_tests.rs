@@ -2989,6 +2989,55 @@ fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_el
 }
 
 #[gpui_kit::test]
+fn test_app_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_one(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::theme::controls::FocusShape;
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-focus-shapes");
+        let shell = create_shell(cx, &config_path)?;
+        let tokens = cx.read(|cx| shell.read(cx).tokens().clone());
+
+        // -- Exec
+        let rectangle = controls::focus_rings(FocusShape::Rectangle, &tokens);
+        let droplet = controls::focus_rings(FocusShape::Droplet, &tokens);
+        let input = controls::focus_rings(FocusShape::Input, &tokens);
+
+        // -- Check
+        // A rounded rectangle draws one ring that stands off it.
+        let [ring] = rectangle.as_slice() else {
+            return Err("a rounded rectangle should draw one ring".into());
+        };
+        assert!(ring.gap > 0. && ring.width > 0.);
+        // A droplet draws two: a softer one outside the first.
+        let [inner, halo] = droplet.as_slice() else {
+            return Err("a droplet should draw two rings".into());
+        };
+        assert!(halo.gap >= inner.gap + inner.width);
+        assert!(halo.color.a < inner.color.a);
+        assert_ne!(inner, ring);
+        // A text input draws its ring at its edge, around an accent border.
+        let [edge] = input.as_slice() else {
+            return Err("a text input should draw one ring".into());
+        };
+        assert_eq!(edge.gap, 0.);
+        assert_ne!(edge, ring);
+        // The droplet's rings reach furthest, and Settings keeps that room.
+        assert!(
+            controls::focus_room(FocusShape::Droplet, &tokens)
+                > controls::focus_room(FocusShape::Rectangle, &tokens)
+        );
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_toggle_settings_night_light_failure_shows_a_sentence_and_logs_the_raw_error(
     cx: &mut TestAppContext,
 ) {

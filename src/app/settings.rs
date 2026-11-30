@@ -1,6 +1,8 @@
 //! Settings pages and form state.
 
-use gpui_kit::{Context, Entity, IntoElement, Render, Role, Window, div, prelude::*, px};
+use gpui_kit::{
+    Context, Entity, Focusable, IntoElement, Render, Role, Window, div, prelude::*, px,
+};
 use log::warn;
 
 use super::ShellApp;
@@ -341,10 +343,15 @@ impl Render for SettingsPanel {
                 .read(cx)
                 .surface_tokens(super::system_menu::NAMESPACE, None, window);
         let (_, _, secondary) = materials::frost_palette(&tokens);
-        // The menu clips its page, and the body clips what it scrolls. The
-        // panel keeps a focus ring's reach clear of both, so the ring of a
-        // control at an edge shows whole.
-        let ring = px(tokens.focus.width + tokens.focus.gap + 1.);
+        // The body clips what it scrolls, so the panel keeps a focus ring's
+        // room around its controls. A page ends in a droplet, whose two
+        // rings reach further, so the body's clip keeps that much, and the
+        // menu's clip around the page does too.
+        let ring = px(controls::focus_room(
+            controls::FocusShape::Rectangle,
+            &tokens,
+        ));
+        let rings = px(controls::focus_room(controls::FocusShape::Droplet, &tokens));
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
@@ -364,9 +371,9 @@ impl Render for SettingsPanel {
         let on_page_default_apps = cx.listener(|panel, _, _, cx| panel.open_default_apps(cx));
 
         let body: gpui_kit::AnyElement = match self.page {
-            SettingsPage::Wallpaper => self.wallpaper_page(&tokens, cx).into_any_element(),
+            SettingsPage::Wallpaper => self.wallpaper_page(&tokens, window, cx).into_any_element(),
             SettingsPage::Appearance => self.appearance_page(&tokens, cx).into_any_element(),
-            SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
+            SettingsPage::Shell => self.shell_page(&tokens, window, cx).into_any_element(),
             SettingsPage::DefaultApps => self.default_apps.clone().into_any_element(),
         };
 
@@ -418,9 +425,9 @@ impl Render for SettingsPanel {
                     .id("settings-body")
                     .flex_1()
                     .min_h(px(0.0))
-                    .mx(-ring)
-                    .mt(-ring)
-                    .p(ring)
+                    .mx(-rings)
+                    .mt(-rings)
+                    .p(rings)
                     .overflow_y_scroll()
                     .child(body),
             )
@@ -435,6 +442,22 @@ impl Render for SettingsPanel {
                     }),
             )
     }
+}
+
+/// A text input in its paper field, which draws the input's keyboard focus:
+/// an accent border and the input's ring.
+fn text_field(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    tokens: &Tokens,
+    window: &Window,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Div {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    controls::field(focused, tokens).w_full().child(
+        gpui_kit::component::input::Input::new(state)
+            .appearance(false)
+            .w_full(),
+    )
 }
 
 /// Send the raw error of a Night Light failure to the log and to
@@ -458,6 +481,7 @@ impl SettingsPanel {
     fn wallpaper_page(
         &mut self,
         tokens: &crate::theme::Tokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (_, ink, secondary) = materials::frost_palette(tokens);
@@ -627,7 +651,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Static path:"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.static_path_state).w_full())
+                    .child(text_field(&self.static_path_state, tokens, window, cx))
                     .child(
                         materials::primary_control("apply-static", tokens)
                             .self_start()
@@ -646,10 +670,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Slideshow folder:"),
                     )
-                    .child(
-                        gpui_kit::component::input::Input::new(&self.slideshow_folder_state)
-                            .w_full(),
-                    )
+                    .child(text_field(&self.slideshow_folder_state, tokens, window, cx))
                     .child(
                         controls::ghost("browse-slideshow", tokens, ControlState::Resting)
                             .self_start()
@@ -662,7 +683,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Interval (seconds):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.interval_state).w_full())
+                    .child(text_field(&self.interval_state, tokens, window, cx))
                     .child(
                         materials::primary_control("apply-slideshow", tokens)
                             .self_start()
@@ -875,6 +896,7 @@ impl SettingsPanel {
     fn shell_page(
         &mut self,
         tokens: &crate::theme::Tokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (_, ink, secondary) = materials::frost_palette(tokens);
@@ -1131,7 +1153,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Bar output (empty means automatic):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.bar_output_state).w_full())
+                    .child(text_field(&self.bar_output_state, tokens, window, cx))
                     .child(output_buttons)
                     .child(
                         div()
@@ -1160,7 +1182,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Dock items (1-20):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.dock_limit_state).w_full()),
+                    .child(text_field(&self.dock_limit_state, tokens, window, cx)),
             )
             .child(toggle_row(
                 "Keyboard layout",

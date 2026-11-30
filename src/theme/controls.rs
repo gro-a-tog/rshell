@@ -9,7 +9,7 @@
 //! | on or off | a pill track with an accent fill and a droplet knob | [`toggle`], [`switch`] |
 //! | one of a few | a group whose chosen segment is a mini droplet | [`segmented`], [`segment`] |
 //! | selected row or tab | the hug, with a bold accent-ink label | [`ghost`] or `materials::control` in [`ControlState::Selected`] |
-//! | keyboard focus | a ring that stands off the control | [`focus_ring`] |
+//! | keyboard focus | a ring that stands off the control: one on a rounded rectangle, two on a droplet, and a ring at the edge of a text input with an accent border | [`focus_ring`], [`droplet_focus`], [`field`] |
 //! | a tool on frost | no fill until hover | [`ghost`] |
 //!
 //! A failure is not a control state. It is danger ink with an icon, drawn by
@@ -21,12 +21,12 @@
 //! focus ring, and exposes its role and state to assistive technology.
 
 use gpui_kit::{
-    BorderStyle, BoxShadow, Div, ElementId, FontWeight, Hsla, Rgba, Role, SharedString, Stateful,
-    Toggled, canvas, div, point, prelude::*, px, quad, transparent_black,
+    BorderStyle, BoxShadow, Corners, Div, ElementId, FontWeight, Hsla, Rgba, Role, SharedString,
+    Stateful, Toggled, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
 };
 
-use crate::theme::materials::{resolve_style, to_rgba};
-use crate::theme::meniscus::{Segmented, Toggle};
+use crate::theme::materials::{bar_edge, resolve_style, to_rgba};
+use crate::theme::meniscus::{DropletFocus, FocusRing, InputFocus, Segmented, Toggle};
 use crate::theme::tokens::FocusToken;
 use crate::theme::{Color, ControlState, MaterialType, Tokens};
 
@@ -51,6 +51,32 @@ const FOCUS_MARK: Hsla = Hsla {
     l: 0.5,
     a: 0.,
 };
+
+/// The shape that decides how a control draws keyboard focus. §4.2, §8
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FocusShape {
+    /// A rounded rectangle: one ring that stands off it.
+    Rectangle,
+
+    /// A droplet: two rings, the outer one softer.
+    Droplet,
+
+    /// A text input: a ring at its edge, around an accent border.
+    Input,
+}
+
+/// One ring of keyboard focus, resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    /// The ring's width in px.
+    pub width: f32,
+
+    /// The gap between the control's edge and the ring in px.
+    pub gap: f32,
+
+    /// The ring's colour: the accent at the ring's opacity.
+    pub color: Rgba,
+}
 
 /// A toggle's resolved look.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +143,69 @@ pub fn segment_style(chosen: bool, tokens: &Tokens) -> (Rgba, Option<Rgba>, Rgba
     }
 }
 
+/// Pure resolution of the rings keyboard focus draws around a control of
+/// `shape`, the innermost first.
+///
+/// A rounded rectangle draws one ring (section 8), a droplet two (section
+/// 4.2), and a text input one with no gap, which goes with an accent border
+/// (section 8).
+pub fn focus_rings(shape: FocusShape, tokens: &Tokens) -> Vec<Ring> {
+    let resolve = |token: FocusRing| Ring {
+        width: token.width,
+        gap: token.gap,
+        color: to_rgba(tokens.accent.with_opacity(token.opacity)),
+    };
+    match shape {
+        FocusShape::Rectangle => {
+            let FocusToken {
+                ring, width, gap, ..
+            } = tokens.focus;
+            vec![Ring {
+                width,
+                gap,
+                color: to_rgba(ring),
+            }]
+        }
+        FocusShape::Droplet => {
+            let DropletFocus { ring, halo } = tokens.meniscus().droplet.focus;
+            vec![resolve(ring), resolve(halo)]
+        }
+        FocusShape::Input => {
+            let InputFocus { width, opacity } = tokens.controls.input_focus;
+            vec![resolve(FocusRing {
+                width,
+                gap: 0.,
+                opacity,
+            })]
+        }
+    }
+}
+
+/// The room keyboard focus needs around a control of `shape` in px: the
+/// reach of its outermost ring, and one pixel for that ring's soft edge.
+///
+/// A ring is drawn outside its control and takes no room in the layout. A
+/// container that clips its contents, such as a scrolling list, keeps this
+/// much padding around its controls so the ring of one at its edge shows
+/// whole.
+pub fn focus_room(shape: FocusShape, tokens: &Tokens) -> f32 {
+    reach(&focus_rings(shape, tokens)) + 1.
+}
+
+/// Move the edge at which `container` clips its contents outward by the
+/// [`focus_room`] of `shape`, without moving the contents: a negative margin
+/// that the same padding fills.
+///
+/// It is for a container whose controls reach its edge, such as a scrolling
+/// list of rows, where the rings would be cut. The container needs that much
+/// free space around it, such as its panel's padding or the gap to its
+/// neighbours, and a size that comes from its flex container, not a fixed
+/// one.
+pub fn ring_room<E: Styled>(container: E, shape: FocusShape, tokens: &Tokens) -> E {
+    let room = px(focus_room(shape, tokens));
+    container.m(-room).p(room)
+}
+
 /// Pure resolution of a toggle's track and knob.
 pub fn switch_style(on: bool, tokens: &Tokens) -> SwitchStyle {
     let Toggle {
@@ -160,39 +249,45 @@ pub fn switch_style(on: bool, tokens: &Tokens) -> SwitchStyle {
 ///
 /// `control` must be focusable and keep a 1 px edge, and `radius` is its
 /// corner radius. The ring is drawn outside the control and takes no room in
-/// the layout, so a container that clips its contents needs the ring's reach
-/// (`focus.width + focus.gap`) of padding around a control at its edge.
+/// the layout, so a container that clips its contents needs [`focus_room`]
+/// of padding around a control at its edge.
 pub fn focus_ring(control: Stateful<Div>, radius: f32, tokens: &Tokens) -> Stateful<Div> {
-    let FocusToken {
-        ring, width, gap, ..
-    } = tokens.focus;
-    let color = to_rgba(ring);
-    // An absolute child is placed inside its parent's edge.
-    let reach = px(-(width + gap + EDGE));
-    control
-        .focus_visible(|style| style.text_bg(FOCUS_MARK))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    if window.text_style().background_color == Some(FOCUS_MARK) {
-                        window.paint_quad(quad(
-                            bounds,
-                            px(radius + width + gap),
-                            transparent_black(),
-                            px(width),
-                            color,
-                            BorderStyle::default(),
-                        ));
-                    }
-                },
-            )
-            .absolute()
-            .top(reach)
-            .bottom(reach)
-            .left(reach)
-            .right(reach),
-        )
+    keyboard_focus(control, FocusShape::Rectangle, radius, tokens)
+}
+
+/// Give `control`, a droplet, its keyboard focus: a ring that stands off it
+/// and a softer ring outside that one (section 4.2).
+///
+/// It asks of `control` what [`focus_ring`] asks.
+pub fn droplet_focus(control: Stateful<Div>, radius: f32, tokens: &Tokens) -> Stateful<Div> {
+    keyboard_focus(control, FocusShape::Droplet, radius, tokens)
+}
+
+/// A text input's paper field. `focused` says whether the input inside it
+/// has the keyboard, and then the field draws an accent border and the
+/// input's ring, which starts at the field's edge (sections 7 and 8).
+///
+/// The caller adds the input, without an appearance of its own, as a child.
+pub fn field(focused: bool, tokens: &Tokens) -> Div {
+    let radius = tokens.radii.field;
+    div()
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(to_rgba(tokens.paper.background))
+        .text_color(to_rgba(tokens.paper.text))
+        .border_1()
+        .border_color(if focused {
+            to_rgba(tokens.focus.color)
+        } else {
+            bar_edge(tokens)
+        })
+        .when(focused, |field| {
+            field.child(rings(
+                focus_rings(FocusShape::Input, tokens),
+                radius,
+                |_| true,
+            ))
+        })
 }
 
 /// A ghost control: a tool or secondary action on frost, with no fill until
@@ -381,6 +476,70 @@ pub fn segment(
 
 // region:    --- Support
 
+/// Give `control` the rings of `shape`, shown only while it has keyboard
+/// focus.
+fn keyboard_focus(
+    control: Stateful<Div>,
+    shape: FocusShape,
+    radius: f32,
+    tokens: &Tokens,
+) -> Stateful<Div> {
+    control
+        .focus_visible(|style| style.text_bg(FOCUS_MARK))
+        .child(rings(focus_rings(shape, tokens), radius, |window| {
+            window.text_style().background_color == Some(FOCUS_MARK)
+        }))
+}
+
+/// How far the outermost of `rings` reaches from its control's edge in px.
+fn reach(rings: &[Ring]) -> f32 {
+    rings
+        .iter()
+        .map(|ring| ring.gap + ring.width)
+        .fold(0., f32::max)
+}
+
+/// The element that draws `rings` around its parent, a control with a 1 px
+/// edge and corners of `radius`, in the frames where `shown` holds.
+fn rings(
+    rings: Vec<Ring>,
+    radius: f32,
+    shown: impl Fn(&Window) -> bool + 'static,
+) -> impl IntoElement {
+    let outermost = reach(&rings);
+    // An absolute child is placed inside its parent's edge.
+    let outset = px(-(outermost + EDGE));
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            if !shown(window) {
+                return;
+            }
+            for ring in &rings {
+                let reach = ring.gap + ring.width;
+                let bounds = bounds.inset(px(outermost - reach));
+                // A pill's radius is larger than the control, and a quad
+                // draws sharp corners where such arcs meet.
+                let corners =
+                    Corners::all(px(radius + reach)).clamp_radii_for_quad_size(bounds.size);
+                window.paint_quad(quad(
+                    bounds,
+                    corners,
+                    transparent_black(),
+                    px(ring.width),
+                    ring.color,
+                    BorderStyle::default(),
+                ));
+            }
+        },
+    )
+    .absolute()
+    .top(outset)
+    .bottom(outset)
+    .left(outset)
+    .right(outset)
+}
+
 /// The droplet's contact shadow, the tight one that seats a knob or a mini
 /// droplet on its track. A Gaussian of σ spreads about 2σ.
 fn contact_shadow(tokens: &Tokens) -> Vec<BoxShadow> {
@@ -404,7 +563,7 @@ mod tests {
 
     use super::*;
     use crate::theme::Preferences;
-    use crate::theme::color::MIN_TEXT_CONTRAST;
+    use crate::theme::color::{MIN_TEXT_CONTRAST, Opacity};
     use crate::theme::materials::to_color;
 
     /// A fill as it shows on this surface's frost over the darkest backdrop.
@@ -481,6 +640,57 @@ mod tests {
                 assert!(ratio >= MIN_TEXT_CONTRAST, "{state:?}: {ratio:.2}");
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_focus_rings_draws_each_shape_as_meniscus_says() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let accent = |percent| to_rgba(tokens.accent.with_opacity(Opacity::from_percent(percent)));
+        let ring = |width, gap, percent| Ring {
+            width,
+            gap,
+            color: accent(percent),
+        };
+
+        // -- Exec & Check
+        // Section 8: a 2 px accent ring at 60% with a 3 px gap.
+        assert_eq!(
+            focus_rings(FocusShape::Rectangle, &tokens),
+            [ring(2., 3., 60)]
+        );
+        // Section 4.2: a 2 px ring at 65% with a 3.5 px gap, plus a softer
+        // 2 px ring at 18% with a 6 px gap.
+        assert_eq!(
+            focus_rings(FocusShape::Droplet, &tokens),
+            [ring(2., 3.5, 65), ring(2., 6., 18)]
+        );
+        // Section 8: a 3 px ring at 35%, which starts at the input's edge.
+        assert_eq!(focus_rings(FocusShape::Input, &tokens), [ring(3., 0., 35)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_focus_room_holds_the_outermost_ring() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+
+        // -- Exec & Check
+        for shape in [
+            FocusShape::Rectangle,
+            FocusShape::Droplet,
+            FocusShape::Input,
+        ] {
+            let room = focus_room(shape, &tokens);
+            for ring in focus_rings(shape, &tokens) {
+                assert!(room > ring.gap + ring.width, "{shape:?}");
+            }
+        }
+        assert_eq!(focus_room(FocusShape::Rectangle, &tokens), 6.);
+        assert_eq!(focus_room(FocusShape::Droplet, &tokens), 9.);
 
         Ok(())
     }

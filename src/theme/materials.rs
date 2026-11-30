@@ -198,6 +198,8 @@ pub fn control(
     interactive_control(id, tokens, MaterialType::Utility, state)
 }
 
+/// The droplet: the one main action of a page. Keyboard focus draws the
+/// droplet's two rings.
 pub fn primary_control(
     id: impl Into<gpui_kit::ElementId>,
     tokens: &Tokens,
@@ -247,7 +249,11 @@ fn interactive_control(
                 .hover(move |style| style.bg(hovered))
                 .active(move |style| style.bg(pressed))
         });
-    controls::focus_ring(control, radius, tokens)
+    if kind == MaterialType::Droplet {
+        controls::droplet_focus(control, radius, tokens)
+    } else {
+        controls::focus_ring(control, radius, tokens)
+    }
 }
 
 /// The bar's chrome background: ambient glass, with preference fallbacks.
@@ -264,8 +270,8 @@ pub fn bar_edge(tokens: &Tokens) -> Rgba {
     }
 }
 
-/// The accent in use, opaque: an input's focused border, and accent marks.
-/// A control's keyboard focus is [`controls::focus_ring`].
+/// The accent in use, opaque: accent marks. A control's keyboard focus is
+/// [`controls::focus_ring`], and a text input's is [`controls::field`].
 pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
