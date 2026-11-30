@@ -141,6 +141,13 @@
             VK_DRIVER_FILES = intelVulkanManifest pkgs;
             RUST_BACKTRACE = "1";
           };
+          model-check = pkgs.mkShell {
+            packages = with pkgs; [
+              jre_headless
+              tlaplus
+            ];
+            TLA2TOOLS_JAR = "${pkgs.tlaplus}/share/java/tla2tools.jar";
+          };
         }
       );
 
