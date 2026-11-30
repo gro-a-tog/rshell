@@ -1,6 +1,6 @@
 //! StatusNotifierWatcher service for the system tray.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use zbus::zvariant::{ObjectPath, OwnedValue};
@@ -242,6 +242,11 @@ impl StatusNotifier {
     }
 
     /// Scan the bus for known StatusNotifierItem services.
+    ///
+    /// The scan copies the registry keys before it calls `ListNames`, and
+    /// removes only copied keys whose bus name is missing from the reply. An
+    /// app that registers during the scan may have connected after
+    /// `ListNames`, so the scan keeps its item and leaves it to the next scan.
     pub fn scan_items(&self) {
         let Ok(proxy) = zbus::blocking::Proxy::new(
             &self.conn,
@@ -251,16 +256,20 @@ impl StatusNotifier {
         ) else {
             return;
         };
-        let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else {
-            return;
-        };
-        let mut identities: std::collections::BTreeSet<_> = self
+        let known: Vec<_> = self
             .registry
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .keys()
             .cloned()
             .collect();
+        let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else {
+            return;
+        };
+        let active: HashSet<_> = names.iter().collect();
+        let (mut identities, departed): (BTreeSet<_>, BTreeSet<_>) = known
+            .into_iter()
+            .partition(|id| active.contains(&id.bus_name));
         for name in &names {
             if name.starts_with(ITEM_PREFIX)
                 || name.starts_with("org.freedesktop.StatusNotifierItem-")
@@ -268,16 +277,16 @@ impl StatusNotifier {
                 identities.insert(TrayItemIdentity::new(name, ITEM_PATH));
             }
         }
-        let active: std::collections::HashSet<_> = names.iter().collect();
         let items: Vec<_> = identities
             .into_iter()
-            .filter(|id| active.contains(&id.bus_name))
             .filter_map(|id| {
                 read_item_with(&self.conn, &format!("{}{}", id.bus_name, id.object_path))
             })
             .collect();
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        registry.retain(|id, _| active.contains(&id.bus_name));
+        for id in &departed {
+            registry.remove(id);
+        }
         for item in items {
             registry.insert(item.identity(), item);
         }
@@ -511,7 +520,8 @@ mod dbus_tests {
 
     use super::*;
     use crate::services::tray_worker::{TrayCommand, TrayResult, TrayWorker};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -717,7 +727,135 @@ mod dbus_tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_scan_items_keeps_path_registration_during_scan() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let watcher_name = unique_watcher_name("registration_during_scan");
+        let worker = TrayWorker::spawn_with(watcher_name.clone())?;
+        assert!(matches!(
+            worker.result_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(TrayResult::Registered { owns_service: true })
+        ));
+
+        // An app the tray already shows, whose next read the test can hold.
+        let armed = Arc::new(AtomicBool::new(false));
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let slow_app = zbus::blocking::connection::Builder::session()?
+            .serve_at(
+                ITEM_PATH,
+                HeldItem {
+                    armed: armed.clone(),
+                    held: held_tx,
+                    release: Mutex::new(release_rx),
+                },
+            )?
+            .build()?;
+        register_by_path(&slow_app, &watcher_name)?;
+        wait_until_shown(&worker, &unique_identity(&slow_app)?)?;
+
+        // -- Exec
+        // The next scan reads the slow app after its ListNames, and waits.
+        armed.store(true, Ordering::SeqCst);
+        held_rx.recv_timeout(Duration::from_secs(5))?;
+        let held_at = Instant::now();
+
+        // An app that connects now is missing from that scan's ListNames.
+        let late_app = zbus::blocking::connection::Builder::session()?
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "late".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "Late Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: "late-icon".to_owned(),
+                    activate_calls: Arc::new(AtomicUsize::new(0)),
+                },
+            )?
+            .build()?;
+        register_by_path(&late_app, &watcher_name)?;
+
+        // The scan stops waiting at the 750 ms method timeout that
+        // `StatusNotifier::register` sets. A registration after that lands
+        // between scans and proves nothing.
+        let registered_after = held_at.elapsed();
+        if registered_after >= Duration::from_millis(500) {
+            return Err(format!(
+                "Should register while the scan waits, but it took {registered_after:?}"
+            )
+            .into());
+        }
+        release_tx.send(())?;
+
+        // -- Check
+        let late = unique_identity(&late_app)?;
+        wait_until_shown(&worker, &late)?;
+
+        // It stays through the next three scans. The worker publishes items
+        // only when they change, so a scan that dropped it would publish
+        // items without it.
+        let until = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let remaining = until.saturating_duration_since(Instant::now());
+            match worker.result_rx.recv_timeout(remaining) {
+                Ok(TrayResult::Items(items)) => {
+                    if !items.iter().any(|item| item.entry.identity() == late) {
+                        return Err(format!("Should keep showing {late:?}").into());
+                    }
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        drop(late_app);
+        drop(slow_app);
+
+        Ok(())
+    }
+
     // -- Test Support
+
+    /// Register the item that `app` serves at [`ITEM_PATH`] by its object
+    /// path, so the watcher files it under the app's unique bus name.
+    fn register_by_path(app: &zbus::blocking::Connection, watcher_name: &str) -> Result<()> {
+        zbus::blocking::Proxy::new(
+            app,
+            watcher_name,
+            WATCHER_PATH,
+            "org.kde.StatusNotifierWatcher",
+        )?
+        .call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,))?;
+        Ok(())
+    }
+
+    /// The identity of the item that `app` serves at [`ITEM_PATH`] and
+    /// registered by its object path.
+    fn unique_identity(app: &zbus::blocking::Connection) -> Result<TrayItemIdentity> {
+        let name = app.unique_name().ok_or("Should have a unique name")?;
+        Ok(TrayItemIdentity::new(name.as_str(), ITEM_PATH))
+    }
+
+    /// Wait until the tray worker publishes items that include `identity`.
+    fn wait_until_shown(worker: &TrayWorker, identity: &TrayItemIdentity) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match worker.result_rx.recv_timeout(remaining) {
+                Ok(TrayResult::Items(items))
+                    if items.iter().any(|item| item.entry.identity() == *identity) =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) => return Err(format!("Should show {identity:?}: {error}").into()),
+            }
+        }
+    }
 
     /// A watcher bus name that no other test or process on the bus uses.
     ///
@@ -771,6 +909,33 @@ mod dbus_tests {
 
         fn activate(&self, _x: i32, _y: i32) {
             self.activate_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A StatusNotifierItem that holds the next read of it once armed.
+    ///
+    /// The armed read sends on `held`, then waits on `release`. A scan that
+    /// makes that read stays between its `ListNames` and its registry update
+    /// until the test releases it.
+    struct HeldItem {
+        armed: Arc<AtomicBool>,
+        held: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl HeldItem {
+        #[zbus(property)]
+        fn id(&self) -> String {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                let _ = self.held.send(());
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv_timeout(Duration::from_secs(5));
+            }
+            "held".to_owned()
         }
     }
 
