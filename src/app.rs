@@ -60,6 +60,10 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
 
+/// The padding between the launcher's results list and its rows, in px. The
+/// rows' corners follow the list's by the concentric rule.
+const LAUNCHER_LIST_PADDING: f32 = 4.;
+
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
 struct BarTarget {
@@ -320,14 +324,27 @@ struct StartupSettings {
     shell: crate::services::shell_config::ShellConfig,
     wallpaper: crate::services::wallpaper::WallpaperSettings,
     clock: chrono::DateTime<chrono::Local>,
+
+    /// The token set with the `tokens.toml` overrides, or the built-in set
+    /// when the file cannot be used.
+    meniscus: crate::theme::Meniscus,
+
+    /// Why `tokens.toml` cannot be used.
+    manifest_error: Option<crate::theme::manifest::Error>,
 }
 
 impl StartupSettings {
     fn load() -> Self {
+        let (meniscus, manifest_error) = match crate::theme::manifest::load() {
+            Ok(meniscus) => (meniscus, None),
+            Err(error) => (Default::default(), Some(error)),
+        };
         Self {
             shell: crate::services::shell_config::load(),
             wallpaper: crate::services::wallpaper::load_settings(),
             clock: chrono::Local::now(),
+            meniscus,
+            manifest_error,
         }
     }
 }
@@ -377,14 +394,13 @@ impl ShellApp {
     /// background runtime.
     fn new(
         cx: &mut Context<Self>,
-        startup: StartupSettings,
+        mut startup: StartupSettings,
         session: Session,
         runtimes: StartupRuntimes,
     ) -> Self {
+        let manifest_error = startup.manifest_error.take();
         let shell_config = &startup.shell;
-        let mut tokens = Tokens::from_environment();
-        // The saved appearance settings win over the environment defaults.
-        tokens.preferences = shell_config.appearance.to_preferences();
+        let tokens = Tokens::new(startup.meniscus, shell_config.appearance.to_preferences());
         let updates = session.receiver();
 
         Self::observe_popup_closes(cx);
@@ -1115,7 +1131,14 @@ impl ShellApp {
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
 
-        Self::build_state(cx, tokens, startup, runtimes, session, preferred_output)
+        let mut shell = Self::build_state(cx, tokens, startup, runtimes, session, preferred_output);
+        if let Some(error) = manifest_error {
+            warn!("{error}; using the built-in tokens");
+            shell
+                .failure_history
+                .record("Load tokens.toml", crate::Error::from(error));
+        }
+        shell
     }
 
     /// Build the shell state on `runtimes` without starting runtime services.
@@ -1130,10 +1153,12 @@ impl ShellApp {
             shell: runtimes.shell_config.settings().clone(),
             wallpaper: runtimes.wallpaper.settings().clone(),
             clock: chrono::Local::now(),
+            meniscus: Default::default(),
+            manifest_error: None,
         };
         Self::build_state(
             cx,
-            Tokens::built_in(),
+            Tokens::default(),
             startup,
             runtimes,
             Session::disabled(),
@@ -1446,11 +1471,11 @@ impl ShellApp {
         } else if self.system_menu_window == Some(popup) {
             self.retract_system_menu(false, cx);
         } else {
-            let reduced = self.tokens.preferences.reduced_motion;
+            let timing = emerge::Timing::new(&self.tokens);
             let retracting = if self.clipboard_window == Some(popup) {
-                emerge::retract::<ClipboardHistoryWindow>(Some(popup), false, reduced, cx)
+                emerge::retract::<ClipboardHistoryWindow>(Some(popup), false, timing, cx)
             } else if self.overview_panel == Some(popup) {
-                emerge::retract::<OverviewPanel>(Some(popup), false, reduced, cx)
+                emerge::retract::<OverviewPanel>(Some(popup), false, timing, cx)
             } else {
                 false
             };
@@ -1606,7 +1631,7 @@ impl ShellApp {
                 || !emerge::retract::<ClipboardHistoryWindow>(
                     self.clipboard_window,
                     true,
-                    self.tokens.preferences.reduced_motion,
+                    emerge::Timing::new(&self.tokens),
                     cx,
                 )
             {
@@ -2417,7 +2442,7 @@ impl ShellApp {
                 if let Some(launcher) = &self.launcher_entity {
                     launcher.update(cx, |_, cx| cx.notify());
                 }
-                self.tokens.preferences = appearance.to_preferences();
+                self.tokens.set_preferences(appearance.to_preferences());
                 self.sync_wallpaper_accent();
                 if !config.shell.show_weather {
                     self.weather = None;
@@ -2587,7 +2612,7 @@ impl ShellApp {
     }
 
     fn retract_launcher(&mut self, toggle: bool, cx: &mut Context<Self>) {
-        let reduced = self.tokens.preferences.reduced_motion;
+        let timing = emerge::Timing::new(&self.tokens);
         let retracting = self
             .launcher_window
             .and_then(|window| window.downcast::<LauncherView>())
@@ -2598,9 +2623,9 @@ impl ShellApp {
                             return false;
                         }
                         if toggle {
-                            view.motion.toggle_retraction(reduced);
+                            view.motion.toggle_retraction(timing);
                         } else {
-                            view.motion.retract(reduced);
+                            view.motion.retract(timing);
                         }
                         cx.notify();
                         true
@@ -3895,8 +3920,7 @@ impl OverviewPanel {
 
 impl Render for OverviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tokens = self.shell.read(cx).tokens().clone();
-        tokens.preferences.reduced_transparency = true;
+        let tokens = self.shell.read(cx).tokens().clone();
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let content = div()
             .size_full()
@@ -4231,7 +4255,7 @@ impl Render for DiagnosticsView {
                 .flex()
                 .px_2()
                 .py_1()
-                .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
+                .rounded(px(tokens.inset_radius()))
                 .bg(
                     materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens)
                         .0,
@@ -4668,7 +4692,7 @@ impl Render for ClipboardHistoryView {
                 .id(format!("clipboard-entry-{index}"))
                 .px_2()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(tokens.inset_radius()))
                 .flex()
                 .items_center()
                 .bg(background)
@@ -4988,13 +5012,15 @@ impl gpui_kit::Render for LauncherView {
                         .px_2()
                         .min_h(px(36.))
                         .flex_shrink_0()
-                        .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+                        .rounded(px(tokens
+                            .radii
+                            .concentric(tokens.inset_radius(), LAUNCHER_LIST_PADDING)))
                         .flex()
                         .items_center()
                         .gap_2()
                         .bg(if selected { background } else { resting })
                         .border_1()
-                        .border_color(if selected || tokens.preferences.high_contrast {
+                        .border_color(if selected || tokens.preferences().high_contrast {
                             border.unwrap_or(resting)
                         } else {
                             gpui_kit::rgba(0)
@@ -5089,11 +5115,11 @@ impl gpui_kit::Render for LauncherView {
                         .flex_col()
                         .flex_1()
                         .min_h(px(0.))
-                        .rounded(px(10.))
+                        .rounded(px(tokens.inset_radius()))
                         .border_1()
                         .border_color(rim.unwrap_or_else(|| materials::bar_edge(&tokens)))
                         .bg(fill)
-                        .p_1()
+                        .p(px(LAUNCHER_LIST_PADDING))
                         .child(list),
                 )
             })

@@ -18,7 +18,7 @@ use crate::domain::{Notification, NotificationId};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::default_apps::Category;
 use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
-use crate::services::shell_config::ConfigResult;
+use crate::services::shell_config::{ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
 
 #[gpui_kit::test]
@@ -169,6 +169,63 @@ fn test_app_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppCont
             assert!(shell.settings_entity.is_none());
         });
 
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-knobs");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        let panel = cx.read(|cx| shell.read(cx).settings_entity.clone());
+        let panel = panel.ok_or("Should have the Settings panel")?;
+        let before = cx.read(|cx| shell.read(cx).tokens().clone());
+
+        // -- Exec
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.appearance.glass_opacity = Knob::Set(10);
+                panel.appearance.frost_opacity = Knob::Set(97);
+                panel.appearance.min_corner_radius = Knob::Set(9);
+                panel.apply_pending_config(cx);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result =
+                cx.update(|cx| shell.update(cx, |shell, cx| shell.poll_shell_config_result(cx)));
+            match result {
+                Some(ConfigResult::Accepted(_)) => break,
+                Some(ConfigResult::Rejected(message)) => {
+                    return Err(format!("Settings were rejected: {message}").into());
+                }
+                None if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                None => return Err("the Settings worker did not return a result".into()),
+            }
+        }
+
+        // -- Check
+        cx.read(|cx| {
+            let tokens = shell.read(cx).tokens();
+            // A floor below what the text needs is raised; one above holds.
+            assert_eq!(tokens.opacity.glass, before.opacity.glass);
+            assert_eq!(tokens.opacity.frost.percent(), 97);
+            assert_eq!(tokens.inset_radius(), 9.);
+        });
+        let saved = crate::services::shell_config::load_from_path(&config_path)?;
+        assert_eq!(saved.appearance.glass_opacity, Knob::Set(10));
+        assert_eq!(saved.appearance.frost_opacity, Knob::Set(97));
+        assert_eq!(saved.appearance.min_corner_radius, Knob::Set(9));
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -903,7 +960,7 @@ fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Tes
             let window = cx.open_window(options, |_, cx| {
                 cx.new(|_| EmptyPanel {
                     motion,
-                    tokens: Tokens::built_in(),
+                    tokens: Tokens::default(),
                 })
             })?;
             Ok(AnyWindowHandle::from(window))

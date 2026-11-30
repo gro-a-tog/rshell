@@ -1,6 +1,7 @@
 //! Bottom dock for workspaces enabled by the floating-workspace toggle.
 
 use super::*;
+use crate::theme::DockMotion;
 use gpui_kit::assets::IconName;
 use std::time::Instant;
 
@@ -8,9 +9,6 @@ const TILE_WIDTH: u32 = 44;
 const DOCK_HEIGHT: f32 = 60.;
 const DOCK_BOTTOM: f32 = 12.;
 const EDGE_HEIGHT: f32 = 3.;
-const REVEAL_DELAY: Duration = Duration::from_millis(120);
-const HIDE_DELAY: Duration = Duration::from_millis(250);
-const ENTER_TIMEOUT: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Surface {
@@ -25,18 +23,18 @@ pub(super) struct EdgeReveal {
 }
 
 impl EdgeReveal {
-    fn hover(&mut self, surface: Surface, hovered: bool, now: Instant) {
+    fn hover(&mut self, surface: Surface, hovered: bool, now: Instant, timing: &DockMotion) {
         self.deadline = match (surface, hovered) {
-            (Surface::Edge, true) => Some(now + REVEAL_DELAY),
-            (Surface::Dock, false) => Some(now + HIDE_DELAY),
+            (Surface::Edge, true) => Some(now + timing.reveal_delay),
+            (Surface::Dock, false) => Some(now + timing.hide_delay),
             _ => None,
         };
     }
 
-    fn surface(&mut self, now: Instant) -> Surface {
+    fn surface(&mut self, now: Instant, timing: &DockMotion) -> Surface {
         if self.deadline.is_some_and(|deadline| now >= deadline) {
             self.revealed = !self.revealed;
-            self.deadline = self.revealed.then_some(now + ENTER_TIMEOUT);
+            self.deadline = self.revealed.then_some(now + timing.enter_timeout);
         }
         if self.revealed {
             Surface::Dock
@@ -74,7 +72,8 @@ impl ShellApp {
             self.dock_reveal = EdgeReveal::default();
         }
         let surface = if edge_reveal {
-            self.dock_reveal.surface(Instant::now())
+            self.dock_reveal
+                .surface(Instant::now(), &self.tokens.motion.dock)
         } else {
             Surface::Dock
         };
@@ -197,9 +196,10 @@ impl Render for Dock {
                         .dock_window
                         .is_some_and(|handle| handle == window.window_handle())
                 {
+                    let timing = shell.tokens.motion.dock;
                     shell
                         .dock_reveal
-                        .hover(dock.surface, *hovered, Instant::now());
+                        .hover(dock.surface, *hovered, Instant::now(), &timing);
                 }
             });
         });
@@ -351,20 +351,27 @@ mod tests {
         // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();
+        let timing = Tokens::default().motion.dock;
 
         // -- Exec & Check
-        reveal.hover(Surface::Edge, true, now);
-        assert_eq!(reveal.surface(now), Surface::Edge);
-        reveal.hover(Surface::Edge, false, now);
-        assert_eq!(reveal.surface(now + REVEAL_DELAY), Surface::Edge);
-        reveal.hover(Surface::Edge, true, now);
-        let shown = now + REVEAL_DELAY;
-        assert_eq!(reveal.surface(shown), Surface::Dock);
-        reveal.hover(Surface::Dock, true, shown);
-        let left = shown + ENTER_TIMEOUT;
-        assert_eq!(reveal.surface(left), Surface::Dock);
-        reveal.hover(Surface::Dock, false, left);
-        assert_eq!(reveal.surface(left + HIDE_DELAY), Surface::Edge);
+        reveal.hover(Surface::Edge, true, now, &timing);
+        assert_eq!(reveal.surface(now, &timing), Surface::Edge);
+        reveal.hover(Surface::Edge, false, now, &timing);
+        assert_eq!(
+            reveal.surface(now + timing.reveal_delay, &timing),
+            Surface::Edge
+        );
+        reveal.hover(Surface::Edge, true, now, &timing);
+        let shown = now + timing.reveal_delay;
+        assert_eq!(reveal.surface(shown, &timing), Surface::Dock);
+        reveal.hover(Surface::Dock, true, shown, &timing);
+        let left = shown + timing.enter_timeout;
+        assert_eq!(reveal.surface(left, &timing), Surface::Dock);
+        reveal.hover(Surface::Dock, false, left, &timing);
+        assert_eq!(
+            reveal.surface(left + timing.hide_delay, &timing),
+            Surface::Edge
+        );
 
         Ok(())
     }
@@ -374,14 +381,18 @@ mod tests {
         // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();
+        let timing = Tokens::default().motion.dock;
 
         // -- Exec
-        reveal.hover(Surface::Edge, true, now);
+        reveal.hover(Surface::Edge, true, now, &timing);
 
         // -- Check
-        let shown = now + REVEAL_DELAY;
-        assert_eq!(reveal.surface(shown), Surface::Dock);
-        assert_eq!(reveal.surface(shown + ENTER_TIMEOUT), Surface::Edge);
+        let shown = now + timing.reveal_delay;
+        assert_eq!(reveal.surface(shown, &timing), Surface::Dock);
+        assert_eq!(
+            reveal.surface(shown + timing.enter_timeout, &timing),
+            Surface::Edge
+        );
 
         Ok(())
     }

@@ -72,6 +72,10 @@ The session-bus tests need a private D-Bus session. They can run in parallel:
 dbus-run-session -- cargo test --locked --offline -- --ignored
 ```
 
+## Appearance
+
+`~/.config/rshell/tokens.toml` overrides any Meniscus token, and the `appearance` section of `shell.json` holds the glass and frost opacity floors and the smallest corner radius. [docs/tokens.md](docs/tokens.md) lists every key.
+
 ## Optional integrations
 
 - **Night Light** requires the `gammastep.service` systemd user unit. If the unit is missing, rshell still runs and the toggle shows **Unavailable**. Configure the schedule and color temperature outside rshell. The toggle starts or stops the service for the current session. Home Manager can start it again at the next login.

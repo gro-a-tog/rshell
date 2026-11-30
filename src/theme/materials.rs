@@ -11,7 +11,8 @@
 
 use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, px};
 
-use crate::theme::{Color, ControlState, MaterialType, Shape, Tokens};
+use crate::theme::tokens::Shape;
+use crate::theme::{Color, ControlState, MaterialType, Tokens};
 
 /// The colour emoji family that UI text falls back to.
 pub const EMOJI_FONT_FAMILY: &str = "Noto Color Emoji";
@@ -59,6 +60,7 @@ pub fn to_rgba(color: Color) -> Rgba {
 }
 
 /// Convert a GPUI `Rgba` back into a theme `Color`.
+#[cfg(test)]
 pub fn to_color(rgba: Rgba) -> Color {
     Color::new(
         (rgba.r * 255.0).round() as u8,
@@ -78,76 +80,40 @@ pub(crate) fn blend_toward(base: Rgba, target: Rgba, factor: f32) -> Rgba {
     }
 }
 
-/// Resolve the resting background and text for a material under preferences.
-fn material_colors(kind: MaterialType, tokens: &Tokens) -> (Color, Color) {
-    let base = tokens.material(kind);
-    let preferences = tokens.preferences;
-    let fallbacks = tokens.fallbacks;
-
-    // Transparency is decoration. When it is not wanted, the surface becomes
-    // solid. Power saving keeps the tint and only drops the compositor blur.
-    let solid = preferences.reduced_transparency || preferences.high_contrast;
-    let background = if solid {
-        match kind {
-            MaterialType::Ambient => fallbacks.glass,
-            MaterialType::Utility => fallbacks.utility,
-            MaterialType::Frost => fallbacks.frost,
-            MaterialType::Paper | MaterialType::Droplet => base.background,
-        }
-    } else {
-        base.background
-    };
-
-    (background, base.text)
-}
-
 /// Pure resolution of a control's colors for a given interaction state and
 /// material. Returns (background, optional border, text).
+///
+/// The tokens already hold each material's fill for the preferences, solid
+/// or translucent and raised for contrast, so this only applies the state.
 pub fn resolve_style(
     state: ControlState,
     kind: MaterialType,
     tokens: &Tokens,
 ) -> (Rgba, Option<Rgba>, Rgba) {
     let base = tokens.material(kind);
-    let (background, text) = material_colors(kind, tokens);
-    let mut bg = to_rgba(background);
-    let mut border = if tokens.preferences.high_contrast {
-        let edge = if kind == MaterialType::Droplet {
+    let background = state.fill(base.background, tokens.accent);
+    let border = if state == ControlState::Focused {
+        Some(tokens.focus.color)
+    } else if tokens.preferences().high_contrast {
+        Some(if kind == MaterialType::Droplet {
             tokens.accent_ink
         } else {
             tokens.fallbacks.edge
-        };
-        Some(to_rgba(edge))
+        })
     } else {
-        base.border.map(to_rgba)
+        base.border
     };
-    let mut text = to_rgba(text);
-
-    match state {
-        ControlState::Resting => {}
-        ControlState::Hovered => {
-            bg = blend_toward(bg, to_rgba(Color::white()), 0.10);
-            bg = blend_toward(bg, to_rgba(tokens.accent), 0.04);
-        }
-        ControlState::Focused => {
-            bg = blend_toward(bg, to_rgba(tokens.focus.color), 0.10);
-            border = Some(to_rgba(tokens.focus.color));
-        }
-        ControlState::Pressed => {
-            bg = blend_toward(bg, to_rgba(Color::black()), 0.10);
-        }
-        ControlState::Disabled => {
-            bg = blend_toward(bg, to_rgba(Color::white()), 0.30);
-            text = blend_toward(text, to_rgba(Color::white()), 0.35);
-        }
-    }
-
-    (bg, border, text)
+    let text = if state == ControlState::Disabled {
+        base.text.mix(Color::white(), 0.35)
+    } else {
+        base.text
+    };
+    (to_rgba(background), border.map(to_rgba), to_rgba(text))
 }
 
 /// Border width for a material under the current preferences.
 pub fn border_width(kind: MaterialType, tokens: &Tokens) -> f32 {
-    if tokens.preferences.high_contrast {
+    if tokens.preferences().high_contrast {
         if kind == MaterialType::Droplet {
             2.0
         } else {
@@ -260,10 +226,10 @@ pub fn bar_background(tokens: &Tokens) -> Rgba {
 
 /// The bar's hairline bottom edge.
 pub fn bar_edge(tokens: &Tokens) -> Rgba {
-    if tokens.preferences.high_contrast {
+    if tokens.preferences().high_contrast {
         to_rgba(tokens.fallbacks.edge)
     } else {
-        to_rgba(Color::new(0, 0, 0, 26))
+        to_rgba(tokens.hairline)
     }
 }
 
@@ -272,37 +238,22 @@ pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
 
-/// Text for light glass over the darkest possible wallpaper.
+/// The primary and secondary inks on the bar's glass. The glass tint is
+/// raised until both read, so the inks are always the designed ones.
 pub fn bar_inks(tokens: &Tokens) -> (Rgba, Rgba) {
-    readable_glass_inks(bar_background(tokens), tokens)
-}
-
-/// Frost popup colors with enough tint for dark text against black wallpaper.
-pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
-    let (mut tint, _, _) = resolve_style(ControlState::Resting, MaterialType::Frost, tokens);
-    tint.a = tint.a.max(0.64);
-    let (ink, secondary) = readable_glass_inks(tint, tokens);
-    (tint, ink, secondary)
-}
-
-fn readable_glass_inks(tint: Rgba, tokens: &Tokens) -> (Rgba, Rgba) {
-    // Black wallpaper gives the light tint its darkest composited background.
-    let darkest_background = to_color(Rgba {
-        r: tint.r * tint.a,
-        g: tint.g * tint.a,
-        b: tint.b * tint.a,
-        a: 1.0,
-    });
-    let readable = |preferred: Color, fallback: Color| {
-        if preferred.contrast_ratio(darkest_background) >= crate::theme::MIN_TEXT_CONTRAST {
-            to_rgba(preferred)
-        } else {
-            to_rgba(fallback)
-        }
-    };
     (
-        readable(tokens.ink_glass, Color::black()),
-        readable(tokens.ink_glass_secondary, Color::from_rgb(20, 22, 23)),
+        to_rgba(tokens.colors.ink_glass),
+        to_rgba(tokens.colors.ink_glass_2),
+    )
+}
+
+/// The frost tint and its primary and secondary inks. The frost tint is
+/// raised until both inks read.
+pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
+    (
+        to_rgba(tokens.frost.background),
+        to_rgba(tokens.colors.ink),
+        to_rgba(tokens.colors.ink_2),
     )
 }
 
@@ -314,9 +265,9 @@ pub fn set_frost_backdrop(window: &mut gpui_kit::Window, tokens: &Tokens) {
 
 /// The compositor background treatment for a glass surface.
 pub fn glass_window_background(tokens: &Tokens) -> WindowBackgroundAppearance {
-    if tokens.preferences.power_saver
-        || tokens.preferences.reduced_transparency
-        || tokens.preferences.high_contrast
+    if tokens.preferences().power_saver
+        || tokens.preferences().reduced_transparency
+        || tokens.preferences().high_contrast
     {
         WindowBackgroundAppearance::Transparent
     } else {
@@ -331,24 +282,25 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
-    use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
+    use crate::theme::Preferences;
+    use crate::theme::color::MIN_TEXT_CONTRAST;
 
     #[test]
-    fn test_theme_materials_frost_palette_inks_remain_readable_over_black_wallpaper() -> Result<()>
+    fn test_theme_materials_frost_palette_keeps_the_designed_inks_readable_over_black() -> Result<()>
     {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+
         // -- Exec
-        let (tint, ink, secondary) = frost_palette(&Tokens::built_in());
+        let (tint, ink, secondary) = frost_palette(&tokens);
 
         // -- Check
         assert!(tint.a < 1.);
-        let black_backdrop = to_color(Rgba {
-            r: tint.r * tint.a,
-            g: tint.g * tint.a,
-            b: tint.b * tint.a,
-            a: 1.,
-        });
+        assert_eq!(to_color(ink), Color::from_rgb(0x2E, 0x34, 0x36));
+        assert_eq!(to_color(secondary), Color::from_rgb(0x65, 0x67, 0x69));
+        let shown = to_color(tint).over(Color::black());
         for color in [ink, secondary] {
-            assert!(to_color(color).contrast_ratio(black_backdrop) >= MIN_TEXT_CONTRAST);
+            assert!(to_color(color).contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
         }
 
         Ok(())
@@ -357,7 +309,7 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_resting_uses_base_colors() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
 
         // -- Exec
         let (bg, border, text) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
@@ -378,7 +330,7 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_focused_adds_focus_border() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
 
         // -- Exec
         let (_, border, _) = resolve_style(ControlState::Focused, MaterialType::Paper, &tokens);
@@ -392,7 +344,7 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_disabled_lightens_and_mutes_text() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
         let (rest_bg, rest_text) = {
             let (bg, _, text) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
             (bg, text)
@@ -414,7 +366,7 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_pressed_darkens_background() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
         let (rest_bg, _, _) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
 
         // -- Exec
@@ -427,14 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_materials_resolve_style_reduced_transparency_replaces_glass_with_solid_tints()
-    -> Result<()> {
+    fn test_theme_materials_resolve_style_reduced_transparency_draws_solid_fills() -> Result<()> {
         // -- Setup & Fixtures
-        let mut tokens = Tokens::built_in();
-        tokens.preferences = Preferences {
+        let mut tokens = Tokens::default();
+        tokens.set_preferences(Preferences {
             reduced_transparency: true,
             ..Preferences::default()
-        };
+        });
 
         // -- Exec
         let (ambient, _, _) = resolve_style(ControlState::Resting, MaterialType::Ambient, &tokens);
@@ -442,11 +393,13 @@ mod tests {
         let (frost, _, _) = resolve_style(ControlState::Resting, MaterialType::Frost, &tokens);
 
         // -- Check
-        assert_eq!(to_color(ambient), tokens.fallbacks.glass);
+        // Glass is lifted by its tint for #6E7274; the others read as they are.
+        assert_eq!(to_color(ambient), tokens.ambient.background);
         assert_eq!(to_color(utility), tokens.fallbacks.utility);
         assert_eq!(to_color(frost), tokens.fallbacks.frost);
-        assert_eq!(ambient.a, 1.0);
-        assert_eq!(utility.a, 1.0);
+        for fill in [ambient, utility, frost] {
+            assert_eq!(fill.a, 1.0);
+        }
 
         Ok(())
     }
@@ -455,11 +408,11 @@ mod tests {
     fn test_theme_materials_resolve_style_power_saver_keeps_tint_and_asks_for_no_blur() -> Result<()>
     {
         // -- Setup & Fixtures
-        let mut tokens = Tokens::built_in();
-        tokens.preferences = Preferences {
+        let mut tokens = Tokens::default();
+        tokens.set_preferences(Preferences {
             power_saver: true,
             ..Preferences::default()
-        };
+        });
 
         // -- Exec
         let (ambient, _, _) = resolve_style(ControlState::Resting, MaterialType::Ambient, &tokens);
@@ -481,7 +434,7 @@ mod tests {
     #[test]
     fn test_theme_materials_glass_window_background_default_asks_for_blur() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
 
         // -- Exec & Check
         assert_eq!(
@@ -495,11 +448,11 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_high_contrast_uses_dark_edge() -> Result<()> {
         // -- Setup & Fixtures
-        let mut tokens = Tokens::built_in();
-        tokens.preferences = Preferences {
+        let mut tokens = Tokens::default();
+        tokens.set_preferences(Preferences {
             high_contrast: true,
             ..Preferences::default()
-        };
+        });
 
         // -- Exec
         let (_, border, _) = resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
@@ -515,7 +468,7 @@ mod tests {
     fn test_theme_materials_resolve_style_paper_contrast_meets_minimum_in_enabled_states()
     -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
 
         // -- Exec & Check
         for state in [
@@ -537,7 +490,7 @@ mod tests {
     #[test]
     fn test_theme_materials_resolve_style_disabled_text_is_muted_but_still_present() -> Result<()> {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
         let (rest_bg, _, rest_text) =
             resolve_style(ControlState::Resting, MaterialType::Paper, &tokens);
 
@@ -555,61 +508,48 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_materials_tokens_built_in_glass_inks_meet_contrast_on_solid_fallbacks()
-    -> Result<()> {
-        // -- Exec
-        let tokens = Tokens::built_in();
-
-        // -- Check
-        // The primary glass ink carries the text on the solid fallbacks.
-        assert!(tokens.ink_glass.contrast_ratio(tokens.fallbacks.utility) >= MIN_TEXT_CONTRAST);
-        assert!(tokens.ink_glass.contrast_ratio(tokens.fallbacks.glass) >= MIN_TEXT_CONTRAST);
-        // The secondary glass ink carries the text on the glass tint itself.
-        assert!(
-            tokens
-                .ink_glass_secondary
-                .contrast_ratio(tokens.ambient.background)
-                >= MIN_TEXT_CONTRAST
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_theme_materials_bar_inks_readable_with_glass_over_black_wallpaper() -> Result<()> {
+    fn test_theme_materials_bar_inks_are_the_designed_glass_inks_and_read_over_black() -> Result<()>
+    {
         // -- Setup & Fixtures
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
         let tint = bar_background(&tokens);
         assert!(tint.a < 1.0);
-        let background = Color::from_rgb(130, 130, 129);
 
         // -- Exec
         let (primary, secondary) = bar_inks(&tokens);
 
         // -- Check
-        assert_ne!(primary, secondary);
+        assert_eq!(to_color(primary), Color::from_rgb(0x4B, 0x50, 0x52));
+        assert_eq!(to_color(secondary), Color::from_rgb(0x6E, 0x72, 0x74));
+        let shown = to_color(tint).over(Color::black());
         for ink in [primary, secondary] {
-            assert!(to_color(ink).contrast_ratio(background) >= MIN_TEXT_CONTRAST);
+            assert!(to_color(ink).contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
         }
 
         Ok(())
     }
 
     #[test]
-    fn test_theme_materials_bar_inks_fallback_secondary_stays_readable() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut tokens = Tokens::built_in();
-        tokens.preferences = Preferences {
-            reduced_transparency: true,
-            ..Preferences::default()
-        };
-
-        // -- Exec
-        let ink = to_color(bar_inks(&tokens).1);
-
-        // -- Check
-        assert!(ink.contrast_ratio(tokens.fallbacks.glass) >= MIN_TEXT_CONTRAST);
-        assert!(ink.contrast_ratio(tokens.fallbacks.utility) >= MIN_TEXT_CONTRAST);
+    fn test_theme_materials_bar_inks_read_on_every_solid_fallback() -> Result<()> {
+        // -- Exec & Check
+        for preferences in [
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        ] {
+            let tokens = Tokens::new(Default::default(), preferences);
+            let (primary, secondary) = bar_inks(&tokens);
+            let fill = to_color(bar_background(&tokens));
+            assert_eq!(fill.alpha, 255);
+            for ink in [primary, secondary] {
+                assert!(to_color(ink).contrast_ratio(fill) >= MIN_TEXT_CONTRAST);
+            }
+        }
 
         Ok(())
     }
@@ -617,7 +557,7 @@ mod tests {
     #[test]
     fn test_theme_materials_tokens_built_in_droplet_text_readable_on_accent_wash() -> Result<()> {
         // -- Exec
-        let tokens = Tokens::built_in();
+        let tokens = Tokens::default();
 
         // -- Check
         assert!(

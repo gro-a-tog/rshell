@@ -16,6 +16,10 @@ pub enum Error {
     #[from]
     HyprlandIpc(crate::services::hyprland::IpcError),
 
+    // -- Theme
+    #[from]
+    Tokens(crate::theme::manifest::Error),
+
     // -- Externals
     #[from]
     Io(std::io::Error),
