@@ -5,6 +5,7 @@ pub mod backlight;
 pub mod backlight_worker;
 pub mod battery;
 pub mod battery_worker;
+pub mod bus_name;
 pub mod clipboard_history;
 pub mod clipboard_worker;
 pub mod command_server;

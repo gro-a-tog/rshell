@@ -272,7 +272,7 @@ impl StatusNotifier {
             registry: registry.clone(),
         };
         conn.object_server().at(WATCHER_PATH, interface)?;
-        let owns_service = conn.request_name(bus_name).is_ok();
+        let owns_service = crate::services::bus_name::claim(&conn, bus_name).is_ok();
         let notifier = Self {
             conn,
             registry,
@@ -752,6 +752,41 @@ mod dbus_tests {
         assert!(listed.contains(&item_name), "watcher list: {listed:?}");
 
         drop(item_conn);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_register_second_watcher_leaves_the_name_with_the_first()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let watcher_name = unique_watcher_name("second_watcher");
+        let first = StatusNotifier::register(&watcher_name)?;
+        let client = zbus::blocking::Connection::session()?;
+        let bus = zbus::blocking::Proxy::new(
+            &client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        let owner = || bus.call::<_, _, String>("GetNameOwner", &(watcher_name.as_str(),));
+        let first_owner = owner()?;
+
+        // -- Exec
+        // A second shell starts beside the first, as a test mode does, and
+        // then exits.
+        let second = StatusNotifier::register(&watcher_name)?;
+        let second_owns = second.owns_service();
+        let owner_beside_second = owner();
+        drop(second);
+        let owner_after_second = owner();
+
+        // -- Check
+        assert!(first.owns_service());
+        assert_eq!(owner_beside_second?, first_owner);
+        assert_eq!(owner_after_second?, first_owner);
+        assert!(!second_owns, "Should refuse the name to the second watcher");
 
         Ok(())
     }
