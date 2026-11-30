@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DisplayChanges, DisplayEvent, DisplayId, Entity,
-    FocusHandle, Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Subscription,
+    FocusHandle, Focusable, IntoElement, MouseButton, PlatformDisplay, Render, Role, Subscription,
     Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell,
     prelude::*, px, size,
 };
@@ -37,7 +37,7 @@ use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
 };
-use crate::theme::{ControlState, CubicBezier, MaterialType, Tokens, materials};
+use crate::theme::{ControlState, CubicBezier, MaterialType, Tokens, controls, materials};
 
 mod backdrop;
 pub(crate) mod bar_tooltip;
@@ -72,10 +72,6 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// How long the shell waits for the compositor before it opens the bar
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
-
-/// The padding between the launcher's results list and its rows, in px. The
-/// rows' corners follow the list's by the concentric rule.
-const LAUNCHER_LIST_PADDING: f32 = 4.;
 
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -3913,6 +3909,12 @@ impl OverviewPanel {
         let (_, ink, secondary) = materials::frost_palette(tokens);
         let shell = self.shell.read(cx);
         let state = shell.state();
+        // The list clips its rows, so it keeps a focus ring's room around
+        // them. Its place in the panel stays where it was.
+        let room = px(controls::focus_room(
+            controls::FocusShape::Rectangle,
+            tokens,
+        ));
         let mut list = div()
             .id("overview-workspaces")
             .size_full()
@@ -3920,6 +3922,8 @@ impl OverviewPanel {
             .flex()
             .flex_col()
             .gap_2()
+            .pl(room)
+            .py(room)
             .pr_2();
         for workspace in state.workspaces() {
             let id = workspace.id();
@@ -3940,6 +3944,7 @@ impl OverviewPanel {
                     },
                 )
                 .aria_selected(active)
+                .aria_label(format!("Workspace {label}"))
                 .w_full()
                 .child(format!("Workspace {label}"))
                 .on_click(move |_, window, cx| {
@@ -3974,6 +3979,7 @@ impl OverviewPanel {
                         tokens,
                         ControlState::Resting,
                     )
+                    .aria_label(title.clone())
                     .w_full()
                     .text_sm()
                     .child(div().min_w(px(0.)).truncate().child(title))
@@ -4004,6 +4010,7 @@ impl OverviewPanel {
             .unwrap_or_else(|| "Window preview".into());
         let handle = self.shell.clone();
         let preview_id = self.preview.clone();
+        let panel_focus = self.focus_handle.clone();
         let preview = div()
             .flex_1()
             .min_w(px(0.))
@@ -4054,7 +4061,18 @@ impl OverviewPanel {
                     "escape" => cx.defer(move |cx| {
                         handle.update(cx, |shell, cx| shell.retract_popup(popup, cx))
                     }),
-                    "enter" => {
+                    // Tab reaches every workspace and window, as it does in
+                    // the system menu.
+                    "tab" => {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    // Enter on a control is that control's own activation.
+                    // With no control focused it goes to the previewed window.
+                    "enter" if panel_focus.is_focused(window) => {
                         if let Some(id) = preview_id.clone() {
                             cx.defer(move |cx| {
                                 handle.update(cx, |shell, cx| {
@@ -4079,7 +4097,14 @@ impl OverviewPanel {
                     .min_h(px(0.))
                     .flex()
                     .gap_3()
-                    .child(div().w(px(216.)).min_h(px(0.)).child(list))
+                    .child(
+                        div()
+                            .w(px(216.) + room)
+                            .min_h(px(0.))
+                            .ml(-room)
+                            .my(-room)
+                            .child(list),
+                    )
                     .child(preview),
             )
     }
@@ -4682,11 +4707,22 @@ impl Render for ClipboardHistoryWindow {
             .flex()
             .flex_col()
             .gap_3()
-            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                    view.request_close(cx);
-                }
-            }))
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        view.request_close(cx);
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        // Tab reaches every entry and the button, as it does
+                        // in the system menu.
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                }),
+            )
             .child(
                 div()
                     .text_color(ink)
@@ -4713,6 +4749,12 @@ pub struct ClipboardHistoryView {
     namespace: &'static str,
     selected_index: usize,
     focus_handle: FocusHandle,
+
+    /// The focus handles of the listed entries.
+    rows: RowFocus,
+
+    /// Scrolls the entry that takes the keyboard into view.
+    scroll: gpui_kit::ScrollHandle,
 
     /// Keeps the keyboard interception alive while the page is shown.
     _key_subscription: Subscription,
@@ -4752,14 +4794,21 @@ impl ClipboardHistoryView {
         let weak_view = cx.weak_entity();
         let focused = focus_handle.clone();
         let key_subscription = cx.intercept_keystrokes(move |event, window, cx| {
-            if !focused.is_focused(window) {
+            // The page takes its keys while it, an entry, or its button has
+            // the keyboard.
+            if !focused.contains_focused(window, cx) {
                 return;
             }
             let Some(key) = ClipboardKey::from_key(&event.keystroke.key) else {
                 return;
             };
+            // Enter on an entry or on the button is that control's own
+            // activation, as Space is.
+            if key == ClipboardKey::Enter && !focused.is_focused(window) {
+                return;
+            }
             let handled = weak_view
-                .update(cx, |view, cx| view.handle_key(key, cx))
+                .update(cx, |view, cx| view.handle_key(key, window, cx))
                 .unwrap_or(false);
             if handled {
                 cx.stop_propagation();
@@ -4770,13 +4819,23 @@ impl ClipboardHistoryView {
             namespace,
             selected_index: 0,
             focus_handle,
+            rows: RowFocus::default(),
+            scroll: gpui_kit::ScrollHandle::new(),
             _key_subscription: key_subscription,
         }
     }
 
-    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+    /// Select the entry `delta` entries on. The keyboard goes with the
+    /// selection when an entry has it.
+    fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let len = self.shell.read(cx).clipboard_history().len();
         self.selected_index = next_selection_index(self.selected_index, len, delta);
+        self.scroll.scroll_to_item(self.selected_index);
+        if self.rows.focused(window).is_some()
+            && let Some(handle) = self.rows.handles.get(self.selected_index)
+        {
+            handle.focus(window, cx);
+        }
     }
 
     fn copy_selected(&mut self, cx: &mut Context<Self>) {
@@ -4786,17 +4845,23 @@ impl ClipboardHistoryView {
         });
     }
 
+    /// Clear the history. The shell tells this page to draw again when it
+    /// has, so it runs after the update of the page that asked for it.
     fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.selected_index = 0;
-        self.shell.update(cx, |shell, cx| {
-            shell.clear_clipboard_history(cx);
-        });
+        let shell = self.shell.clone();
+        cx.defer(move |cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
     }
 
-    fn handle_key(&mut self, key: ClipboardKey, cx: &mut Context<Self>) -> bool {
+    fn handle_key(
+        &mut self,
+        key: ClipboardKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match key {
-            ClipboardKey::Down => self.move_selection(1, cx),
-            ClipboardKey::Up => self.move_selection(-1, cx),
+            ClipboardKey::Down => self.move_selection(1, window, cx),
+            ClipboardKey::Up => self.move_selection(-1, window, cx),
             ClipboardKey::Enter => self.copy_selected(cx),
             ClipboardKey::Clear => self.clear_history(cx),
         }
@@ -4828,18 +4893,32 @@ impl Render for ClipboardHistoryView {
             )
         };
         let (_, _, secondary) = materials::frost_palette(&tokens);
+        self.rows.resize(entries.len(), cx);
+        // The entry Tab stops on becomes the selection, so the arrow keys go
+        // on from it.
+        if let Some(row) = self.rows.focused(window)
+            && self.selected_index != row
+        {
+            self.selected_index = row;
+            self.scroll.scroll_to_item(row);
+        }
         if self.selected_index >= entries.len() {
             self.selected_index = entries.len().saturating_sub(1);
         }
 
-        let mut list = div()
+        // The list clips its entries, so it keeps a focus ring's room around
+        // them.
+        let list = div()
             .id("clipboard-history-list")
+            .role(Role::ListBox)
+            .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1();
+        let mut list = controls::ring_room(list, controls::FocusShape::Rectangle, &tokens);
         if !enabled {
             list = list.child(
                 div()
@@ -4873,16 +4952,26 @@ impl Render for ClipboardHistoryView {
                     shell.copy_clipboard_entry(index, cx);
                 });
             });
-            let mut row = div()
+            let row = div()
                 .id(format!("clipboard-entry-{index}"))
+                .debug_selector(move || format!("clipboard-entry-{index}"))
+                .track_focus(&self.rows.handles[index])
+                .role(Role::ListBoxOption)
+                .aria_label(preview.clone())
+                .aria_selected(selected)
                 .px_2()
                 .py_1()
                 .rounded(px(tokens.inset_radius()))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .bg(background)
                 .text_color(text)
                 .text_size(px(13.0))
+                // A row keeps its edge, drawn or not, so the ring stands the
+                // same distance off every row.
+                .border_1()
+                .border_color(border.unwrap_or(background))
                 .cursor_pointer()
                 .when(selected, |row| row.font_weight(gpui_kit::FontWeight::BOLD))
                 .when(!selected, |row| {
@@ -4890,20 +4979,14 @@ impl Render for ClipboardHistoryView {
                 })
                 .on_click(on_copy)
                 .child(preview.clone());
-            if let Some(border) = border {
-                row = row.border_1().border_color(border);
-            }
-            list = list.child(row);
+            list = list.child(controls::focus_ring(row, tokens.inset_radius(), &tokens));
         }
 
-        let shell_entity = self.shell.clone();
-        let on_clear = cx.listener(move |_view, _, _, cx| {
-            shell_entity.update(cx, |shell, cx| {
-                shell.clear_clipboard_history(cx);
-            });
-        });
+        let on_clear = cx.listener(|view, _, _, cx| view.clear_history(cx));
         let clear_button =
             materials::control("clear-clipboard-history", &tokens, ControlState::Resting)
+                .debug_selector(|| "clear-clipboard-history".to_owned())
+                .aria_label("Clear history")
                 .flex_shrink_0()
                 .on_click(on_clear)
                 .child("Clear history");
@@ -4960,8 +5043,36 @@ pub struct LauncherView {
     selected_id: Option<String>,
     scroll: gpui_kit::UniformListScrollHandle,
 
+    /// The focus handles of the listed rows.
+    rows: RowFocus,
+
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
+}
+
+/// A focus handle for each row of a list, so that Tab stops on a row, the
+/// row draws the focus ring, and the list's selection follows the keyboard.
+#[derive(Default)]
+struct RowFocus {
+    handles: Vec<FocusHandle>,
+}
+
+impl RowFocus {
+    /// Keep one handle for each of `len` rows.
+    fn resize(&mut self, len: usize, cx: &App) {
+        self.handles.truncate(len);
+        while self.handles.len() < len {
+            self.handles
+                .push(cx.focus_handle().tab_index(0).tab_stop(true));
+        }
+    }
+
+    /// The row that has the keyboard.
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.handles
+            .iter()
+            .position(|handle| handle.is_focused(window))
+    }
 }
 
 /// One launcher row prepared for rendering.
@@ -4973,22 +5084,42 @@ struct LauncherItem {
 }
 
 /// Keyboard actions owned by the launcher window.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum LauncherKey {
     Down,
     Up,
     Enter,
     Escape,
+
+    /// Tab, or Shift+Tab when `back`.
+    Tab {
+        back: bool,
+    },
+
+    /// A character to type. Space is not one: it activates a row.
+    Text(String),
 }
 
 impl LauncherKey {
-    fn from_key(key: &str) -> Option<Self> {
-        match key.to_ascii_lowercase().as_str() {
+    fn from_keystroke(keystroke: &gpui_kit::Keystroke) -> Option<Self> {
+        match keystroke.key.to_ascii_lowercase().as_str() {
             "down" | "arrowdown" => Some(Self::Down),
             "up" | "arrowup" => Some(Self::Up),
             "enter" | "return" => Some(Self::Enter),
             "escape" | "esc" => Some(Self::Escape),
-            _ => None,
+            "tab" => Some(Self::Tab {
+                back: keystroke.modifiers.shift,
+            }),
+            "space" => None,
+            _ => {
+                let modifiers = keystroke.modifiers;
+                let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
+                keystroke
+                    .key_char
+                    .clone()
+                    .filter(|text| plain && !text.chars().any(char::is_control))
+                    .map(Self::Text)
+            }
         }
     }
 }
@@ -5016,26 +5147,20 @@ impl LauncherView {
         cx.subscribe(
             &search,
             |view, state, _event: &gpui_kit::component::input::InputEvent, cx| {
-                view.query = state.read(cx).value().to_string();
-                view.selected_id = None;
-                view.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
-                cx.notify();
+                let query = state.read(cx).value().to_string();
+                view.set_query(query, cx);
             },
         )
         .detach();
 
         let key_subscription = {
             let weak_view = cx.weak_entity();
-            let search_focus = search.read(cx).focus_handle(cx);
             cx.intercept_keystrokes(move |event, window, cx| {
-                if !search_focus.is_focused(window) {
-                    return;
-                }
-                let Some(key) = LauncherKey::from_key(&event.keystroke.key) else {
+                let Some(key) = LauncherKey::from_keystroke(&event.keystroke) else {
                     return;
                 };
                 let handled = weak_view
-                    .update(cx, |view, cx| view.handle_key(key, cx))
+                    .update(cx, |view, cx| view.handle_key(key, window, cx))
                     .unwrap_or(false);
                 if handled {
                     cx.stop_propagation();
@@ -5050,8 +5175,33 @@ impl LauncherView {
             query: String::new(),
             selected_id: None,
             scroll: gpui_kit::UniformListScrollHandle::new(),
+            rows: RowFocus::default(),
             _key_subscription: key_subscription,
         }
+    }
+
+    /// Filter the list by `query`, and select its first row. The field also
+    /// reports focus moving to a row and back, which leaves the query as it
+    /// was and so must not move the selection.
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.selected_id = None;
+        self.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Type `text` into the query from a row, and give the query the
+    /// keyboard, so that typing filters wherever the keyboard is.
+    fn type_into_query(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.insert(text, window, cx);
+            state.value().to_string()
+        });
+        self.set_query(query, cx);
     }
 
     fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
@@ -5075,13 +5225,49 @@ impl LauncherView {
             .unwrap_or(0)
     }
 
-    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+    /// Select the row `delta` rows on. The keyboard goes with the selection
+    /// when a row has it, and stays in the query otherwise.
+    fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.matching_items(cx);
         let selection = next_selection_index(self.selected_position(&items), items.len(), delta);
-        if let Some(item) = items.get(selection) {
-            self.selected_id = Some(item.id.clone());
-            self.scroll
-                .scroll_to_item(selection, gpui_kit::ScrollStrategy::Nearest);
+        let keyboard_on_row = self.rows.focused(window).is_some();
+        self.select_row(selection, &items, keyboard_on_row, window, cx);
+    }
+
+    /// Move the keyboard to the next stop, or the one before when `back`.
+    /// The stops are the query and then every row in order, drawn or not:
+    /// the list draws only the rows in view, so the window's own tab order
+    /// would end at the last of those.
+    fn move_focus(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.matching_items(cx);
+        // Stop 0 is the query, and stop n is row n - 1.
+        let current = self.rows.focused(window).map_or(0, |row| row + 1);
+        let delta = if back { -1 } else { 1 };
+        match next_selection_index(current, items.len() + 1, delta).checked_sub(1) {
+            Some(row) => self.select_row(row, &items, true, window, cx),
+            None => self.search.update(cx, |state, cx| state.focus(window, cx)),
+        }
+    }
+
+    /// Select `row`, scroll it into view, and give it the keyboard when
+    /// `focus`.
+    fn select_row(
+        &mut self,
+        row: usize,
+        items: &[LauncherItem],
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = items.get(row) else {
+            return;
+        };
+        self.selected_id = Some(item.id.clone());
+        self.scroll
+            .scroll_to_item(row, gpui_kit::ScrollStrategy::Nearest);
+        self.rows.resize(items.len(), cx);
+        if focus && let Some(handle) = self.rows.handles.get(row) {
+            handle.focus(window, cx);
         }
     }
 
@@ -5101,12 +5287,29 @@ impl LauncherView {
         });
     }
 
-    fn handle_key(&mut self, key: LauncherKey, cx: &mut Context<Self>) -> bool {
+    /// Act on a launcher key, and say whether the launcher took it. It
+    /// takes one only while the query or a row has the keyboard.
+    fn handle_key(
+        &mut self,
+        key: LauncherKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let on_row = self.rows.focused(window).is_some();
+        if !on_row && !self.search.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
         match key {
-            LauncherKey::Down => self.move_selection(1, cx),
-            LauncherKey::Up => self.move_selection(-1, cx),
+            LauncherKey::Down => self.move_selection(1, window, cx),
+            LauncherKey::Up => self.move_selection(-1, window, cx),
+            // Enter on a row is that row's own activation, as Space is.
+            LauncherKey::Enter if on_row => return false,
             LauncherKey::Enter => self.launch_selected(cx),
             LauncherKey::Escape => self.request_close(cx),
+            LauncherKey::Tab { back } => self.move_focus(back, window, cx),
+            // The query takes its own typing.
+            LauncherKey::Text(_) if !on_row => return false,
+            LauncherKey::Text(text) => self.type_into_query(text, window, cx),
         }
         cx.notify();
         true
@@ -5128,6 +5331,12 @@ impl gpui_kit::Render for LauncherView {
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
         let total = items.len();
+        self.rows.resize(total, cx);
+        let row_focus = self.rows.handles.clone();
+        let search_focus = self.search.read(cx).focus_handle(cx);
+        // The list clips its rows, so it keeps a focus ring's room around
+        // them.
+        let room = controls::focus_room(controls::FocusShape::Rectangle, &tokens);
 
         let row_tokens = tokens.clone();
         let selection = self.selected_position(&items);
@@ -5203,15 +5412,20 @@ impl gpui_kit::Render for LauncherView {
                         None => letter_tile(),
                     };
 
-                    div()
+                    let radius = tokens.radii.concentric(tokens.inset_radius(), room);
+                    let search_focus = search_focus.clone();
+                    let row = div()
                         .id(format!("launch-{}", item.id))
+                        .debug_selector(move || format!("launcher-row-{index}"))
+                        .track_focus(&row_focus[index])
+                        .role(Role::ListBoxOption)
+                        .aria_label(item.name.clone())
+                        .aria_selected(selected)
                         .w_full()
                         .px_2()
                         .min_h(px(36.))
                         .flex_shrink_0()
-                        .rounded(px(tokens
-                            .radii
-                            .concentric(tokens.inset_radius(), LAUNCHER_LIST_PADDING)))
+                        .rounded(px(radius))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -5230,7 +5444,10 @@ impl gpui_kit::Render for LauncherView {
                             row.hover(move |style| style.bg(hover_background))
                         })
                         .on_click(on_launch)
-                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            // Pinning leaves the keyboard in the query.
+                            window.prevent_default();
+                            search_focus.focus(window, cx);
                             pin_shell.update(cx, |shell, cx| shell.toggle_dock_pin(&pin_id, cx));
                         })
                         .child(icon)
@@ -5248,14 +5465,16 @@ impl gpui_kit::Render for LauncherView {
                                     .text_color(secondary)
                                     .child("Pinned"),
                             )
-                        })
+                        });
+                    controls::focus_ring(row, radius, tokens)
                 })
                 .collect::<Vec<_>>()
         })
         .track_scroll(&self.scroll)
         .w_full()
         .flex_1()
-        .min_h(px(0.));
+        .min_h(px(0.))
+        .p(px(room));
 
         let content = div()
             .size_full()
@@ -5265,19 +5484,9 @@ impl gpui_kit::Render for LauncherView {
             .flex_col()
             .gap_3()
             .child(
-                div()
-                    .flex_shrink_0()
+                controls::field(search_focused, &tokens)
                     .min_h(px(34.))
-                    .rounded(px(10.))
-                    .bg(materials::to_rgba(tokens.paper.background))
-                    .text_color(materials::to_rgba(tokens.paper.text))
                     .shadow_sm()
-                    .border_1()
-                    .border_color(if search_focused {
-                        materials::focus_color(&tokens)
-                    } else {
-                        materials::bar_edge(&tokens)
-                    })
                     .child(
                         gpui_kit::component::input::Input::new(&self.search)
                             .appearance(false)
@@ -5304,6 +5513,8 @@ impl gpui_kit::Render for LauncherView {
                     materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens);
                 panel.child(
                     div()
+                        .id("launcher-results")
+                        .role(Role::ListBox)
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -5312,7 +5523,6 @@ impl gpui_kit::Render for LauncherView {
                         .border_1()
                         .border_color(rim.unwrap_or_else(|| materials::bar_edge(&tokens)))
                         .bg(fill)
-                        .p(px(LAUNCHER_LIST_PADDING))
                         .child(list),
                 )
             })
@@ -5350,13 +5560,33 @@ mod tests {
     }
 
     #[test]
-    fn test_app_launcher_key_from_key_normalizes() -> Result<()> {
+    fn test_app_launcher_key_from_keystroke_reads_keys_and_the_tab_direction() -> Result<()> {
+        // -- Setup & Fixtures
+        let key = |text: &'static str| -> Result<Option<LauncherKey>> {
+            let keystroke = gpui_kit::Keystroke::parse(text)?;
+            Ok(LauncherKey::from_keystroke(&keystroke))
+        };
+
         // -- Exec & Check
-        assert_eq!(LauncherKey::from_key("Down"), Some(LauncherKey::Down));
-        assert_eq!(LauncherKey::from_key("arrowup"), Some(LauncherKey::Up));
-        assert_eq!(LauncherKey::from_key("ENTER"), Some(LauncherKey::Enter));
-        assert_eq!(LauncherKey::from_key("Escape"), Some(LauncherKey::Escape));
-        assert_eq!(LauncherKey::from_key("a"), None);
+        assert_eq!(key("down")?, Some(LauncherKey::Down));
+        assert_eq!(key("up")?, Some(LauncherKey::Up));
+        assert_eq!(key("enter")?, Some(LauncherKey::Enter));
+        assert_eq!(key("escape")?, Some(LauncherKey::Escape));
+        assert_eq!(key("tab")?, Some(LauncherKey::Tab { back: false }));
+        assert_eq!(key("shift-tab")?, Some(LauncherKey::Tab { back: true }));
+        // A key types only when it carries a character, and Space never
+        // does: it activates a row.
+        assert_eq!(key("a")?, None);
+        let typed = |key: &str, text: &str| gpui_kit::Keystroke {
+            key: key.to_owned(),
+            key_char: Some(text.to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            LauncherKey::from_keystroke(&typed("a", "a")),
+            Some(LauncherKey::Text("a".to_owned()))
+        );
+        assert_eq!(LauncherKey::from_keystroke(&typed("space", " ")), None);
 
         Ok(())
     }
