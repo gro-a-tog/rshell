@@ -59,8 +59,6 @@ pub fn render(
     let chips = workspace_chips(shell);
     let (title, app_name) = focused_window(shell);
     let status = shell.status().clone();
-    let command_error = shell.command_error().cloned();
-    let osd = shell.osd_message().map(str::to_owned);
     let media = shell
         .device_state()
         .media_players()
@@ -96,15 +94,7 @@ pub fn render(
                     .show_launcher
                     .then(|| render_launcher_button(shell, &tokens, cx)),
             )
-            .child(render_status(
-                status,
-                command_error,
-                osd,
-                media,
-                &tokens,
-                window,
-                cx,
-            ))
+            .child(render_status(status, media, &tokens, window, cx))
             .child(system_menu::render_sensor_trigger(shell, &tokens, cx))
             .child(system_menu::render_trigger(shell, &tokens, cx)),
     )
@@ -156,7 +146,11 @@ fn render_workspaces(
     tokens: &Tokens,
     cx: &mut Context<ShellApp>,
 ) -> impl IntoElement {
-    let mut strip = div().flex().items_center().gap_1();
+    let mut strip = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .debug_selector(|| "bar-workspaces".to_owned());
     for chip in chips {
         strip = strip.child(render_chip(chip, tokens, cx));
     }
@@ -173,7 +167,13 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
     let (bg, border, text) = materials::resolve_style(ControlState::Resting, kind, tokens);
     let (hover_bg, _, _) = materials::resolve_style(ControlState::Hovered, kind, tokens);
     let accent = materials::focus_color(tokens);
-    let border = if chip.failed { Some(accent) } else { border };
+    // A failed request marks the chip's edge in the danger tone. The OSD
+    // pill carries the sentence, so the chip keeps its width.
+    let border = if chip.failed {
+        Some(materials::to_rgba(tokens.colors.danger))
+    } else {
+        border
+    };
     let id = chip.id;
 
     let on_click = cx.listener(move |shell, _, _, cx| {
@@ -213,14 +213,6 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
     if let Some(border) = border {
         element = element.border_1().border_color(border);
     }
-    if chip.failed {
-        element = element.child(
-            div()
-                .text_color(materials::to_rgba(tokens.accent_ink))
-                .text_size(px(BODY_SIZE))
-                .child(" failed"),
-        );
-    }
     element
 }
 
@@ -238,7 +230,8 @@ fn render_title(
         .flex()
         .items_center()
         .gap_2()
-        .overflow_hidden();
+        .overflow_hidden()
+        .debug_selector(|| "bar-title".to_owned());
     if let Some(app_name) = app_name {
         cluster = cluster.child(
             div()
@@ -370,11 +363,12 @@ fn render_media_label(
     )
 }
 
-/// Render the status cluster.
+/// Render the status cluster: the connection state and the media control.
+///
+/// Feedback never appears here. The OSD pill under the bar shows it, so the
+/// bar's layout does not change when something happens (HIG 7.1).
 fn render_status(
     status: ConnectionStatus,
-    command_error: Option<crate::Failure>,
-    osd: Option<String>,
     media: Option<(String, String, String, bool)>,
     tokens: &Tokens,
     window: &Window,
@@ -387,21 +381,14 @@ fn render_status(
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap_2();
+        .gap_2()
+        .debug_selector(|| "bar-status".to_owned());
     if let Some(label) = status.label() {
         cluster = cluster.child(
             div()
                 .text_color(secondary)
                 .text_size(px(BODY_SIZE))
                 .child(label.to_owned()),
-        );
-    }
-    if let Some(error) = command_error {
-        cluster = cluster.child(
-            div()
-                .text_color(materials::to_rgba(tokens.accent_ink))
-                .text_size(px(BODY_SIZE))
-                .child(short_error(&error.to_string())),
         );
     }
     if let Some((player, title, artist, playing)) = media {
@@ -444,25 +431,7 @@ fn render_status(
                 .child(render_media_label(label, tokens, window, cx)),
         );
     }
-    if let Some(osd) = osd {
-        cluster = cluster.child(
-            div()
-                .text_color(ink)
-                .text_size(px(BODY_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(osd),
-        );
-    }
     cluster
-}
-
-/// Keep a command error compact enough for a narrow output.
-fn short_error(error: &str) -> String {
-    const MAX_ERROR_CHARS: usize = 32;
-    if error.chars().count() <= MAX_ERROR_CHARS {
-        return error.to_owned();
-    }
-    error.chars().take(MAX_ERROR_CHARS - 1).collect::<String>() + "…"
 }
 
 /// Truncate a title to the maximum length, appending an ellipsis.
@@ -609,18 +578,6 @@ mod tests {
             seconds_until_next_minute_from_second(59),
             Duration::from_secs(1)
         );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_top_bar_short_error_is_bounded() -> Result<()> {
-        // -- Exec
-        let error = short_error(&"error ".repeat(10));
-
-        // -- Check
-        assert_eq!(error.chars().count(), 32);
-        assert!(error.ends_with('…'));
 
         Ok(())
     }

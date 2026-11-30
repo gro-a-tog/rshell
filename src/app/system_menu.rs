@@ -124,33 +124,6 @@ impl Control {
 }
 
 #[derive(Default)]
-pub(super) struct ControlFeedback {
-    volume: Option<Instant>,
-    brightness: Option<Instant>,
-}
-
-impl ControlFeedback {
-    pub fn show_volume(&mut self, now: Instant) {
-        self.volume = Some(now + OSD_DURATION);
-    }
-
-    pub fn show_brightness(&mut self, now: Instant) {
-        self.brightness = Some(now + OSD_DURATION);
-    }
-
-    pub fn expire(&mut self, now: Instant) -> bool {
-        let mut expired = false;
-        for deadline in [&mut self.volume, &mut self.brightness] {
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                *deadline = None;
-                expired = true;
-            }
-        }
-        expired
-    }
-}
-
-#[derive(Default)]
 pub(super) struct SystemScroll {
     volume: ScrollSteps,
     brightness: ScrollSteps,
@@ -314,7 +287,11 @@ impl ShellApp {
             |shell| {
                 shell.system_menu_request = None;
                 shell.system_menu_entry = None;
-                shell.osd.set("Failed to open the system menu");
+                shell.osd.fail(
+                    mishap::Mishap::Open(mishap::Surface::SystemMenu),
+                    crate::Error::custom("could not open the layer surface"),
+                    &mut shell.failure_history,
+                );
             },
         );
     }
@@ -424,39 +401,28 @@ pub(crate) fn render_trigger(
     let (ink, _) = materials::bar_inks(tokens);
     let open = shell.system_menu_entry != Some(MenuEntry::Sensors)
         && (shell.system_menu_window.is_some() || shell.system_menu_request.is_some());
-    let indicators = [Control::Volume, Control::Brightness]
-        .into_iter()
-        .filter(|control| control.enabled(shell))
-        .filter(|control| {
-            matches!(control, Control::Volume)
-                || (shell.control_feedback.brightness.is_some()
-                    && shell.brightness_level().is_some())
-        })
-        .map(|control| {
-            let (symbol, value, muted) = control.reading(shell);
-            let label = match (value, muted) {
-                (_, true) => "Muted".to_owned(),
-                (Some(value), false) => format!("{value}%"),
-                (None, false) => "Unavailable".to_owned(),
-            };
-            let show_value = match control {
-                Control::Volume => shell.control_feedback.volume.is_some(),
-                Control::Brightness => true,
-            };
-            div()
-                .id(control.label())
-                .h_full()
-                .flex()
-                .items_center()
-                .gap_1()
-                .aria_label(format!("{}: {label}", control.label()))
-                .on_scroll(cx.listener(move |shell, event: &ScrollEvent, _, _| {
-                    shell.scroll_system_control(control, event);
-                }))
-                .child(icon(symbol, ink))
-                .children(show_value.then_some(label))
-        })
-        .collect::<Vec<_>>();
+    // The volume indicator is an icon that follows the level, the mute
+    // state, and an unavailable sink. The OSD pill shows the value when it
+    // changes, so the bar keeps its width.
+    let control = Control::Volume;
+    let volume = control.enabled(shell).then(|| {
+        let (symbol, value, muted) = control.reading(shell);
+        let label = match (value, muted) {
+            (_, true) => "Muted".to_owned(),
+            (Some(value), false) => format!("{value}%"),
+            (None, false) => "Unavailable".to_owned(),
+        };
+        div()
+            .id(control.label())
+            .h_full()
+            .flex()
+            .items_center()
+            .aria_label(format!("{}: {label}", control.label()))
+            .on_scroll(cx.listener(move |shell, event: &ScrollEvent, _, _| {
+                shell.scroll_system_control(control, event);
+            }))
+            .child(icon(symbol, ink))
+    });
     let date = shell.date(shell.shell_config.shell.date_display);
     let (network_symbol, network_label) = network_indicator(&shell.network_status);
     let control = materials::control("system-menu", tokens, ControlState::Resting)
@@ -519,7 +485,7 @@ pub(crate) fn render_trigger(
                     .map(|entry| tray_icon(shell, entry, ink)),
             )
         }))
-        .children(indicators)
+        .children(volume)
         .children(shell.weather.as_ref().map(|weather| {
             let label = format!("Lima, {}, {}°C", weather.condition, weather.temperature);
             super::bar_tooltip::attach(
@@ -1791,28 +1757,6 @@ mod tests {
             ["CPU 5% · 65°", "RAM 25%"]
         );
         assert_eq!(sensor_indicators(&Default::default()).count(), 0);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_app_system_menu_expire_is_independent_and_restarts_on_change() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut feedback = ControlFeedback::default();
-        let now = Instant::now();
-        let shortly_after = now + Duration::from_millis(300);
-        feedback.show_volume(now);
-        feedback.show_brightness(shortly_after);
-
-        // -- Exec & Check
-        assert!(!feedback.expire(now));
-        feedback.show_volume(shortly_after + Duration::from_millis(300));
-        assert!(!feedback.expire(now + OSD_DURATION));
-        assert!(feedback.expire(shortly_after + OSD_DURATION));
-        assert!(feedback.volume.is_some());
-        assert!(feedback.brightness.is_none());
-        assert!(feedback.expire(shortly_after + OSD_DURATION + Duration::from_millis(300)));
-        assert!(feedback.volume.is_none());
 
         Ok(())
     }
