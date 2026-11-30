@@ -46,3 +46,4 @@ wrong_self_convention = "deny"
 
 [dev-dependencies]
 gpui-test-support = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11" }

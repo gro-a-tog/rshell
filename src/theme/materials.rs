@@ -33,12 +33,11 @@ impl gpui_kit::Global for EmojiFallback {}
 
 /// The font every shell surface draws its text in.
 ///
-/// It names `EMOJI_FONT_FAMILY` as a fallback once that family is available.
-/// GPUI 0.3.11 drops a fallback family whose font has no Latin `m`
-/// (`load_family` in gpui-pre-wgpu's `cosmic_text_system.rs`), and Noto Color
-/// Emoji has none. Until GPUI keeps it, cosmic-text's own fallback order
-/// picks the emoji font, and a font earlier in that order, such as DejaVu
-/// Sans, draws the emoji it covers in monochrome.
+/// It names `EMOJI_FONT_FAMILY` as a fallback once that family is available,
+/// so that an emoji the UI font lacks comes from the colour font, before the
+/// text system looks through the other installed fonts. GPUI keeps the
+/// fallback only because the shell loads its own copy of the font
+/// (`emoji_font::fallback_copy`).
 pub fn ui_font(cx: &gpui_kit::App) -> gpui_kit::Font {
     static FALLBACKS: std::sync::LazyLock<gpui_kit::FontFallbacks> =
         std::sync::LazyLock::new(|| {

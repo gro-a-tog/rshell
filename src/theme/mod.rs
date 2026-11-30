@@ -10,6 +10,8 @@
 //! - `depth` works out the room a frost card's shadow needs, the card's
 //!   outline with its nub, and the shadow's pixels.
 //! - `materials` turns resolved tokens into GPUI styles and elements.
+//! - `emoji_font` rebuilds the colour emoji font so that the text system
+//!   draws emoji with it in text of every weight.
 //! - `controls` draws the shapes that say what a control does: the toggle,
 //!   the segmented control, the ghost button, the selection hug, and the
 //!   focus ring.
@@ -28,6 +30,7 @@ mod preferences;
 mod tokens;
 
 pub mod controls;
+pub mod emoji_font;
 pub mod manifest;
 pub mod materials;
 

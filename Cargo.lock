@@ -5777,6 +5777,7 @@ dependencies = [
  "env_logger",
  "gpui-kit",
  "gpui-pre",
+ "gpui-pre-wgpu",
  "image",
  "log",
  "rustix",
