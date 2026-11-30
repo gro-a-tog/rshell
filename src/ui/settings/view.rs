@@ -5,13 +5,13 @@ use gpui_kit::{
 };
 use log::{error, warn};
 
-use super::ShellApp;
 use super::default_apps_page::DefaultAppsPage;
-use super::mishap::Mishap;
 use crate::services::file_chooser::{self, Choice};
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
 use crate::theme::{ControlState, Tokens, controls, materials};
+use crate::ui::osd::Mishap;
+use crate::ui::shell::ShellApp;
 
 /// Settings panel surface.
 ///
@@ -32,7 +32,7 @@ enum Tuning {
     MinCornerRadius,
 }
 
-pub(super) struct SettingsPanel {
+pub(in crate::ui) struct SettingsPanel {
     shell: Entity<ShellApp>,
     page: SettingsPage,
     static_path_state: Entity<gpui_kit::component::input::InputState>,
@@ -48,12 +48,12 @@ pub(super) struct SettingsPanel {
     wallpaper_shuffle: bool,
 
     /// The pending appearance settings.
-    pub(super) appearance: crate::services::shell_config::AppearanceSettings,
+    pub(in crate::ui) appearance: crate::services::shell_config::AppearanceSettings,
 
     /// The pending shell settings.
     shell_settings: crate::services::shell_config::ShellSettings,
-    pub(super) status: Option<String>,
-    pub(super) pending: bool,
+    pub(in crate::ui) status: Option<String>,
+    pub(in crate::ui) pending: bool,
     night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
     night_light_status: Option<Result<night_light::State, crate::Failure>>,
     night_light_pending: Option<bool>,
@@ -72,11 +72,11 @@ pub(super) struct SettingsPanel {
     pending_bar_output: Option<String>,
 
     /// The Default Apps page, which owns its own state and worker.
-    pub(super) default_apps: Entity<DefaultAppsPage>,
+    pub(in crate::ui) default_apps: Entity<DefaultAppsPage>,
 
     /// Where the page is scrolled to. The page brings the control that
     /// takes the keyboard into view.
-    pub(super) scroll: gpui_kit::ScrollHandle,
+    pub(in crate::ui) scroll: gpui_kit::ScrollHandle,
 }
 
 impl SettingsPanel {
@@ -174,7 +174,7 @@ impl SettingsPanel {
     }
 
     /// Show the Default Apps page and read the defaults in effect.
-    pub(super) fn open_default_apps(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_default_apps(&mut self, cx: &mut Context<Self>) {
         self.page = SettingsPage::DefaultApps;
         self.status = None;
         self.default_apps.update(cx, |page, cx| page.open(cx));
@@ -182,7 +182,7 @@ impl SettingsPanel {
     }
 
     /// Take in what the Night Light worker reports.
-    pub(super) fn apply_night_light(
+    pub(in crate::ui) fn apply_night_light(
         &mut self,
         update: night_light::Update,
         cx: &mut Context<Self>,
@@ -222,7 +222,7 @@ impl SettingsPanel {
     /// The sentence under the Night Light row: what went wrong, or what the
     /// session lacks when Night Light cannot run in it. The raw error never
     /// shows here.
-    pub(super) fn night_light_note(&self) -> Option<String> {
+    pub(in crate::ui) fn night_light_note(&self) -> Option<String> {
         let missing = self.night_light_actions.is_some()
             && self.night_light_status == Some(Ok(night_light::State::Unavailable));
         self.night_light_mishap
@@ -325,7 +325,7 @@ impl SettingsPanel {
     }
 
     /// Apply the pending configuration to the shell.
-    pub(super) fn apply_pending_config(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn apply_pending_config(&mut self, cx: &mut Context<Self>) {
         let config = self.pending_config();
         let shell = self.shell.clone();
         match shell.update(cx, |app, _| app.apply_shell_config(config)) {
@@ -356,7 +356,7 @@ impl Render for SettingsPanel {
         let tokens =
             self.shell
                 .read(cx)
-                .surface_tokens(super::system_menu::NAMESPACE, None, window);
+                .surface_tokens(crate::ui::system_menu::NAMESPACE, None, window);
         let (_, _, secondary) = materials::frost_palette(&tokens);
         // The body clips what it scrolls, so the panel keeps a focus ring's
         // room around its controls. A page ends in a droplet, whose two
@@ -534,7 +534,7 @@ impl SettingsPanel {
 
     /// Use `worker` for every folder request, and apply its answers as they
     /// arrive.
-    pub(super) fn connect_folder_chooser(
+    pub(in crate::ui) fn connect_folder_chooser(
         &mut self,
         (requests, answers): (
             std::sync::mpsc::SyncSender<file_chooser::Request>,
@@ -574,7 +574,7 @@ impl SettingsPanel {
 
     /// The text in the slideshow folder field.
     #[cfg(test)]
-    pub(super) fn slideshow_folder(&self, cx: &gpui_kit::App) -> String {
+    pub(in crate::ui) fn slideshow_folder(&self, cx: &gpui_kit::App) -> String {
         self.slideshow_folder_state.read(cx).value().to_string()
     }
 

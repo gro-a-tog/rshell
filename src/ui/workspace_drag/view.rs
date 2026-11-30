@@ -1,11 +1,22 @@
 //! Input-transparent workspace thumbnails shown during a compositor drag.
 
-use super::*;
-use crate::capture::frame_to_thumbnail;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    AnyWindowHandle, Bounds, Context, Entity, IntoElement, Render, RenderImage, Subscription,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell,
+    prelude::*, px, size,
+};
+use log::warn;
+
+use crate::capture::{CaptureController, CaptureOptions, CaptureStatus, frame_to_thumbnail};
+use crate::domain::{WindowId, WorkspaceId};
 use crate::services::hyprland::{self, WorkspaceRectangle};
-use crate::theme::{CubicBezier, DragMotion};
-use gpui_kit::RenderImage;
-use std::{sync::Arc, time::Instant};
+use crate::theme::{CubicBezier, DragMotion, Tokens, materials};
+use crate::ui::osd::mishap;
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
 
 /// The layer-shell namespace of the workspace drag pane.
 const NAMESPACE: &str = "rshell-workspace-drag";
@@ -14,7 +25,7 @@ const CARD_ASPECT_RATIO: f32 = 1.6;
 const GAP: f32 = 10.;
 const PADDING: f32 = 12.;
 const MAX_CAPTURES: usize = 12;
-pub(super) const DEFAULT_ELASTICITY: u8 = 50;
+pub(in crate::ui) const DEFAULT_ELASTICITY: u8 = 50;
 
 fn shrink_progress(elapsed: f32, elasticity: u8, drag: &DragMotion) -> f32 {
     if elapsed >= drag.settle.as_secs_f32() {
@@ -39,7 +50,7 @@ fn shrink_progress(elapsed: f32, elasticity: u8, drag: &DragMotion) -> f32 {
 }
 
 #[derive(Default)]
-pub(super) struct WorkspaceDrag {
+pub(in crate::ui) struct WorkspaceDrag {
     generation: u64,
     pending: Option<DeferredWindowRequest>,
     window: Option<AnyWindowHandle>,
@@ -76,24 +87,24 @@ enum WindowRequest {
 }
 
 impl WorkspaceDrag {
-    pub(super) fn window(&self) -> Option<AnyWindowHandle> {
+    pub(in crate::ui) fn window(&self) -> Option<AnyWindowHandle> {
         self.window
     }
 
     /// Stand in for the pane window that `show_workspace_drag` opens, which
     /// needs a compositor output.
     #[cfg(test)]
-    pub(super) fn set_window(&mut self, window: AnyWindowHandle) {
+    pub(in crate::ui) fn set_window(&mut self, window: AnyWindowHandle) {
         self.window = Some(window);
     }
 
-    pub(super) fn accepts(&self, generation: u64) -> bool {
+    pub(in crate::ui) fn accepts(&self, generation: u64) -> bool {
         generation == self.generation && (self.pending.is_some() || self.window.is_some())
     }
 }
 
 impl ShellApp {
-    pub(super) fn show_workspace_drag(
+    pub(in crate::ui) fn show_workspace_drag(
         &mut self,
         session: u64,
         address: Option<String>,
@@ -292,7 +303,7 @@ impl ShellApp {
         }
     }
 
-    pub(super) fn close_workspace_drag(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_workspace_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(pending) = self.workspace_drag.pending.take() {
             pending.cancel();
         }
@@ -321,7 +332,7 @@ impl ShellApp {
         cx.notify();
     }
 
-    pub(super) fn finish_workspace_drag(
+    pub(in crate::ui) fn finish_workspace_drag(
         &mut self,
         session: u64,
         position: Option<[f32; 2]>,
@@ -348,7 +359,7 @@ impl ShellApp {
         self.close_workspace_drag(cx);
     }
 
-    pub(super) fn update_drag_rectangles(
+    pub(in crate::ui) fn update_drag_rectangles(
         &mut self,
         rectangles: Vec<WorkspaceRectangle>,
         cx: &mut Context<Self>,

@@ -1,6 +1,7 @@
 //! Reads the command line. Nothing here prints or exits.
 
-use crate::{Error, Result, greeter};
+use crate::ui::greeter;
+use crate::{Error, Result};
 
 const SMOKE_TEST_DEFAULT_SECONDS: u64 = 3;
 const LAYER_SHELL_TEST_DEFAULT_SECONDS: u64 = 60;

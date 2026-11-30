@@ -3,12 +3,19 @@
 //! The persistent dock is utility glass. With edge reveal it is frost,
 //! because then it exists for seconds (design language 7.1).
 
-use super::bar_tooltip::{self, Edge};
-use super::*;
-use crate::theme::DockMotion;
-use gpui_kit::assets::IconName;
-use gpui_kit::{Div, Stateful};
 use std::time::Instant;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::{
+    Bounds, Context, Div, Entity, IntoElement, MouseButton, Render, Stateful, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, img, layer_shell, prelude::*, px,
+    size,
+};
+
+use crate::theme::{ControlState, DockMotion, MaterialType, Tokens, materials};
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
+use crate::ui::tooltip::{self, Edge};
+use crate::ui::{emerge, system_menu};
 
 /// The layer-shell namespace of the dock.
 const NAMESPACE: &str = "rshell-dock";
@@ -18,13 +25,13 @@ const DOCK_BOTTOM: f32 = 12.;
 const EDGE_HEIGHT: f32 = 3.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Surface {
+pub(in crate::ui) enum Surface {
     Dock,
     Edge,
 }
 
 #[derive(Default)]
-pub(super) struct EdgeReveal {
+pub(in crate::ui) struct EdgeReveal {
     revealed: bool,
     deadline: Option<Instant>,
 }
@@ -52,7 +59,7 @@ impl EdgeReveal {
 }
 
 impl ShellApp {
-    pub(super) fn sync_dock(&mut self, workspace_enabled: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn sync_dock(&mut self, workspace_enabled: bool, cx: &mut Context<Self>) {
         let config = &self.shell_config.shell;
         let placement = if config.show_dock
             && self.availability.command_session().is_some()
@@ -174,7 +181,7 @@ impl ShellApp {
         );
     }
 
-    pub(super) fn close_dock(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_dock(&mut self, cx: &mut Context<Self>) {
         self.dock_reveal = EdgeReveal::default();
         self.close_dock_window(cx);
     }
@@ -235,7 +242,7 @@ impl Dock {
     /// pointer hears of it too: the compositor reports the pointer entering,
     /// and GPUI passes that on as a motion.
     fn watch_pointer(surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        bar_tooltip::on_pointer(
+        tooltip::on_pointer(
             surface,
             cx,
             |dock, window, cx| dock.set_pointer_over(true, window, cx),
@@ -291,7 +298,7 @@ impl Dock {
     }
 }
 
-impl bar_tooltip::Host for Dock {
+impl tooltip::Host for Dock {
     fn edge(&self) -> Edge {
         Edge::Bottom {
             margin: self.bottom(),
@@ -369,7 +376,7 @@ impl Render for Dock {
                 .relative()
                 .justify_center()
                 .aria_label(name);
-            let tile = bar_tooltip::attach(tile, key.clone(), tooltip, cx)
+            let tile = tooltip::attach(tile, key.clone(), tooltip, cx)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     app.update(cx, |shell, cx| {
                         shell.activate_dock_app(&key);
@@ -409,7 +416,7 @@ impl Render for Dock {
                     .justify_center()
                     .aria_label("Apps")
                     .when(!shell.launcher_visible(), |button| {
-                        bar_tooltip::attach(button, "dock-apps", "Apps".into(), cx)
+                        tooltip::attach(button, "dock-apps", "Apps".into(), cx)
                     })
                     .child(system_menu::icon(IconName::Grid2x2, ink).size(px(22.))),
                 cx,
@@ -443,8 +450,8 @@ impl Render for Dock {
 /// What the dock in `window` is drawn with, for the scenario tests: its
 /// material, its fill, and the ink of its symbols.
 #[cfg(test)]
-pub(super) fn drawn(
-    window: AnyWindowHandle,
+pub(in crate::ui) fn drawn(
+    window: gpui_kit::AnyWindowHandle,
     cx: &mut gpui_kit::TestAppContext,
 ) -> core::result::Result<(MaterialType, gpui_kit::Rgba, gpui_kit::Rgba), Box<dyn std::error::Error>>
 {

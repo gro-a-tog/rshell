@@ -10,7 +10,7 @@ use std::{
 use super::{CaptureStatus, CapturedFrame, hyprland};
 use crate::Result;
 
-pub(super) const FRAME_QUEUE_CAPACITY: usize = 1;
+pub(crate) const FRAME_QUEUE_CAPACITY: usize = 1;
 
 /// Options for the isolated capture test.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -24,9 +24,9 @@ pub struct CaptureOptions {
 
 /// Controls the lifetime of the capture worker.
 pub struct CaptureController {
-    pub(super) stop: Arc<AtomicBool>,
-    pub(super) visible: Arc<AtomicBool>,
-    pub(super) worker: Option<JoinHandle<()>>,
+    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) visible: Arc<AtomicBool>,
+    pub(crate) worker: Option<JoinHandle<()>>,
 }
 
 impl CaptureController {

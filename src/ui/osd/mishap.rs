@@ -12,7 +12,7 @@ const GENERIC_SENTENCE: &str = "Something went wrong";
 
 /// Something the person tried that the shell could not do.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Mishap {
+pub(in crate::ui) enum Mishap {
     Volume,
     Brightness,
     Launch {
@@ -47,7 +47,7 @@ pub(crate) enum Mishap {
 
 /// A surface the shell could not open.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Surface {
+pub(in crate::ui) enum Surface {
     Launcher,
     Overview,
     ClipboardHistory,
@@ -56,7 +56,7 @@ pub(crate) enum Surface {
 
 impl Mishap {
     /// The one line the pill shows, in plain words and without a colon.
-    pub(crate) fn sentence(&self) -> String {
+    pub(in crate::ui) fn sentence(&self) -> String {
         let sentence = match self {
             Self::Volume => "Couldn't change the volume",
             Self::Brightness => "Couldn't change the brightness",
@@ -86,7 +86,7 @@ impl Mishap {
     }
 
     /// The action Diagnostics lists the raw error under.
-    pub(crate) fn action(&self) -> String {
+    pub(in crate::ui) fn action(&self) -> String {
         let action = match self {
             Self::Volume => "Read or adjust volume",
             Self::Brightness => "Adjust screen brightness",

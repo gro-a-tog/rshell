@@ -1,15 +1,23 @@
 //! The transient notification card, separate from notification history.
 
-use super::*;
-use crate::domain::Notification;
-use gpui_kit::assets::IconName;
 use std::sync::PoisonError;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::{
+    Bounds, Context, Entity, IntoElement, Render, Subscription, Window, WindowBounds,
+    WindowOptions, div, layer_shell, prelude::*, px, size,
+};
+
+use crate::domain::{Notification, WindowId};
+use crate::theme::{ControlState, Tokens, materials};
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
+use crate::ui::{bar, emerge, system_menu};
 
 /// The layer-shell namespace of a notification toast.
 const NAMESPACE: &str = "rshell-notification-toast";
 const TOAST_DURATION: Duration = Duration::from_secs(5);
-const TOAST_TOP: f32 = top_bar::BAR_HEIGHT + 8.;
+const TOAST_TOP: f32 = bar::BAR_HEIGHT + 8.;
 const TOAST_RIGHT: f32 = 12.;
 const TOAST_WIDTH: f32 = 352.;
 const TOAST_HEIGHT: f32 = 132.;
@@ -17,13 +25,13 @@ const TOAST_HEIGHT: f32 = 132.;
 /// The lines of the body the card shows.
 const BODY_LINES: usize = 2;
 
-pub(super) struct Toast {
+pub(in crate::ui) struct Toast {
     notice: Notification,
     until: Instant,
 }
 
 impl ShellApp {
-    pub(super) fn sync_notification_toast(&mut self, revision: u64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn sync_notification_toast(&mut self, revision: u64, cx: &mut Context<Self>) {
         let now = Instant::now();
         if self
             .notification_toast
@@ -182,7 +190,7 @@ impl ShellApp {
         cx.notify();
     }
 
-    pub(super) fn close_notification_toast(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_notification_toast(&mut self, cx: &mut Context<Self>) {
         self.notification_toast = None;
         if let Some(request) = self.toast_request.take() {
             request.cancel();
@@ -222,7 +230,7 @@ fn notification_target(
         .map(|window| WindowId::new(window.address.clone()))
 }
 
-pub(super) struct ToastView {
+pub(in crate::ui) struct ToastView {
     shell: Entity<ShellApp>,
 
     /// Places the card on its surface and draws its frost. A toast has no
@@ -235,7 +243,7 @@ impl ToastView {
     /// The card's rectangle on the toast's surface, which is also the
     /// surface's input region.
     #[cfg(test)]
-    pub(super) fn card(&self) -> Option<Bounds<gpui_kit::Pixels>> {
+    pub(in crate::ui) fn card(&self) -> Option<Bounds<gpui_kit::Pixels>> {
         self.motion.input_region()
     }
 }

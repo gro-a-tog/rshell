@@ -16,30 +16,37 @@
 //! than the pill by the room the shadow needs, and the compositor blurs only
 //! behind the pill.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{Pixels, SharedString, Size, TextRun, WindowTextSystem};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, Pixels, Render, SharedString, Size,
+    Subscription, TextRun, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    WindowTextSystem, div, layer_shell, prelude::*, px, size,
+};
+use log::warn;
+use uuid::Uuid;
 
 use super::mishap::Mishap;
-use super::*;
 use crate::services::diagnostics::FailureHistory;
 use crate::services::popup_blur::{CardBlur, Mask as BlurMask, Placement as BlurPlacement};
 use crate::theme::materials::FrostDepth;
-use crate::theme::{Card, Margin};
+use crate::theme::{Card, CubicBezier, Margin, Tokens, materials};
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
+use crate::ui::{bar, system_menu};
 
 /// How long an OSD notice stays on screen.
-pub(super) const OSD_DURATION: Duration = Duration::from_secs(2);
+pub(in crate::ui) const OSD_DURATION: Duration = Duration::from_secs(2);
 
 /// Namespace of the pill's layer-shell surface.
-pub(super) const NAMESPACE: &str = "rshell-osd";
+pub(in crate::ui) const NAMESPACE: &str = "rshell-osd";
 
 /// The width `system_menu::icon` draws an icon at, in px.
 const ICON_SIZE: f32 = 15.;
 
 /// What the pill shows.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Notice {
+pub(in crate::ui) enum Notice {
     /// The result of an action, or a level, in ink.
     Message(String),
 
@@ -52,7 +59,7 @@ pub(crate) enum Notice {
 /// Each notice gets a fresh deadline, so a later notice is never cleared by
 /// the deadline of an earlier one.
 #[derive(Default)]
-pub(super) struct Osd {
+pub(in crate::ui) struct Osd {
     notice: Option<Notice>,
     expires_at: Option<Instant>,
 
@@ -127,7 +134,7 @@ struct Layout {
 
 impl Notice {
     /// The one line the pill shows.
-    pub(crate) fn text(&self) -> String {
+    pub(in crate::ui) fn text(&self) -> String {
         match self {
             Self::Message(message) => message.clone(),
             Self::Failure(mishap) => mishap.sentence(),
@@ -135,7 +142,7 @@ impl Notice {
     }
 
     /// The failed action, when the notice is a failure.
-    pub(crate) fn failure(&self) -> Option<&Mishap> {
+    pub(in crate::ui) fn failure(&self) -> Option<&Mishap> {
         match self {
             Self::Message(_) => None,
             Self::Failure(mishap) => Some(mishap),
@@ -149,14 +156,14 @@ impl Notice {
 
 impl Osd {
     /// Show a message in the pill.
-    pub(super) fn show(&mut self, message: impl Into<String>) {
+    pub(in crate::ui) fn show(&mut self, message: impl Into<String>) {
         self.publish(Notice::Message(message.into()));
     }
 
     /// Show a failure in the pill, as its sentence in the danger tone. The
     /// raw `detail` goes to `history`, which Diagnostics lists, and to the
     /// log. It never reaches the pill.
-    pub(super) fn fail(
+    pub(in crate::ui) fn fail(
         &mut self,
         mishap: Mishap,
         detail: impl Into<crate::Failure>,
@@ -170,7 +177,7 @@ impl Osd {
     }
 
     /// The notice on screen, until it expires.
-    pub(super) fn notice(&self) -> Option<&Notice> {
+    pub(in crate::ui) fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
     }
 
@@ -207,7 +214,7 @@ impl Osd {
 
 impl ShellApp {
     /// Expire the notice, and open the pill when a notice has no surface.
-    pub(super) fn sync_osd(&mut self, now: Instant, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn sync_osd(&mut self, now: Instant, cx: &mut Context<Self>) {
         self.osd.expire(now);
         if self.osd.take_change() {
             cx.notify();
@@ -252,7 +259,7 @@ impl ShellApp {
                 exclusive_zone: Some(px(-1.)),
                 // The surface starts at the bar's bottom edge, so that edge
                 // clips the pill as it slides out.
-                margin: Some((px(top_bar::BAR_HEIGHT), px(0.), px(0.), px(0.))),
+                margin: Some((px(bar::BAR_HEIGHT), px(0.), px(0.), px(0.))),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
                 ..Default::default()
             }),
@@ -292,7 +299,7 @@ impl ShellApp {
 
     /// Close the pill's surface. A notice that is still current opens a new
     /// one on the next sync.
-    pub(super) fn close_osd(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_osd(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.osd.request.take() {
             request.cancel();
         }
@@ -498,7 +505,7 @@ impl Render for Pill {
                             .flex()
                             .items_center()
                             .gap(px(osd.icon_gap))
-                            .text_size(px(top_bar::BODY_SIZE))
+                            .text_size(px(bar::BODY_SIZE))
                             .text_color(ink)
                             .children(failure.then(|| {
                                 system_menu::icon(IconName::CircleAlert, ink).flex_shrink_0()
@@ -531,7 +538,7 @@ impl Layout {
             strikethrough: None,
         };
         let line = WindowTextSystem::new(cx.text_system().clone())
-            .shape_line(text, px(top_bar::BODY_SIZE), &[run], None)
+            .shape_line(text, px(bar::BODY_SIZE), &[run], None)
             .width();
         let icon = if notice.failure().is_some() {
             ICON_SIZE + osd.icon_gap
@@ -602,7 +609,7 @@ impl Layout {
         BlurPlacement {
             output,
             x: ((bar_width - width) / 2.).floor() as i32,
-            y: top_bar::BAR_HEIGHT as i32,
+            y: bar::BAR_HEIGHT as i32,
             width: width as i32,
             height: f32::from(self.surface.height) as i32,
         }
@@ -616,19 +623,19 @@ impl Layout {
 #[cfg(test)]
 impl Osd {
     /// The pill's surface, when it is open.
-    pub(super) fn window(&self) -> Option<AnyWindowHandle> {
+    pub(in crate::ui) fn window(&self) -> Option<AnyWindowHandle> {
         self.window
     }
 
     /// When the notice expires.
-    pub(super) fn deadline(&self) -> Option<Instant> {
+    pub(in crate::ui) fn deadline(&self) -> Option<Instant> {
         self.expires_at
     }
 }
 
 /// What the pill draws, for the scenario tests.
 #[cfg(test)]
-pub(super) struct Drawn {
+pub(in crate::ui) struct Drawn {
     pub text: String,
     pub failure: bool,
 
@@ -649,7 +656,7 @@ pub(super) struct Drawn {
 
 /// Read what the pill in `window` draws.
 #[cfg(test)]
-pub(super) fn drawn(
+pub(in crate::ui) fn drawn(
     window: AnyWindowHandle,
     cx: &mut gpui_kit::TestAppContext,
 ) -> core::result::Result<Drawn, Box<dyn std::error::Error>> {

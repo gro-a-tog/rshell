@@ -19,18 +19,26 @@
 //! It fades in with a short rise (design language 7), and under reduced
 //! motion it crossfades in place (6.5).
 
-use std::time::Instant;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use gpui_kit::{Div, Pixels, SharedString, Size, Stateful, TextRun, WindowTextSystem, canvas};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, Context, DisplayId, Div, Entity, IntoElement, Pixels, Render,
+    SharedString, Size, Stateful, Subscription, TextRun, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, WindowTextSystem, canvas, div, layer_shell, prelude::*, px, size,
+};
 
-use super::*;
+use crate::theme::{CubicBezier, Tokens, materials};
+use crate::ui::bar;
+use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
 
 /// The layer-shell namespace of a tooltip.
-pub(super) const NAMESPACE: &str = "rshell-tooltip";
+pub(in crate::ui) const NAMESPACE: &str = "rshell-tooltip";
 
 /// The tooltip the shell shows or waits to show. There is at most one.
 #[derive(Default)]
-pub(super) struct Tooltips {
+pub(in crate::ui) struct Tooltips {
     /// The trigger the pointer rests on: its surface, and its id there. It
     /// stays after the trigger is pressed, so the tooltip that the press
     /// closed does not come back until the pointer has left.
@@ -48,7 +56,7 @@ pub(super) struct Tooltips {
 }
 
 /// A view whose controls carry tooltips: the bar or the dock.
-pub(crate) trait Host: Sized + 'static {
+pub(in crate::ui) trait Host: Sized + 'static {
     /// The edge of its output the view's surface is on.
     fn edge(&self) -> Edge;
 
@@ -63,7 +71,7 @@ pub(crate) trait Host: Sized + 'static {
 /// The edge of the output a trigger's surface is on, which decides the side
 /// its tooltip opens on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Edge {
+pub(in crate::ui) enum Edge {
     /// The bar, across the top: the tooltip opens under it.
     Top,
 
@@ -136,7 +144,7 @@ struct Inline {
 
 /// Give `control` a tooltip that says `label`. `id` names the control on its
 /// surface.
-pub(crate) fn attach<V: Host>(
+pub(in crate::ui) fn attach<V: Host>(
     control: Stateful<Div>,
     id: impl Into<SharedString>,
     label: String,
@@ -212,7 +220,7 @@ pub(crate) fn attach<V: Host>(
 /// surface, GPUI still tests hover against the pointer's last position
 /// there, so a control the pointer left through reports hover again on the
 /// surface's next frame. `left` can run without a `moved` before it.
-pub(crate) fn on_pointer<V: 'static>(
+pub(in crate::ui) fn on_pointer<V: 'static>(
     control: Stateful<Div>,
     cx: &Context<V>,
     moved: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
@@ -229,7 +237,7 @@ pub(crate) fn on_pointer<V: 'static>(
 
 /// A tooltip that says `label`, drawn by GPUI's `tooltip` inside the surface
 /// of a frost panel, which is large enough to show it whole.
-pub(super) fn inline(label: String, tokens: &Tokens, cx: &mut App) -> gpui_kit::AnyView {
+pub(in crate::ui) fn inline(label: String, tokens: &Tokens, cx: &mut App) -> gpui_kit::AnyView {
     let label = SharedString::from(label);
     let card = card_size(&label, tokens, None, cx);
     cx.new(|_| Inline {
@@ -262,7 +270,7 @@ impl ShellApp {
     /// Whether a surface is open, or waiting to open, that a tooltip must
     /// not cover: a panel, the launcher, the overview, clipboard history, or
     /// the workspace drag pane.
-    pub(super) fn tooltip_blocked(&self) -> bool {
+    pub(in crate::ui) fn tooltip_blocked(&self) -> bool {
         self.system_menu_window.is_some()
             || self.system_menu_request.is_some()
             || self.launcher_visible()
@@ -274,7 +282,7 @@ impl ShellApp {
     }
 
     /// Close the tooltip, and forget the trigger the pointer rests on.
-    pub(super) fn close_tooltip(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_tooltip(&mut self, cx: &mut Context<Self>) {
         self.tooltips.generation = self.tooltips.generation.wrapping_add(1);
         self.tooltips.target = None;
         self.tooltips.drawn = None;
@@ -287,7 +295,11 @@ impl ShellApp {
     }
 
     /// Close the tooltip of a trigger on `surface`, which is closing.
-    pub(super) fn close_tooltip_of(&mut self, surface: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_tooltip_of(
+        &mut self,
+        surface: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .tooltips
             .target
@@ -457,7 +469,7 @@ impl Anchor {
                 display_id: display.id(),
                 output,
                 center,
-                edge: px(top_bar::BAR_HEIGHT),
+                edge: px(bar::BAR_HEIGHT),
                 above: false,
             },
             // The compositor centres the dock on its output.
@@ -637,7 +649,7 @@ fn card(label: SharedString, tokens: &Tokens, cx: &App) -> Div {
             .items_center()
             .justify_center()
             .font(materials::ui_font(cx))
-            .text_size(px(top_bar::BODY_SIZE))
+            .text_size(px(bar::BODY_SIZE))
             .text_color(ink)
             .child(div().min_w(px(0.)).truncate().child(label)),
     )
@@ -666,7 +678,7 @@ fn card_size(label: &SharedString, tokens: &Tokens, widest: Option<f32>, cx: &Ap
         strikethrough: None,
     };
     let line = WindowTextSystem::new(cx.text_system().clone())
-        .shape_line(label.clone(), px(top_bar::BODY_SIZE), &[run], None)
+        .shape_line(label.clone(), px(bar::BODY_SIZE), &[run], None)
         .width();
     let widest = widest.map_or(tooltip.max_width, |widest| tooltip.max_width.min(widest));
     let width = (f32::from(line).ceil() + 1. + 2. * tooltip.padding)
@@ -682,14 +694,14 @@ fn card_size(label: &SharedString, tokens: &Tokens, widest: Option<f32>, cx: &Ap
 #[cfg(test)]
 impl Tooltips {
     /// The tooltip's surface, when one is shown.
-    pub(super) fn window(&self) -> Option<AnyWindowHandle> {
+    pub(in crate::ui) fn window(&self) -> Option<AnyWindowHandle> {
         self.window
     }
 }
 
 /// What a tooltip draws, for the scenario tests.
 #[cfg(test)]
-pub(super) struct Drawn {
+pub(in crate::ui) struct Drawn {
     pub label: String,
 
     /// The card on the tooltip's surface.
@@ -703,7 +715,7 @@ pub(super) struct Drawn {
 
 /// Read what the tooltip in `window` draws.
 #[cfg(test)]
-pub(super) fn drawn(
+pub(in crate::ui) fn drawn(
     window: AnyWindowHandle,
     cx: &mut gpui_kit::TestAppContext,
 ) -> core::result::Result<Drawn, Box<dyn std::error::Error>> {

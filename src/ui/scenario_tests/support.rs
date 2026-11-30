@@ -7,14 +7,15 @@
 type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AppContext, Entity, TestAppContext};
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Bounds, Context, Entity, IntoElement, MouseButton, Render,
+    TestAppContext, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+};
 
-use super::default_apps_page::{DefaultAppsPage, Row};
-use super::*;
-use crate::domain::{Notification, NotificationId};
+use crate::domain::{Notification, NotificationId, WindowId, WorkspaceId};
 use crate::services::app_launcher::{LauncherCommand, LauncherResult};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::default_apps::Category;
@@ -22,9 +23,17 @@ use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker}
 use crate::services::file_chooser;
 use crate::services::hyprland::{Blur, OutputSurfaces, SurfaceLayout};
 use crate::services::output_router::Area;
+use crate::services::session::{Session, SessionUpdate};
 use crate::services::shell_config::{ClockFormat, ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
-use crate::theme::controls;
+use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::osd::Mishap;
+use crate::ui::settings::{DefaultAppsPage, Row, SettingsPanel};
+use crate::ui::shell::{
+    BAR_NAMESPACE, ClipboardHistoryWindow, LAUNCHER_NAMESPACE, LauncherView, ShellApp,
+    StartupRuntimes, backdrop, wallpaper_overscan, wallpaper_size,
+};
+use crate::ui::{bar, dock, emerge, osd, settings, system_menu, toast, tooltip};
 
 #[gpui_kit::test]
 fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut TestAppContext) {
@@ -403,7 +412,7 @@ fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_r
                     .system_menu_window
                     .ok_or("Should open the system menu window")?;
                 let menu = handle
-                    .downcast::<super::system_menu::SystemMenu>()
+                    .downcast::<system_menu::SystemMenu>()
                     .ok_or("Should hold the system menu")?;
                 menu.update(cx, |menu, window, cx| menu.open_settings(window, cx))?;
                 assert_eq!(shell.read(cx).system_menu_window, Some(handle));
@@ -451,7 +460,7 @@ fn test_app_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surf
             .read(|cx| shell.read(cx).system_menu_window)
             .ok_or("Should open the system menu window")?;
         let menu = handle
-            .downcast::<super::system_menu::SystemMenu>()
+            .downcast::<system_menu::SystemMenu>()
             .ok_or("Should hold the system menu")?;
         let surfaces = cx.read(|cx| cx.windows().len());
 
@@ -578,7 +587,7 @@ fn test_app_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
             .read(|cx| shell.read(cx).system_menu_window)
             .ok_or("Should open the system menu window")?;
         let menu = handle
-            .downcast::<super::system_menu::SystemMenu>()
+            .downcast::<system_menu::SystemMenu>()
             .ok_or("Should hold the system menu")?;
         draw_retracted_menu(cx, &shell, handle)?;
 
@@ -1674,7 +1683,7 @@ fn test_app_toggle_system_menu_from_the_bar_is_a_card_with_a_nub_on_a_surface_wi
             .read(|cx| shell.read(cx).system_menu_window)
             .ok_or("Should open the system menu window")?;
         let menu = handle
-            .downcast::<super::system_menu::SystemMenu>()
+            .downcast::<system_menu::SystemMenu>()
             .ok_or("Should hold the system menu")?;
         let surfaces = cx.read(|cx| cx.windows().len());
         let measure = |cx: &mut TestAppContext| {
@@ -1761,7 +1770,7 @@ fn test_app_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow
         // -- Check
         let (surface, card) = cx.update_window(toast, |view, window, cx| -> Result<_> {
             let view = view
-                .downcast::<super::toast::ToastView>()
+                .downcast::<toast::ToastView>()
                 .map_err(|_| "Should hold the toast")?;
             Ok((window.bounds(), view.read(cx).card()))
         })??;
@@ -1779,10 +1788,7 @@ fn test_app_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow
         assert_eq!(
             surface,
             Bounds::new(
-                gpui_kit::point(
-                    px(1920. - 12. - 352. - 32.),
-                    px(top_bar::BAR_HEIGHT + 8. - 20.)
-                ),
+                gpui_kit::point(px(1920. - 12. - 352. - 32.), px(bar::BAR_HEIGHT + 8. - 20.)),
                 size(px(396.), px(196.))
             )
         );
@@ -2771,7 +2777,7 @@ fn test_app_bar_tooltip_closes_the_moment_the_launcher_a_panel_or_the_overview_o
         for (name, open, close) in surfaces {
             rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
             let shown = shown_tooltip(cx, &shell).ok_or("Should show the tooltip")?;
-            assert!(!bar_tooltip::drawn(shown, cx)?.label.is_empty());
+            assert!(!tooltip::drawn(shown, cx)?.label.is_empty());
 
             cx.update(|cx| shell.update(cx, open));
             cx.run_until_parked();
@@ -2815,7 +2821,7 @@ fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_tr
         let tooltips = |cx: &mut TestAppContext| {
             cx.windows()
                 .into_iter()
-                .filter(|window| bar_tooltip::drawn(*window, cx).is_ok())
+                .filter(|window| tooltip::drawn(*window, cx).is_ok())
                 .count()
         };
 
@@ -2830,14 +2836,14 @@ fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_tr
         assert_ne!(second, first);
         assert!(!cx.windows().contains(&first));
         assert_eq!(tooltips(cx), 1, "at most one tooltip exists");
-        let drawn = bar_tooltip::drawn(second, cx)?;
+        let drawn = tooltip::drawn(second, cx)?;
         assert_eq!(drawn.label, "Apps");
 
         // The tooltip is dark frost under the bar: 6 px under it, with the
         // 4 px rise around its card, and it fades in over 90 ms from 4 px
         // under its place.
         let surface = cx.update_window(second, |_, window, _| window.bounds())?;
-        assert_eq!(surface.top(), px(top_bar::BAR_HEIGHT + 6. - 4.));
+        assert_eq!(surface.top(), px(bar::BAR_HEIGHT + 6. - 4.));
         assert_eq!(
             drawn.card,
             Bounds::new(
@@ -2848,12 +2854,7 @@ fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_tr
         assert_eq!(drawn.card.size.height, px(30.));
         assert_eq!((drawn.first_offset, drawn.first_opacity), (4., 0.));
         assert_eq!(drawn.duration, Duration::from_millis(90));
-        let tokens = cx.read(|cx| {
-            shell
-                .read(cx)
-                .backdrop_tokens(bar_tooltip::NAMESPACE, None)
-                .0
-        });
+        let tokens = cx.read(|cx| shell.read(cx).backdrop_tokens(tooltip::NAMESPACE, None).0);
         assert_eq!(tokens.dark_frost.radius, 8.);
         for behind in [crate::theme::Color::black(), crate::theme::Color::white()] {
             let frost = tokens.dark_frost.background.over(behind);
@@ -2938,7 +2939,7 @@ fn test_app_bar_tooltip_reduced_motion_crossfades_in_place(cx: &mut TestAppConte
         let shown = shown_tooltip(cx, &shell).ok_or("Should show the tooltip")?;
 
         // -- Check
-        let drawn = bar_tooltip::drawn(shown, cx)?;
+        let drawn = tooltip::drawn(shown, cx)?;
         assert_eq!(drawn.first_offset, 0., "the tooltip stays in place");
         assert_eq!(drawn.first_opacity, 0.);
         assert_eq!(drawn.duration, Duration::from_millis(120));
@@ -2976,7 +2977,7 @@ fn test_app_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mu
         // cannot clip it.
         assert_ne!(shown, dock);
         assert!(cx.windows().contains(&dock));
-        let drawn = bar_tooltip::drawn(shown, cx)?;
+        let drawn = tooltip::drawn(shown, cx)?;
         assert_eq!(drawn.label, "Apps");
         let surface = cx.update_window(shown, |_, window, _| window.bounds())?;
         assert_eq!(surface.size, drawn.card.size + size(px(8.), px(8.)));
@@ -3182,7 +3183,7 @@ fn test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_contro
         // -- Exec & Check
         rest_pointer_on(cx, &shell, bar, "tooltip-trigger-weather")?;
         let shown = shown_tooltip(cx, &shell).ok_or("Should show the weather's tooltip")?;
-        assert_eq!(bar_tooltip::drawn(shown, cx)?.label, "Lima, Clear, 21°C");
+        assert_eq!(tooltip::drawn(shown, cx)?.label, "Lima, Clear, 21°C");
 
         // A frame that draws the control again keeps its tooltip.
         cx.update(|cx| shell.update(cx, |_, cx| cx.notify()));
@@ -3309,7 +3310,7 @@ fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_el
         assert_eq!(drawn.size.height, line.size.height * 2.);
         let card = cx.update_window(toast, |view, _, cx| -> Result<_> {
             let view = view
-                .downcast::<super::toast::ToastView>()
+                .downcast::<toast::ToastView>()
                 .map_err(|_| "Should hold the toast")?;
             Ok(view.read(cx).card())
         })??;
@@ -3839,7 +3840,7 @@ fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) 
 fn open_settings(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
-) -> Result<(AnyWindowHandle, Entity<super::settings::SettingsPanel>)> {
+) -> Result<(AnyWindowHandle, Entity<settings::SettingsPanel>)> {
     cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
     cx.run_until_parked();
     let (menu, panel) = cx.read(|cx| {
@@ -3926,7 +3927,7 @@ fn press_key(cx: &mut gpui_kit::VisualTestContext, key: &str) {
 fn apply_settings(
     cx: &mut gpui_kit::VisualTestContext,
     shell: &Entity<ShellApp>,
-    panel: &Entity<super::settings::SettingsPanel>,
+    panel: &Entity<settings::SettingsPanel>,
 ) -> Result<crate::services::shell_config::ShellConfig> {
     cx.update(|_, cx| panel.update(cx, |panel, cx| panel.apply_pending_config(cx)));
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -4018,7 +4019,7 @@ fn post_notification(
 fn click_toast_body(cx: &mut TestAppContext, toast: AnyWindowHandle) -> Result<()> {
     let card = cx
         .update_window(toast, |view, _, cx| {
-            let view = view.downcast::<super::toast::ToastView>().ok()?;
+            let view = view.downcast::<toast::ToastView>().ok()?;
             view.read(cx).card()
         })?
         .ok_or("Should have placed the toast's card")?;
@@ -4423,7 +4424,7 @@ fn scroll_to_control(cx: &mut gpui_kit::VisualTestContext, id: &'static str) -> 
 /// desktop portal's worker.
 fn connect_folder_chooser(
     cx: &mut TestAppContext,
-    panel: &Entity<super::settings::SettingsPanel>,
+    panel: &Entity<settings::SettingsPanel>,
     portal: file_chooser::fake::FakeBackend,
 ) -> file_chooser::fake::ManualWorker {
     let (worker, channels) = file_chooser::fake::ManualWorker::new(portal);

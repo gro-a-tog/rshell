@@ -5,9 +5,9 @@ use std::sync::mpsc::SyncSender;
 use gpui_kit::{Context, Entity, FontWeight, IntoElement, Render, Window, div, prelude::*, px};
 use log::error;
 
-use super::ShellApp;
 use crate::services::default_apps::{self, Category, Command, Reading, Update};
 use crate::theme::{ControlState, controls, materials};
+use crate::ui::shell::ShellApp;
 use crate::{Error, Failure};
 
 /// A request the worker has not answered yet.
@@ -19,7 +19,7 @@ enum Pending {
 
 /// What the page shows for one category.
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Row {
+pub(in crate::ui) struct Row {
     pub category: Category,
 
     /// The default application's name, or the state the row is in.
@@ -37,7 +37,7 @@ pub(super) struct Row {
 
 /// One application a category can open in.
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Choice {
+pub(in crate::ui) struct Choice {
     /// Desktop file id.
     pub id: String,
     pub name: String,
@@ -46,7 +46,7 @@ pub(super) struct Choice {
     pub selected: bool,
 }
 
-pub(super) struct DefaultAppsPage {
+pub(in crate::ui) struct DefaultAppsPage {
     shell: Entity<ShellApp>,
 
     /// The worker's queue. `None` before the page first opens and after the
@@ -71,7 +71,7 @@ pub(super) struct DefaultAppsPage {
 }
 
 impl DefaultAppsPage {
-    pub(super) fn new(shell: Entity<ShellApp>) -> Self {
+    pub(in crate::ui) fn new(shell: Entity<ShellApp>) -> Self {
         Self {
             shell,
             commands: None,
@@ -84,7 +84,7 @@ impl DefaultAppsPage {
     }
 
     /// Show the page: start the worker on first use, then read every category.
-    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open(&mut self, cx: &mut Context<Self>) {
         if self.commands.is_none() && self.unavailable.is_none() {
             if self.shell.read(cx).offline_mode {
                 self.unavailable =
@@ -104,7 +104,7 @@ impl DefaultAppsPage {
     }
 
     /// Use `worker` for every request, and apply its answers as they arrive.
-    pub(super) fn connect(
+    pub(in crate::ui) fn connect(
         &mut self,
         (commands, updates): (SyncSender<Command>, async_channel::Receiver<Update>),
         cx: &mut Context<Self>,
@@ -122,14 +122,14 @@ impl DefaultAppsPage {
     }
 
     /// List or hide the choices of `category`.
-    pub(super) fn toggle_choices(&mut self, category: Category, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_choices(&mut self, category: Category, cx: &mut Context<Self>) {
         self.open = (self.open != Some(category)).then_some(category);
         self.change_error = None;
         cx.notify();
     }
 
     /// Ask the worker to make `application` the default for `category`.
-    pub(super) fn choose(
+    pub(in crate::ui) fn choose(
         &mut self,
         category: Category,
         application: String,
@@ -144,7 +144,7 @@ impl DefaultAppsPage {
     }
 
     /// What the page shows, one row per category.
-    pub(super) fn rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
+    pub(in crate::ui) fn rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
         let catalog = self.shell.read(cx).app_catalog();
         let name = |id: &str| {
             catalog
@@ -257,7 +257,7 @@ impl Render for DefaultAppsPage {
         let tokens =
             self.shell
                 .read(cx)
-                .surface_tokens(super::system_menu::NAMESPACE, None, window);
+                .surface_tokens(crate::ui::system_menu::NAMESPACE, None, window);
         let (_, _, secondary) = materials::frost_palette(&tokens);
         let caption = |text: String| div().text_size(px(12.)).text_color(secondary).child(text);
         let mut page = div()

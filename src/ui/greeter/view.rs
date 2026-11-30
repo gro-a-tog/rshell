@@ -79,7 +79,7 @@ pub(crate) fn open(
                 cx.spawn(async move |weak, cx| {
                     let mut clock = clock;
                     loop {
-                        clock = crate::top_bar::sample_next_minute(clock, cx.background_executor())
+                        clock = crate::ui::bar::sample_next_minute(clock, cx.background_executor())
                             .await;
                         if weak
                             .update(cx, |greeter, cx| {
@@ -199,9 +199,9 @@ impl Render for Greeter {
             .child(
                 div()
                     .text_2xl()
-                    .child(crate::top_bar::format_time(self.clock, Default::default())),
+                    .child(crate::ui::bar::format_time(self.clock, Default::default())),
             )
-            .children(crate::top_bar::format_date(
+            .children(crate::ui::bar::format_date(
                 self.clock,
                 crate::services::shell_config::DateDisplay::Long,
             ))

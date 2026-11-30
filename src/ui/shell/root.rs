@@ -37,28 +37,17 @@ use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
 };
-use crate::theme::{ControlState, CubicBezier, MaterialType, Tokens, controls, materials};
-
-mod backdrop;
-pub(crate) mod bar_tooltip;
-mod default_apps_page;
-mod dock;
-pub(crate) mod emerge;
-mod mishap;
-mod osd;
-mod settings;
-pub(crate) mod system_menu;
-mod toast;
-mod workspace_drag;
-use crate::top_bar;
-use mishap::Mishap;
-use settings::SettingsPanel;
+use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::osd::{Mishap, mishap};
+use crate::ui::settings::SettingsPanel;
+use crate::ui::shell::backdrop;
+use crate::ui::{bar, dock, emerge, osd, system_menu, toast, tooltip, workspace_drag};
 
 /// Namespace of the bar's layer-shell surface.
-const BAR_NAMESPACE: &str = "rshell-bar";
+pub(in crate::ui) const BAR_NAMESPACE: &str = "rshell-bar";
 
 /// The layer-shell namespace of the launcher.
-const LAUNCHER_NAMESPACE: &str = "rshell-launcher";
+pub(in crate::ui) const LAUNCHER_NAMESPACE: &str = "rshell-launcher";
 
 /// The layer-shell namespace of the standalone clipboard history.
 const CLIPBOARD_NAMESPACE: &str = "rshell-clipboard";
@@ -75,10 +64,10 @@ const BAR_OPEN_FALLBACK_MS: u64 = 750;
 
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
-struct BarTarget {
-    monitor_name: Option<String>,
-    display_id: DisplayId,
-    logical_width: f32,
+pub(in crate::ui) struct BarTarget {
+    pub(in crate::ui) monitor_name: Option<String>,
+    pub(in crate::ui) display_id: DisplayId,
+    pub(in crate::ui) logical_width: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,7 +84,7 @@ struct WallpaperOutput {
 /// shell opens child windows after the current update and uses this token to
 /// cancel stale requests.
 #[derive(Clone)]
-struct DeferredWindowRequest {
+pub(in crate::ui) struct DeferredWindowRequest {
     active: Rc<Cell<bool>>,
 }
 
@@ -112,7 +101,7 @@ impl DeferredWindowRequest {
         self.active.get()
     }
 
-    fn cancel(&self) {
+    pub(in crate::ui) fn cancel(&self) {
         self.active.set(false);
     }
 }
@@ -123,7 +112,7 @@ impl DeferredWindowRequest {
 /// reads `ShellApp` during that first draw would otherwise read an entity
 /// that is already mutably borrowed. The deferred callback runs at the app
 /// level, so the shell entity is free while the child renders.
-fn defer_window_open<V: Render + 'static>(
+pub(in crate::ui) fn defer_window_open<V: Render + 'static>(
     cx: &mut Context<ShellApp>,
     request: DeferredWindowRequest,
     label: &'static str,
@@ -164,34 +153,35 @@ fn defer_window_open<V: Render + 'static>(
 
 /// The rshell application root.
 pub struct ShellApp {
-    tokens: Tokens,
-    coordinator: Coordinator,
-    session: Session,
+    pub(in crate::ui) tokens: Tokens,
+    pub(in crate::ui) coordinator: Coordinator,
+    pub(in crate::ui) session: Session,
     status: ConnectionStatus,
-    availability: SessionAvailability,
+    pub(in crate::ui) availability: SessionAvailability,
     generation: SessionGeneration,
     clock: chrono::DateTime<chrono::Local>,
-    overview: OverviewConfirmedState,
-    capture_controller: Option<CaptureController>,
-    overview_panel: Option<AnyWindowHandle>,
+    pub(in crate::ui) overview: OverviewConfirmedState,
+    pub(in crate::ui) capture_controller: Option<CaptureController>,
+    pub(in crate::ui) overview_panel: Option<AnyWindowHandle>,
     overview_panel_entity: Option<Entity<OverviewPanel>>,
-    overview_window_request: Option<DeferredWindowRequest>,
-    settings_entity: Option<Entity<SettingsPanel>>,
-    popup_backdrops: HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
+    pub(in crate::ui) overview_window_request: Option<DeferredWindowRequest>,
+    pub(in crate::ui) settings_entity: Option<Entity<SettingsPanel>>,
+    pub(in crate::ui) popup_backdrops:
+        HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
 
     /// The display the shell's own Wayland surfaces connect to. An offline
     /// shell has none, so a scenario test never reaches the display it runs in.
-    display_socket: Option<crate::services::display_socket::DisplaySocket>,
-    system_menu_window: Option<AnyWindowHandle>,
-    system_menu_entry: Option<system_menu::MenuEntry>,
-    system_menu_request: Option<DeferredWindowRequest>,
-    system_scroll: system_menu::SystemScroll,
+    pub(in crate::ui) display_socket: Option<crate::services::display_socket::DisplaySocket>,
+    pub(in crate::ui) system_menu_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) system_menu_entry: Option<system_menu::MenuEntry>,
+    pub(in crate::ui) system_menu_request: Option<DeferredWindowRequest>,
+    pub(in crate::ui) system_scroll: system_menu::SystemScroll,
 
     /// The optional Wayland clipboard selection worker.
     clipboard_worker: Option<crate::services::clipboard_worker::ClipboardWorker>,
 
     /// Bounded clipboard entries kept only in memory.
-    clipboard_history: crate::services::clipboard_history::ClipboardHistory,
+    pub(in crate::ui) clipboard_history: crate::services::clipboard_history::ClipboardHistory,
 
     /// Current clipboard service status.
     clipboard_status: crate::services::clipboard_history::ClipboardStatus,
@@ -200,86 +190,86 @@ pub struct ShellApp {
     clipboard_clear_pending: bool,
 
     /// The clipboard history window, when it is open.
-    clipboard_window: Option<AnyWindowHandle>,
-    clipboard_entity: Option<Entity<ClipboardHistoryView>>,
+    pub(in crate::ui) clipboard_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) clipboard_entity: Option<Entity<ClipboardHistoryView>>,
 
     /// The pending clipboard history window request, if any.
-    clipboard_window_request: Option<DeferredWindowRequest>,
-    wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
+    pub(in crate::ui) clipboard_window_request: Option<DeferredWindowRequest>,
+    pub(in crate::ui) wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime,
 
     /// The latest user wallpaper request. Save results use its generation to
     /// avoid clearing the status of a newer request.
     wallpaper_user_apply_generation: Option<u64>,
     brightness_level: Option<u8>,
-    display_brightness: std::collections::BTreeMap<
+    pub(in crate::ui) display_brightness: std::collections::BTreeMap<
         String,
         crate::Result<crate::services::display_brightness::Reading>,
     >,
     keyboard_layout: Option<String>,
     keyboard_switch_pending: bool,
     device_state: crate::services::device_state::DeviceServiceState,
-    network_status: crate::services::network::NetworkStatus,
-    weather: Option<crate::services::weather::Reading>,
-    sensors: crate::services::sensors::Sample,
-    lock_keys: [bool; 2],
-    keep_awake: Option<zbus::zvariant::OwnedFd>,
-    keep_awake_pending: bool,
-    volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
+    pub(in crate::ui) network_status: crate::services::network::NetworkStatus,
+    pub(in crate::ui) weather: Option<crate::services::weather::Reading>,
+    pub(in crate::ui) sensors: crate::services::sensors::Sample,
+    pub(in crate::ui) lock_keys: [bool; 2],
+    pub(in crate::ui) keep_awake: Option<zbus::zvariant::OwnedFd>,
+    pub(in crate::ui) keep_awake_pending: bool,
+    pub(in crate::ui) volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
 
     /// The OSD notice and the pill that shows it under the bar.
-    osd: osd::Osd,
+    pub(in crate::ui) osd: osd::Osd,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
-    tray_menu: Option<system_menu::TrayMenu>,
-    tray_menu_request: u64,
-    tray_images: std::collections::BTreeMap<
+    pub(in crate::ui) tray_menu: Option<system_menu::TrayMenu>,
+    pub(in crate::ui) tray_menu_request: u64,
+    pub(in crate::ui) tray_images: std::collections::BTreeMap<
         crate::services::tray_dock_state::TrayItemIdentity,
         std::sync::Arc<gpui_kit::RenderImage>,
     >,
-    tray_worker: Option<crate::services::tray_worker::TrayWorker>,
+    pub(in crate::ui) tray_worker: Option<crate::services::tray_worker::TrayWorker>,
 
     /// Runtime status of the StatusNotifierWatcher registration.
     tray_status: crate::services::diagnostics::RuntimeStatus,
-    tray_dock: crate::services::tray_dock_state::TrayDockState,
+    pub(in crate::ui) tray_dock: crate::services::tray_dock_state::TrayDockState,
 
     /// The desktop entries that the shell can launch.
-    app_catalog: crate::services::app_launcher::AppCatalog,
+    pub(in crate::ui) app_catalog: crate::services::app_launcher::AppCatalog,
 
     /// Whether the launcher worker has published its desktop-entry catalog.
     launcher_catalog_loaded: bool,
 
     /// The serialized launcher worker. It owns the catalog and starts apps.
-    launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
+    pub(in crate::ui) launcher_worker: Option<crate::services::app_launcher::LauncherWorker>,
     next_launch_id: u64,
     pending_picker_launch: Option<u64>,
 
     /// The launcher window, when it is open.
-    launcher_window: Option<AnyWindowHandle>,
-    launcher_entity: Option<Entity<LauncherView>>,
+    pub(in crate::ui) launcher_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) launcher_entity: Option<Entity<LauncherView>>,
 
     /// The pending launcher window request, if any.
     launcher_window_request: Option<DeferredWindowRequest>,
 
     /// The running applications, grouped for the dock.
-    dock_apps: Vec<crate::services::dock::DockApp>,
-    dock_window: Option<AnyWindowHandle>,
-    dock_request: Option<DeferredWindowRequest>,
-    dock_target: Option<(DisplayId, u32, dock::Surface, bool)>,
-    dock_reveal: dock::EdgeReveal,
+    pub(in crate::ui) dock_apps: Vec<crate::services::dock::DockApp>,
+    pub(in crate::ui) dock_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) dock_request: Option<DeferredWindowRequest>,
+    pub(in crate::ui) dock_target: Option<(DisplayId, u32, dock::Surface, bool)>,
+    pub(in crate::ui) dock_reveal: dock::EdgeReveal,
 
     /// The accepted shell configuration. It owns the appearance preferences and
     /// the bar layout choices.
-    shell_config: crate::services::shell_config::ShellConfig,
+    pub(in crate::ui) shell_config: crate::services::shell_config::ShellConfig,
 
     /// The runtime that persists configuration updates off the UI thread.
     shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
     keyboard_name: Option<String>,
-    last_notification_revision: u64,
-    last_notification_arrival: u64,
-    notification_toast: Option<toast::Toast>,
-    toast_window: Option<AnyWindowHandle>,
-    toast_request: Option<DeferredWindowRequest>,
+    pub(in crate::ui) last_notification_revision: u64,
+    pub(in crate::ui) last_notification_arrival: u64,
+    pub(in crate::ui) notification_toast: Option<toast::Toast>,
+    pub(in crate::ui) toast_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) toast_request: Option<DeferredWindowRequest>,
     notification_shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     notification_server_thread: Option<std::thread::JoinHandle<()>>,
 
@@ -294,8 +284,8 @@ pub struct ShellApp {
     battery_unavailable: bool,
 
     /// Bounded history of failed user actions.
-    failure_history: crate::services::diagnostics::FailureHistory,
-    notification_coordinator: std::sync::Arc<
+    pub(in crate::ui) failure_history: crate::services::diagnostics::FailureHistory,
+    pub(in crate::ui) notification_coordinator: std::sync::Arc<
         std::sync::Mutex<crate::services::notification_state::NotificationCoordinator>,
     >,
 
@@ -303,17 +293,17 @@ pub struct ShellApp {
     /// retarget. The poller captures this value at spawn time and rejects
     /// frames and statuses from replaced workers.
     capture_instance: u64,
-    bar_window: Option<AnyWindowHandle>,
+    pub(in crate::ui) bar_window: Option<AnyWindowHandle>,
 
     /// The bar window that is cleared and input-transparent while the
     /// see-through workspace drag pane covers it.
-    drag_hidden_bar: Option<AnyWindowHandle>,
+    pub(in crate::ui) drag_hidden_bar: Option<AnyWindowHandle>,
 
     /// The one tooltip, of a control of the bar or the dock.
-    tooltips: bar_tooltip::Tooltips,
-    workspace_drag: workspace_drag::WorkspaceDrag,
-    drag_elasticity: u8,
-    bar_target: Option<BarTarget>,
+    pub(in crate::ui) tooltips: tooltip::Tooltips,
+    pub(in crate::ui) workspace_drag: workspace_drag::WorkspaceDrag,
+    pub(in crate::ui) drag_elasticity: u8,
+    pub(in crate::ui) bar_target: Option<BarTarget>,
 
     /// Background wallpaper surfaces, keyed by output name.
     background_surfaces: std::collections::BTreeMap<
@@ -322,19 +312,20 @@ pub struct ShellApp {
     >,
 
     /// The currently displayed wallpaper image.
-    background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
+    pub(in crate::ui) background_image:
+        Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
 
     /// What is behind each shell surface, for the contrast rule.
-    backdrops: backdrop::Backdrops,
+    pub(in crate::ui) backdrops: backdrop::Backdrops,
     wallpaper_border_queued: bool,
     bar_open_pending: bool,
-    output_router: OutputRouter,
+    pub(in crate::ui) output_router: OutputRouter,
     monitor_refresh_in_flight: bool,
     monitor_refresh_needed: bool,
     preferred_output: Option<String>,
 
     /// Whether this state runs without compositor-backed runtime surfaces.
-    offline_mode: bool,
+    pub(in crate::ui) offline_mode: bool,
     _display_subscription: Option<Subscription>,
 }
 
@@ -371,7 +362,7 @@ impl StartupSettings {
 ///
 /// They start before the shell entity, so a failure stops startup the way a
 /// failed [`Session::start`] does.
-struct StartupRuntimes {
+pub(in crate::ui) struct StartupRuntimes {
     shell_config: crate::services::shell_config::ShellConfigRuntime,
     wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime,
 }
@@ -394,7 +385,9 @@ impl StartupRuntimes {
     /// shell configuration runtime saves to `config_path`. Fails when the OS
     /// refuses a worker thread.
     #[cfg(test)]
-    fn start_for_test(config_path: impl Into<std::path::PathBuf>) -> crate::Result<Self> {
+    pub(in crate::ui) fn start_for_test(
+        config_path: impl Into<std::path::PathBuf>,
+    ) -> crate::Result<Self> {
         Ok(Self {
             shell_config: crate::services::shell_config::ShellConfigRuntime::from_path(
                 crate::services::shell_config::ShellConfig::default(),
@@ -485,7 +478,7 @@ impl ShellApp {
         let mut clock = startup.clock;
         cx.spawn(async move |weak, cx| {
             loop {
-                clock = top_bar::sample_next_minute(clock, cx.background_executor()).await;
+                clock = bar::sample_next_minute(clock, cx.background_executor()).await;
                 if weak
                     .update(cx, |shell, cx| {
                         shell.clock = clock;
@@ -1148,7 +1141,7 @@ impl ShellApp {
     /// compositor, session bus, audio device, or power service. They start
     /// `runtimes` with [`StartupRuntimes::start_for_test`].
     #[cfg(test)]
-    fn new_for_test(cx: &mut Context<Self>, runtimes: StartupRuntimes) -> Self {
+    pub(in crate::ui) fn new_for_test(cx: &mut Context<Self>, runtimes: StartupRuntimes) -> Self {
         let startup = StartupSettings {
             shell: runtimes.shell_config.settings().clone(),
             wallpaper: runtimes.wallpaper.settings().clone(),
@@ -1410,7 +1403,7 @@ impl ShellApp {
 
     /// Record the coordinator's latest failure in the diagnostics history, and
     /// show it in the OSD pill.
-    fn record_last_coordinator_failure(&mut self) {
+    pub(in crate::ui) fn record_last_coordinator_failure(&mut self) {
         let Some(message) = self.coordinator.last_error().cloned() else {
             return;
         };
@@ -1420,11 +1413,14 @@ impl ShellApp {
 
     /// The local wall-clock time as `HH:MM`.
     pub fn time(&self) -> String {
-        top_bar::format_time(self.clock, self.shell_config.shell.clock_format)
+        bar::format_time(self.clock, self.shell_config.shell.clock_format)
     }
 
-    fn date(&self, display: crate::services::shell_config::DateDisplay) -> Option<String> {
-        top_bar::format_date(self.clock, display)
+    pub(in crate::ui) fn date(
+        &self,
+        display: crate::services::shell_config::DateDisplay,
+    ) -> Option<String> {
+        bar::format_date(self.clock, display)
     }
 
     /// Whether the overview panel is currently visible.
@@ -1482,7 +1478,7 @@ impl ShellApp {
 
     /// Toggle the overview panel. Showing starts the per-window capture stream;
     /// hiding stops it and returns focus.
-    pub(crate) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_overview(&mut self, cx: &mut Context<Self>) {
         if self.overview.is_visible() || self.overview_window_request.is_some() {
             self.hide_overview(cx);
         } else {
@@ -1490,7 +1486,7 @@ impl ShellApp {
         }
     }
 
-    fn dismiss_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn dismiss_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         if self.system_menu_window == Some(popup) {
             self.close_system_menu(cx);
         } else if self.clipboard_window == Some(popup) {
@@ -1504,7 +1500,7 @@ impl ShellApp {
         }
     }
 
-    fn observe_popup_closes(cx: &mut Context<Self>) {
+    pub(in crate::ui) fn observe_popup_closes(cx: &mut Context<Self>) {
         // An output can disappear while a popup is open. Release its backdrop
         // and clear the handle so the next request can open the popup again.
         let weak = cx.weak_entity();
@@ -1537,7 +1533,7 @@ impl ShellApp {
         .detach();
     }
 
-    fn retract_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn retract_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         if self.launcher_window == Some(popup) {
             self.retract_launcher(false, cx);
         } else if self.system_menu_window == Some(popup) {
@@ -1580,7 +1576,7 @@ impl ShellApp {
         }
     }
 
-    fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         self.popup_backdrops.remove(&popup);
         let _ = popup.update(cx, |_, window, _| window.remove_window());
     }
@@ -1617,7 +1613,7 @@ impl ShellApp {
     /// Place a frost panel's layer surface and return the motion it opens
     /// with. From a control, the panel emerges from `anchor`. Without one, a
     /// `right_aligned` panel opens under the bar's right end.
-    fn overlay_motion(
+    pub(in crate::ui) fn overlay_motion(
         &mut self,
         options: &mut WindowOptions,
         namespace: &str,
@@ -1640,7 +1636,7 @@ impl ShellApp {
             (None, Some(display), Some(bounds)) if right_aligned => {
                 let output = self.logical_display_size(&*display);
                 let desired = bounds.get_bounds().size;
-                let top = px(top_bar::BAR_HEIGHT + 8.);
+                let top = px(bar::BAR_HEIGHT + 8.);
                 let panel = size(
                     desired.width.min((output.width - px(24.)).max(px(1.))),
                     desired
@@ -1691,7 +1687,7 @@ impl ShellApp {
     /// Tell the backdrops where the card of the surface `namespace` sits on
     /// it, so its tint is checked against what is behind the card and not
     /// against what is behind the room for its shadow.
-    fn set_surface_card(&mut self, namespace: &str, motion: &emerge::Emerge) {
+    pub(in crate::ui) fn set_surface_card(&mut self, namespace: &str, motion: &emerge::Emerge) {
         let margin = motion.margin();
         self.backdrops.set_card_inset(
             namespace,
@@ -1748,7 +1744,7 @@ impl ShellApp {
     }
 
     /// Toggle the clipboard history window.
-    pub(crate) fn toggle_clipboard_history(
+    pub(in crate::ui) fn toggle_clipboard_history(
         &mut self,
         anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
@@ -1847,7 +1843,7 @@ impl ShellApp {
     }
 
     /// Close the clipboard history window.
-    fn close_clipboard_history(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_clipboard_history(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.clipboard_window_request.take() {
             request.cancel();
         }
@@ -1923,7 +1919,7 @@ impl ShellApp {
         self.brightness_level
     }
 
-    fn refresh_display_brightness(&mut self) {
+    pub(in crate::ui) fn refresh_display_brightness(&mut self) {
         if !self.shell_config.shell.show_brightness {
             return;
         }
@@ -1941,7 +1937,7 @@ impl ShellApp {
         }
     }
 
-    fn adjust_display_brightness(&mut self, output: &str, steps: i8) {
+    pub(in crate::ui) fn adjust_display_brightness(&mut self, output: &str, steps: i8) {
         if steps == 0
             || !self.shell_config.shell.show_brightness
             || !self
@@ -1966,7 +1962,7 @@ impl ShellApp {
     }
 
     /// Apply every result the volume worker has published since the last poll.
-    fn poll_volume_results(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn poll_volume_results(&mut self, cx: &mut Context<Self>) {
         let Some(worker) = &self.volume_worker else {
             return;
         };
@@ -2087,7 +2083,7 @@ impl ShellApp {
         );
     }
 
-    fn toggle_dock_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_dock_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         let pinned = self
             .shell_config_runtime
             .desired()
@@ -2098,7 +2094,7 @@ impl ShellApp {
         self.set_dock_pin(id, !pinned, cx);
     }
 
-    fn set_dock_pin(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn set_dock_pin(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
         let mut next = self.shell_config_runtime.desired().clone();
         let pins = &mut next.shell.dock_pins;
         if pinned {
@@ -2137,7 +2133,7 @@ impl ShellApp {
         }
     }
 
-    fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         if self.keep_awake.take().is_some() {
             cx.notify();
             return;
@@ -2562,7 +2558,7 @@ impl ShellApp {
     }
 
     /// Poll the configuration worker and apply one accepted or rejected result.
-    fn poll_shell_config_result(
+    pub(in crate::ui) fn poll_shell_config_result(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<crate::services::shell_config::ConfigResult> {
@@ -2618,12 +2614,12 @@ impl ShellApp {
     }
 
     /// Whether the launcher is open or waiting for its surface.
-    pub(crate) fn launcher_visible(&self) -> bool {
+    pub(in crate::ui) fn launcher_visible(&self) -> bool {
         self.launcher_window.is_some() || self.launcher_window_request.is_some()
     }
 
     /// Toggle the application launcher window.
-    pub(crate) fn toggle_launcher(
+    pub(in crate::ui) fn toggle_launcher(
         &mut self,
         anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
@@ -2765,7 +2761,7 @@ impl ShellApp {
     }
 
     /// Close the application launcher window.
-    fn close_launcher(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_launcher(&mut self, cx: &mut Context<Self>) {
         self.pending_picker_launch = None;
         if let Some(request) = self.launcher_window_request.take() {
             request.cancel();
@@ -2876,7 +2872,7 @@ impl ShellApp {
     /// A failed result keeps the shown wallpaper and reports the error. The
     /// method returns the generation and settings to save when the result
     /// answers the latest user apply.
-    fn show_wallpaper_result(
+    pub(in crate::ui) fn show_wallpaper_result(
         &mut self,
         result: crate::services::wallpaper_runtime::ApplyResult,
         cx: &mut Context<Self>,
@@ -2922,7 +2918,7 @@ impl ShellApp {
     }
 
     /// Dispatch one local command request and send its bounded reply.
-    fn dispatch_command_request(
+    pub(in crate::ui) fn dispatch_command_request(
         &mut self,
         command: &str,
         reply_tx: std::sync::mpsc::Sender<String>,
@@ -2945,7 +2941,7 @@ impl ShellApp {
     }
 
     /// Close the overview panel window and drop its entity handle.
-    fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_overview_panel(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.overview_window_request.take() {
             request.cancel();
         }
@@ -2963,7 +2959,7 @@ impl ShellApp {
 
     /// Open the overview panel surface on the focused output.
     ///
-    fn open_overview_panel(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_overview_panel(&mut self, cx: &mut Context<Self>) {
         if self.availability.command_session().is_some() {
             self.close_launcher(cx);
             self.close_clipboard_history(cx);
@@ -3129,7 +3125,7 @@ impl ShellApp {
 
     /// Hide the overview, stop the capture stream, close the panel, and return
     /// focus.
-    fn hide_overview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn hide_overview(&mut self, cx: &mut Context<Self>) {
         self.stop_capture();
         self.close_overview_panel(cx);
         self.overview.set_visible(false);
@@ -3137,7 +3133,7 @@ impl ShellApp {
     }
 
     /// Close the overview panel window and drop its entity handle.
-    fn focused_display_id(&self, cx: &App) -> Option<DisplayId> {
+    pub(in crate::ui) fn focused_display_id(&self, cx: &App) -> Option<DisplayId> {
         let focused = self.output_router.outputs().find(|route| route.focused());
         let name = focused.map(|route| route.name().to_owned());
         let displays = cx.displays();
@@ -3215,7 +3211,7 @@ impl ShellApp {
     }
 
     /// Apply one update from the session runtime.
-    fn handle_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn handle_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::Connected { session } => {
                 if !self.availability.connected(session) {
@@ -3523,7 +3519,7 @@ impl ShellApp {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 bounds.origin,
-                size(px(target.logical_width), px(top_bar::BAR_HEIGHT)),
+                size(px(target.logical_width), px(bar::BAR_HEIGHT)),
             ))),
             focus: false,
             show: true,
@@ -3533,7 +3529,7 @@ impl ShellApp {
                 anchor: layer_shell::Anchor::TOP
                     | layer_shell::Anchor::LEFT
                     | layer_shell::Anchor::RIGHT,
-                exclusive_zone: Some(px(top_bar::BAR_HEIGHT)),
+                exclusive_zone: Some(px(bar::BAR_HEIGHT)),
                 exclusive_edge: Some(layer_shell::Anchor::TOP),
                 margin: Some((px(0.), px(0.), px(0.), px(0.))),
                 keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
@@ -3714,7 +3710,7 @@ impl ShellApp {
     }
 
     /// Get the compositor size for positions in layer-shell coordinates.
-    fn logical_display_size(
+    pub(in crate::ui) fn logical_display_size(
         &self,
         display: &dyn PlatformDisplay,
     ) -> gpui_kit::Size<gpui_kit::Pixels> {
@@ -3771,7 +3767,7 @@ impl ShellApp {
                 // fractional scale. Resize the existing surface in place.
                 let resized = window
                     .update(cx, |_, window, _| {
-                        window.resize(size(px(target.logical_width), px(top_bar::BAR_HEIGHT)));
+                        window.resize(size(px(target.logical_width), px(bar::BAR_HEIGHT)));
                     })
                     .is_ok();
                 if resized {
@@ -3862,7 +3858,7 @@ impl Render for ShellApp {
         if hidden {
             div().size_full().into_any_element()
         } else {
-            top_bar::render(self, window, cx).into_any_element()
+            bar::render(self, window, cx).into_any_element()
         }
     }
 }
@@ -4194,7 +4190,7 @@ impl Render for BackgroundSurface {
 /// whole pixel, and one pixel more for an edge that falls between two
 /// pixels. An axis that draws the image at its own size or smaller gets
 /// none.
-fn wallpaper_overscan(
+pub(in crate::ui) fn wallpaper_overscan(
     fitted: gpui_kit::Size<gpui_kit::Pixels>,
     image: gpui_kit::Size<gpui_kit::Pixels>,
 ) -> gpui_kit::Size<gpui_kit::Pixels> {
@@ -4211,7 +4207,7 @@ fn wallpaper_overscan(
     )
 }
 
-fn wallpaper_size(
+pub(in crate::ui) fn wallpaper_size(
     fit: crate::services::wallpaper::WallpaperFit,
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
     image: gpui_kit::Size<gpui_kit::Pixels>,
@@ -4273,7 +4269,7 @@ fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
             });
             info!(
                 "bar opened on display_id={display_id:?} monitor={monitor_name:?} namespace={BAR_NAMESPACE} exclusive_zone={}",
-                top_bar::BAR_HEIGHT
+                bar::BAR_HEIGHT
             );
         }
         Err(error) => {
@@ -4373,12 +4369,12 @@ pub fn open_smoke_window(cx: &mut App, seconds: u64) {
 }
 
 /// Runtime information displayed inside the system menu.
-struct DiagnosticsView {
+pub(in crate::ui) struct DiagnosticsView {
     shell: Entity<ShellApp>,
 }
 
 impl DiagnosticsView {
-    fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
+    pub(in crate::ui) fn new(shell: Entity<ShellApp>, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor()
@@ -4650,7 +4646,7 @@ impl Render for DiagnosticsView {
 /// It shows a `ClipboardHistoryView` under a title, and Escape retracts it.
 pub struct ClipboardHistoryWindow {
     shell: Entity<ShellApp>,
-    motion: emerge::Emerge,
+    pub(in crate::ui) motion: emerge::Emerge,
     page: Entity<ClipboardHistoryView>,
 }
 
@@ -4734,15 +4730,15 @@ pub struct ClipboardHistoryView {
 
     /// The namespace of the frost surface that shows the page.
     namespace: &'static str,
-    selected_index: usize,
+    pub(in crate::ui) selected_index: usize,
     focus_handle: FocusHandle,
 
     /// The focus handles of the listed entries.
-    rows: RowFocus,
+    pub(in crate::ui) rows: RowFocus,
 
     /// Where the list is scrolled to. The list brings the entry that takes
     /// the keyboard into view.
-    scroll: gpui_kit::ScrollHandle,
+    pub(in crate::ui) scroll: gpui_kit::ScrollHandle,
 
     /// Keeps the keyboard interception alive while the page is shown.
     _key_subscription: Subscription,
@@ -4771,7 +4767,7 @@ impl ClipboardKey {
 
 impl ClipboardHistoryView {
     /// Build the page for the frost surface `namespace` that shows it.
-    fn new(
+    pub(in crate::ui) fn new(
         shell: Entity<ShellApp>,
         namespace: &'static str,
         window: &mut Window,
@@ -5020,14 +5016,14 @@ impl Render for ClipboardHistoryView {
 /// the selected entry, and Escape closes the window.
 pub struct LauncherView {
     shell: Entity<ShellApp>,
-    motion: emerge::Emerge,
+    pub(in crate::ui) motion: emerge::Emerge,
     search: Entity<gpui_kit::component::input::InputState>,
-    query: String,
-    selected_id: Option<String>,
+    pub(in crate::ui) query: String,
+    pub(in crate::ui) selected_id: Option<String>,
     scroll: gpui_kit::UniformListScrollHandle,
 
     /// The focus handles of the listed rows.
-    rows: RowFocus,
+    pub(in crate::ui) rows: RowFocus,
 
     /// Intercepts launcher keys before the text input consumes them.
     _key_subscription: Subscription,
@@ -5036,7 +5032,7 @@ pub struct LauncherView {
 /// A focus handle for each row of a list, so that Tab stops on a row, the
 /// row draws the focus ring, and the list's selection follows the keyboard.
 #[derive(Default)]
-struct RowFocus {
+pub(in crate::ui) struct RowFocus {
     handles: Vec<FocusHandle>,
 }
 
@@ -5051,7 +5047,7 @@ impl RowFocus {
     }
 
     /// The row that has the keyboard.
-    fn focused(&self, window: &Window) -> Option<usize> {
+    pub(in crate::ui) fn focused(&self, window: &Window) -> Option<usize> {
         self.handles
             .iter()
             .position(|handle| handle.is_focused(window))
@@ -5060,8 +5056,8 @@ impl RowFocus {
 
 /// One launcher row prepared for rendering.
 #[derive(Clone, Debug)]
-struct LauncherItem {
-    id: String,
+pub(in crate::ui) struct LauncherItem {
+    pub(in crate::ui) id: String,
     name: String,
     icon_path: Option<std::path::PathBuf>,
 }
@@ -5187,7 +5183,7 @@ impl LauncherView {
         self.set_query(query, cx);
     }
 
-    fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
+    pub(in crate::ui) fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
         self.shell
             .read(cx)
             .app_catalog()
@@ -5520,10 +5516,6 @@ impl gpui_kit::Render for LauncherView {
 }
 
 // region:    --- Tests
-
-#[cfg(test)]
-#[path = "app/scenario_tests.rs"]
-mod scenario_tests;
 
 #[cfg(test)]
 mod tests {

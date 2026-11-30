@@ -19,11 +19,11 @@ use gpui_kit::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::emerge;
-use crate::app::{ShellApp, system_menu};
 use crate::domain::WorkspaceId;
 use crate::services::state_sync::ConnectionStatus;
 use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::shell::ShellApp;
+use crate::ui::{emerge, system_menu};
 use system_menu::icon;
 
 /// Height of the bar in logical pixels.
@@ -273,7 +273,7 @@ fn render_launcher_button(
         materials::control("launcher-button", tokens, ControlState::Resting)
             .aria_label("Apps")
             .when(!shell.launcher_visible(), |button| {
-                crate::app::bar_tooltip::attach(button, "apps", "Apps".into(), cx)
+                crate::ui::tooltip::attach(button, "apps", "Apps".into(), cx)
             })
             .child(icon(IconName::Grid2x2, materials::bar_inks(tokens).0)),
         shell.launcher_visible(),

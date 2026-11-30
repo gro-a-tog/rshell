@@ -23,7 +23,7 @@ const GAP: Pixels = px(12.);
 /// How long an emerge takes, from the motion tokens and the reduced-motion
 /// preference.
 #[derive(Clone, Copy)]
-pub(crate) struct Timing {
+pub(in crate::ui) struct Timing {
     open: Duration,
     close: Duration,
     close_ease: CubicBezier,
@@ -33,7 +33,7 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    pub(crate) fn new(tokens: &Tokens) -> Self {
+    pub(in crate::ui) fn new(tokens: &Tokens) -> Self {
         let motion = tokens.motion;
         Self {
             open: motion.popover.open,
@@ -49,7 +49,7 @@ impl Timing {
 
 /// The container of a frost panel's content, with frost's font and ink.
 /// [`Emerge::panel`] draws the frost itself behind it.
-pub(super) fn frost_surface(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
+pub(in crate::ui) fn frost_surface(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
     let (_, ink, _) = materials::frost_palette(tokens);
     div()
         .size_full()
@@ -84,7 +84,7 @@ fn blur_output(display: &dyn gpui_kit::PlatformDisplay) -> Option<uuid::Uuid> {
 }
 
 /// Use the laid-out control bounds for mouse and keyboard activation.
-pub(crate) fn trigger<V: 'static>(
+pub(in crate::ui) fn trigger<V: 'static>(
     control: Stateful<Div>,
     cx: &Context<V>,
     activate: impl Fn(&mut V, Bounds<Pixels>, &mut Window, &mut Context<V>) + 'static,
@@ -92,14 +92,18 @@ pub(crate) fn trigger<V: 'static>(
     trigger_with(control, cx, activate, |control| control)
 }
 
-pub(crate) fn bar_trigger(
+pub(in crate::ui) fn bar_trigger(
     id: &'static str,
     control: Stateful<Div>,
     open: bool,
     tokens: &Tokens,
-    cx: &Context<super::ShellApp>,
-    activate: impl Fn(&mut super::ShellApp, Bounds<Pixels>, &mut Window, &mut Context<super::ShellApp>)
-    + 'static,
+    cx: &Context<crate::ui::shell::ShellApp>,
+    activate: impl Fn(
+        &mut crate::ui::shell::ShellApp,
+        Bounds<Pixels>,
+        &mut Window,
+        &mut Context<crate::ui::shell::ShellApp>,
+    ) + 'static,
 ) -> Div {
     use crate::theme::ControlState;
     let (fill, edge, _) =
@@ -166,7 +170,7 @@ fn trigger_with<V: 'static, E: IntoElement>(
 }
 
 /// Trigger bounds in logical pixels relative to a specific output.
-pub(crate) struct OverlayAnchor {
+pub(in crate::ui) struct OverlayAnchor {
     button: Bounds<Pixels>,
     display_id: DisplayId,
     output: Size<Pixels>,
@@ -178,7 +182,7 @@ impl OverlayAnchor {
         button: Bounds<Pixels>,
         window: &Window,
         app: &gpui_kit::App,
-        shell: &super::ShellApp,
+        shell: &crate::ui::shell::ShellApp,
     ) -> Option<Self> {
         let mut anchor = Self::new(button, window, app, shell)?;
         // The full-width bar has already been configured in the layer's
@@ -191,7 +195,7 @@ impl OverlayAnchor {
         button: Bounds<Pixels>,
         window: &Window,
         app: &gpui_kit::App,
-        shell: &super::ShellApp,
+        shell: &crate::ui::shell::ShellApp,
     ) -> Option<Self> {
         let display = window.display(app)?;
         let output = shell.logical_display_size(&*display);
@@ -208,7 +212,7 @@ impl OverlayAnchor {
         self
     }
 
-    pub(super) fn place(self, options: &mut WindowOptions, tokens: &Tokens) -> Emerge {
+    pub(in crate::ui) fn place(self, options: &mut WindowOptions, tokens: &Tokens) -> Emerge {
         let Some(bounds) = options.window_bounds else {
             return Emerge::new(None);
         };
@@ -224,12 +228,12 @@ impl OverlayAnchor {
     }
 }
 
-pub(super) trait EmergeView: Render {
+pub(in crate::ui) trait EmergeView: Render {
     fn motion(&mut self) -> &mut Emerge;
 }
 
 /// Redirect an existing overlay without losing the trigger used to open it.
-pub(super) fn retract<V: EmergeView + 'static>(
+pub(in crate::ui) fn retract<V: EmergeView + 'static>(
     window: Option<AnyWindowHandle>,
     toggle: bool,
     timing: Timing,
@@ -251,7 +255,7 @@ pub(super) fn retract<V: EmergeView + 'static>(
         })
 }
 
-pub(super) struct Emerge {
+pub(in crate::ui) struct Emerge {
     /// The control's centre on the edge the panel grows from, from the
     /// corner of the stage: the card and the gutter that joins it to the
     /// control.
@@ -327,7 +331,7 @@ impl PopoverPlacement {
         let top_inset = if opens_up {
             GAP
         } else {
-            px(crate::top_bar::BAR_HEIGHT).max(edge) + GAP - edge
+            px(crate::ui::bar::BAR_HEIGHT).max(edge) + GAP - edge
         };
         let available = if opens_up { above } else { below };
         let height = desired
@@ -496,12 +500,12 @@ impl Emerge {
     }
 
     /// Grow into place from the panel's top edge instead of showing settled.
-    pub(super) fn with_opening(mut self) -> Self {
+    pub(in crate::ui) fn with_opening(mut self) -> Self {
         self.from = 0.;
         self
     }
 
-    pub(super) fn without_blur(mut self) -> Self {
+    pub(in crate::ui) fn without_blur(mut self) -> Self {
         self.blur_origin = None;
         self
     }
@@ -588,7 +592,7 @@ impl Emerge {
 
     pub fn finish_popup<V: 'static>(
         &mut self,
-        shell: &gpui_kit::Entity<super::ShellApp>,
+        shell: &gpui_kit::Entity<crate::ui::shell::ShellApp>,
         window: &Window,
         tokens: &Tokens,
         cx: &mut Context<V>,
@@ -747,7 +751,7 @@ impl Emerge {
 
     /// The card's shape at rest. A panel that opened from a control on an
     /// edge carries the nub that points at it. §2.3
-    pub(super) fn shape(&self, card: Bounds<Pixels>, tokens: &Tokens) -> Card {
+    pub(in crate::ui) fn shape(&self, card: Bounds<Pixels>, tokens: &Tokens) -> Card {
         let pointer = self.origin.filter(|_| self.anchored()).map(|origin| {
             Pointer::new(
                 f32::from(origin.x),

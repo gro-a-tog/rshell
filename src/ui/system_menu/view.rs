@@ -1,18 +1,29 @@
 //! The bar's clock and quick controls.
 
-use super::*;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::{
+    App, Bounds, Context, Entity, FocusHandle, IntoElement, MouseButton, Render, Role, ScrollDelta,
+    ScrollEvent, Subscription, Svg, Window, WindowBounds, WindowOptions, div, img, prelude::*, px,
+    size,
+};
+
 use crate::services::network::{ConnectionKind, NetworkStatus};
 use crate::services::quick_controls;
-use crate::theme::controls;
-use gpui_kit::assets::IconName;
-use gpui_kit::{Role, ScrollDelta, ScrollEvent, Svg};
-use std::sync::PoisonError;
-use std::time::Instant;
+use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
+use crate::ui::osd::mishap;
+use crate::ui::settings::SettingsPanel;
+use crate::ui::shell::{
+    ClipboardHistoryView, DeferredWindowRequest, DiagnosticsView, ShellApp, defer_window_open,
+};
+use crate::ui::{emerge, tooltip};
 
 /// The layer-shell namespace of the system menu and the panels it shows.
-pub(super) const NAMESPACE: &str = "rshell-system-menu";
+pub(in crate::ui) const NAMESPACE: &str = "rshell-system-menu";
 
-pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
+pub(in crate::ui) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
     gpui_kit::svg()
         .path(name.path())
         .size(px(15.))
@@ -53,7 +64,7 @@ fn network_indicator(status: &NetworkStatus) -> (IconName, String) {
     }
 }
 
-pub(crate) fn battery_indicator(
+pub(in crate::ui) fn battery_indicator(
     id: &'static str,
     battery: &crate::services::device_state::BatteryState,
     ink: gpui_kit::Rgba,
@@ -125,7 +136,7 @@ impl Control {
 }
 
 #[derive(Default)]
-pub(super) struct SystemScroll {
+pub(in crate::ui) struct SystemScroll {
     volume: ScrollSteps,
     brightness: ScrollSteps,
     display_brightness: std::collections::BTreeMap<String, ScrollSteps>,
@@ -176,7 +187,7 @@ impl ShellApp {
         control.adjust(self, steps);
     }
 
-    pub(super) fn toggle_system_menu(
+    pub(in crate::ui) fn toggle_system_menu(
         &mut self,
         anchor: Option<emerge::OverlayAnchor>,
         cx: &mut Context<Self>,
@@ -298,7 +309,7 @@ impl ShellApp {
         );
     }
 
-    pub(super) fn retract_system_menu(&mut self, toggle: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn retract_system_menu(&mut self, toggle: bool, cx: &mut Context<Self>) {
         if !emerge::retract::<SystemMenu>(
             self.system_menu_window,
             toggle,
@@ -309,7 +320,7 @@ impl ShellApp {
         }
     }
 
-    pub(super) fn close_system_menu(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn close_system_menu(&mut self, cx: &mut Context<Self>) {
         self.tray_menu = None;
         self.system_menu_entry = None;
         self.settings_entity = None;
@@ -366,7 +377,7 @@ fn sensor_indicators(sample: &crate::services::sensors::Sample) -> impl Iterator
     .flatten()
 }
 
-pub(crate) fn render_sensor_trigger(
+pub(in crate::ui) fn render_sensor_trigger(
     shell: &ShellApp,
     tokens: &Tokens,
     cx: &mut Context<ShellApp>,
@@ -376,7 +387,7 @@ pub(crate) fn render_sensor_trigger(
         .aria_label("System sensors")
         .gap_2()
         .when(!open, |control| {
-            super::bar_tooltip::attach(control, "sensors", "System sensors".into(), cx)
+            tooltip::attach(control, "sensors", "System sensors".into(), cx)
         })
         .child(icon(IconName::Activity, materials::bar_inks(tokens).0))
         .children(sensor_indicators(&shell.sensors));
@@ -395,7 +406,7 @@ pub(crate) fn render_sensor_trigger(
     )
 }
 
-pub(crate) fn render_trigger(
+pub(in crate::ui) fn render_trigger(
     shell: &ShellApp,
     tokens: &Tokens,
     cx: &mut Context<ShellApp>,
@@ -430,7 +441,7 @@ pub(crate) fn render_trigger(
     let control = materials::control("system-menu", tokens, ControlState::Resting)
         .gap_2()
         .aria_label("System menu")
-        .child(super::bar_tooltip::attach(
+        .child(tooltip::attach(
             div()
                 .id("network-status")
                 .aria_label(network_label.clone())
@@ -449,7 +460,7 @@ pub(crate) fn render_trigger(
                             || shell.shell_config.shell.always_show_battery_on_bar)
                 })
                 .map(|battery| {
-                    super::bar_tooltip::attach(
+                    tooltip::attach(
                         battery_indicator("bar-battery", battery, ink),
                         "battery",
                         format!("Battery {}%", battery.percentage),
@@ -490,7 +501,7 @@ pub(crate) fn render_trigger(
         .children(volume)
         .children(shell.weather.as_ref().map(|weather| {
             let label = format!("Lima, {}, {}°C", weather.condition, weather.temperature);
-            super::bar_tooltip::attach(
+            tooltip::attach(
                 div()
                     .id("bar-weather")
                     .aria_label(label.clone())
@@ -532,10 +543,10 @@ use crate::services::{
     status_notifier::MenuItem, tray_dock_state::TrayItemIdentity, tray_worker::TrayCommand,
 };
 
-pub(super) struct TrayMenu {
+pub(in crate::ui) struct TrayMenu {
     identity: TrayItemIdentity,
     parents: Vec<i32>,
-    pub(super) items: Option<Result<Vec<MenuItem>, crate::Failure>>,
+    pub(in crate::ui) items: Option<Result<Vec<MenuItem>, crate::Failure>>,
 }
 
 impl ShellApp {
@@ -561,18 +572,18 @@ impl ShellApp {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MenuEntry {
+pub(in crate::ui) enum MenuEntry {
     Controls,
     Settings,
     Sensors,
 }
 
-pub(super) struct SystemMenu {
+pub(in crate::ui) struct SystemMenu {
     shell: Entity<ShellApp>,
     focus: FocusHandle,
     showing_notifications: bool,
-    settings: Option<Entity<super::SettingsPanel>>,
-    information: Option<Entity<super::DiagnosticsView>>,
+    settings: Option<Entity<SettingsPanel>>,
+    information: Option<Entity<DiagnosticsView>>,
     clipboard: Option<Entity<ClipboardHistoryView>>,
     showing_sensors: bool,
     quick_controls: Option<quick_controls::State>,
@@ -650,12 +661,12 @@ impl SystemMenu {
         cx.notify();
     }
 
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = self.shell.read(cx);
         let wallpaper = shell.wallpaper_runtime.settings().clone();
         let config = shell.shell_config.clone();
-        let settings = cx
-            .new(|cx| super::SettingsPanel::new(self.shell.clone(), window, cx, wallpaper, config));
+        let settings =
+            cx.new(|cx| SettingsPanel::new(self.shell.clone(), window, cx, wallpaper, config));
         self.shell.update(cx, |shell, cx| {
             shell.settings_entity = Some(settings.clone());
             cx.notify();
@@ -665,32 +676,32 @@ impl SystemMenu {
     }
 
     #[cfg(test)]
-    pub(super) fn showing_information(&self) -> bool {
+    pub(in crate::ui) fn showing_information(&self) -> bool {
         self.information.is_some()
     }
 
     #[cfg(test)]
-    pub(super) fn showing_clipboard(&self) -> bool {
+    pub(in crate::ui) fn showing_clipboard(&self) -> bool {
         self.clipboard.is_some()
     }
 
     #[cfg(test)]
-    pub(super) fn retracting(&self) -> bool {
+    pub(in crate::ui) fn retracting(&self) -> bool {
         self.motion.retracting()
     }
 
-    pub(super) fn open_information(&mut self, cx: &mut Context<Self>) {
-        self.information = Some(cx.new(|cx| super::DiagnosticsView::new(self.shell.clone(), cx)));
+    pub(in crate::ui) fn open_information(&mut self, cx: &mut Context<Self>) {
+        self.information = Some(cx.new(|cx| DiagnosticsView::new(self.shell.clone(), cx)));
         cx.notify();
     }
 
-    pub(super) fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clipboard =
             Some(cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), NAMESPACE, window, cx)));
         cx.notify();
     }
 
-    pub(super) fn back_to_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn back_to_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
             self.shell.update(cx, |shell, cx| {
                 shell.settings_entity = None;
@@ -1188,7 +1199,7 @@ impl SystemMenu {
                     .aria_label(label)
                     .tooltip({
                         let tokens = tokens.clone();
-                        move |_, cx| super::bar_tooltip::inline(label.into(), &tokens, cx)
+                        move |_, cx| tooltip::inline(label.into(), &tokens, cx)
                     })
                     .child(icon(symbol, ink)),
                 cx,
@@ -1232,7 +1243,7 @@ impl SystemMenu {
                     .aria_label(title.clone())
                     .tooltip({
                         let tokens = tokens.clone();
-                        move |_, cx| super::bar_tooltip::inline(title.clone(), &tokens, cx)
+                        move |_, cx| tooltip::inline(title.clone(), &tokens, cx)
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.shell.update(cx, |shell, cx| {
