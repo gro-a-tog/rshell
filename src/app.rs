@@ -286,6 +286,9 @@ pub struct ShellApp {
     /// frames and statuses from replaced workers.
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
+
+    /// The bar window that is cleared and input-transparent while the
+    /// see-through workspace drag pane covers it.
     drag_hidden_bar: Option<AnyWindowHandle>,
     bar_tooltip: bar_tooltip::BarTooltip,
     workspace_drag: workspace_drag::WorkspaceDrag,

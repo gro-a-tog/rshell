@@ -12,7 +12,15 @@ const GAP: f32 = 10.;
 const PADDING: f32 = 12.;
 const MOTION_SECONDS: f32 = 0.18;
 const SHRINK_SETTLE_SECONDS: f32 = 0.55;
+const MAX_CAPTURES: usize = 12;
 pub(super) const DEFAULT_ELASTICITY: u8 = 50;
+
+/// The most tint the pane keeps while transparency is allowed.
+///
+/// The compositor draws the dragged window below this overlay, so the pane
+/// stays thin enough to show it. Meniscus defines no see-through frost, so
+/// this departs from the frost tint on purpose.
+const SEE_THROUGH_TINT: f32 = 0.20;
 
 fn shrink_progress(elapsed: f32, elasticity: u8) -> f32 {
     if elapsed >= SHRINK_SETTLE_SECONDS {
@@ -48,9 +56,36 @@ pub(super) struct WorkspaceDrag {
     cards: Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)>,
 }
 
+/// What one pointer sample asks the command worker to do with the dragged
+/// window.
+#[derive(Debug, PartialEq)]
+enum WindowRequest {
+    /// Ask the patched compositor to scale the window down.
+    Preview { address: String },
+
+    /// Resize the window to `progress` along the shrink spring that began at
+    /// `started`. A settled shrink is the last one until the pointer leaves.
+    Shrink {
+        address: String,
+        started: Instant,
+        progress: f32,
+        settled: bool,
+    },
+
+    /// Undo the preview or the shrink.
+    Restore,
+}
+
 impl WorkspaceDrag {
     pub(super) fn window(&self) -> Option<AnyWindowHandle> {
         self.window
+    }
+
+    /// Stand in for the pane window that `show_workspace_drag` opens, which
+    /// needs a compositor output.
+    #[cfg(test)]
+    pub(super) fn set_window(&mut self, window: AnyWindowHandle) {
+        self.window = Some(window);
     }
 
     pub(super) fn accepts(&self, generation: u64) -> bool {
@@ -161,7 +196,12 @@ impl ShellApp {
                 let native_preview = cx
                     .background_executor()
                     .spawn(async move { hyprland::supports_native_drag_preview(&probe) })
-                    .await;
+                    .await
+                    .unwrap_or_else(|error| {
+                        warn!("could not probe for the native drag preview: {error}");
+                        false
+                    });
+                let mut cursor_failed = false;
                 loop {
                     let sampled_at = Instant::now();
                     let paths = paths.clone();
@@ -173,64 +213,59 @@ impl ShellApp {
                         if !shell.workspace_drag.accepts(generation) {
                             return false;
                         }
-                        let Ok(global_pointer) = pointer else {
-                            return true;
+                        // Keep the last state after a failed read and try again
+                        // on the next frame. Report the failure once per drag.
+                        let global_pointer = match pointer {
+                            Ok(point) => point,
+                            Err(error) => {
+                                if !cursor_failed {
+                                    cursor_failed = true;
+                                    warn!(
+                                        "could not read the cursor during a window drag: {error}"
+                                    );
+                                }
+                                return true;
+                            }
                         };
                         let pointer = shell.workspace_drag.local_point(Some(global_pointer));
+                        let reduced_motion = shell.tokens.preferences.reduced_motion;
+                        let elasticity = shell.drag_elasticity;
                         let drag = &mut shell.workspace_drag;
-                        let inside = pointer.is_some_and(|[x, y]| {
-                            (0. ..drag.pane_size[0]).contains(&x)
-                                && (0. ..drag.pane_size[1]).contains(&y)
-                        });
-                        if let Some(address) = drag.address.as_deref().filter(|_| inside) {
-                            if native_preview {
-                                if !drag.requested_shrink
-                                    && shell
-                                        .session
-                                        .preview_drag_window(
-                                            session,
-                                            generation,
-                                            address,
-                                            shell.drag_elasticity,
-                                            shell.tokens.preferences.reduced_motion,
-                                        )
-                                        .is_ok()
-                                {
-                                    drag.requested_shrink = true;
-                                }
-                            } else if !drag.requested_shrink || drag.shrink_started.is_some() {
-                                let started = drag.shrink_started.unwrap_or_else(Instant::now);
-                                let elapsed = started.elapsed().as_secs_f32();
-                                let finished = shell.tokens.preferences.reduced_motion
-                                    || elapsed >= SHRINK_SETTLE_SECONDS;
-                                let progress = if finished {
-                                    1.
-                                } else {
-                                    shrink_progress(elapsed, shell.drag_elasticity)
-                                };
-                                if shell
-                                    .session
-                                    .set_drag_shrunk(
+                        if let Some(request) = drag.window_request(
+                            pointer,
+                            native_preview,
+                            reduced_motion,
+                            elasticity,
+                            Instant::now(),
+                        ) {
+                            let queued = match &request {
+                                WindowRequest::Preview { address } => {
+                                    shell.session.preview_drag_window(
                                         session,
                                         generation,
                                         address,
-                                        global_pointer,
-                                        progress,
+                                        elasticity,
+                                        reduced_motion,
                                     )
-                                    .is_ok()
-                                {
-                                    drag.requested_shrink = true;
-                                    drag.shrink_started = (!finished).then_some(started);
                                 }
+                                WindowRequest::Shrink {
+                                    address, progress, ..
+                                } => shell.session.set_drag_shrunk(
+                                    session,
+                                    generation,
+                                    address,
+                                    global_pointer,
+                                    *progress,
+                                ),
+                                WindowRequest::Restore => shell
+                                    .session
+                                    .try_restore_drag_window(generation, Some(global_pointer)),
+                            };
+                            // A full queue drops the request. The next sample
+                            // asks again.
+                            if queued.is_ok() {
+                                drag.record_queued(&request);
                             }
-                        } else if drag.requested_shrink
-                            && shell
-                                .session
-                                .try_restore_drag_window(generation, Some(global_pointer))
-                                .is_ok()
-                        {
-                            drag.requested_shrink = false;
-                            drag.shrink_started = None;
                         }
                         let previous = std::mem::replace(&mut drag.pointer, pointer);
                         if previous.and_then(|point| drag.hit(point))
@@ -306,24 +341,15 @@ impl ShellApp {
 
     pub(super) fn update_drag_rectangles(
         &mut self,
-        mut rectangles: Vec<WorkspaceRectangle>,
+        rectangles: Vec<WorkspaceRectangle>,
         cx: &mut Context<Self>,
     ) {
         let generation = self.workspace_drag.generation;
-        rectangles.retain(|rect| Some(&rect.address) != self.workspace_drag.address.as_ref());
-        let mut addresses = Vec::new();
-        for rect in &rectangles {
-            if addresses.len() == 12 {
-                break;
-            }
-            if !addresses.contains(&rect.address) {
-                addresses.push(rect.address.clone());
-            }
-        }
-        self.workspace_drag.rectangles = rectangles;
+        self.workspace_drag.set_rectangles(rectangles);
+        let addresses = self.workspace_drag.capture_addresses();
         cx.notify();
-        // Keep the number of compositor capture sessions bounded. Each worker
-        // stops after the first frame, and all workers stop when the drag ends.
+        // Each capture worker stops after the first frame, and all workers
+        // stop when the drag ends.
         cx.spawn(async move |shell, cx| {
             let mut pending = Vec::new();
             for address in addresses {
@@ -398,10 +424,94 @@ impl ShellApp {
 }
 
 impl WorkspaceDrag {
+    /// Keep `rectangles` for the miniatures, without the dragged window. The
+    /// compositor draws that window itself while it follows the pointer.
+    fn set_rectangles(&mut self, mut rectangles: Vec<WorkspaceRectangle>) {
+        rectangles.retain(|rect| Some(&rect.address) != self.address.as_ref());
+        self.rectangles = rectangles;
+    }
+
+    /// The windows to capture for the miniatures, at most `MAX_CAPTURES`, so
+    /// the number of compositor capture sessions stays bounded.
+    fn capture_addresses(&self) -> Vec<String> {
+        let mut addresses = Vec::new();
+        for rect in &self.rectangles {
+            if addresses.len() == MAX_CAPTURES {
+                break;
+            }
+            if !addresses.contains(&rect.address) {
+                addresses.push(rect.address.clone());
+            }
+        }
+        addresses
+    }
+
     fn local_point(&self, point: Option<[f32; 2]>) -> Option<[f32; 2]> {
         let [x, y] = point?;
         let [left, top] = self.origin?;
         Some([x - left, y - top])
+    }
+
+    /// The request for the dragged window with the pointer at `pointer`, in
+    /// pane coordinates, or `None` when the window already has it.
+    ///
+    /// Entering the pane previews or shrinks the window, and leaving it
+    /// restores the window. The patched compositor runs the preview spring
+    /// itself. Otherwise each sample resizes the window until the spring
+    /// settles.
+    fn window_request(
+        &self,
+        pointer: Option<[f32; 2]>,
+        native_preview: bool,
+        reduced_motion: bool,
+        elasticity: u8,
+        now: Instant,
+    ) -> Option<WindowRequest> {
+        let inside = pointer.is_some_and(|[x, y]| {
+            (0. ..self.pane_size[0]).contains(&x) && (0. ..self.pane_size[1]).contains(&y)
+        });
+        let Some(address) = self.address.as_ref().filter(|_| inside) else {
+            return self.requested_shrink.then_some(WindowRequest::Restore);
+        };
+        if native_preview {
+            return (!self.requested_shrink).then(|| WindowRequest::Preview {
+                address: address.clone(),
+            });
+        }
+        if self.requested_shrink && self.shrink_started.is_none() {
+            return None;
+        }
+        let started = self.shrink_started.unwrap_or(now);
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
+        let settled = reduced_motion || elapsed >= SHRINK_SETTLE_SECONDS;
+        let progress = if settled {
+            1.
+        } else {
+            shrink_progress(elapsed, elasticity)
+        };
+        Some(WindowRequest::Shrink {
+            address: address.clone(),
+            started,
+            progress,
+            settled,
+        })
+    }
+
+    /// Record that the command worker accepted `request`.
+    fn record_queued(&mut self, request: &WindowRequest) {
+        match request {
+            WindowRequest::Preview { .. } => self.requested_shrink = true,
+            WindowRequest::Shrink {
+                started, settled, ..
+            } => {
+                self.requested_shrink = true;
+                self.shrink_started = (!*settled).then_some(*started);
+            }
+            WindowRequest::Restore => {
+                self.requested_shrink = false;
+                self.shrink_started = None;
+            }
+        }
     }
 
     fn hit(&self, [x, y]: [f32; 2]) -> Option<WorkspaceId> {
@@ -424,6 +534,20 @@ fn slide_progress(started: Instant) -> f32 {
 
 fn slide_offset(height: f32, progress: f32) -> f32 {
     -height * (1. - progress).powi(3)
+}
+
+/// The pane's fill: the frost tint, thinned to `SEE_THROUGH_TINT` unless the
+/// preferences ask for solid surfaces.
+fn pane_fill(tokens: &Tokens) -> gpui_kit::Rgba {
+    let (tint, _, _) = materials::frost_palette(tokens);
+    if tokens.preferences.reduced_transparency || tokens.preferences.high_contrast {
+        tint
+    } else {
+        gpui_kit::Rgba {
+            a: tint.a.min(SEE_THROUGH_TINT),
+            ..tint
+        }
+    }
 }
 
 fn card_layout(
@@ -496,18 +620,13 @@ impl Render for DragStrip {
         }
         let drag = &shell.workspace_drag;
         let vertical_offset = slide_offset(self.height, progress);
-        // The native window is drawn below the layer surface. Keep the
-        // strip translucent so that window remains visible during the drag.
         let mut pane = div()
             .absolute()
             .top(px(vertical_offset))
             .left_0()
             .w(px(self.width))
             .h(px(self.height))
-            .bg(gpui_kit::Rgba {
-                a: tint.a.min(0.20),
-                ..tint
-            })
+            .bg(pane_fill(tokens))
             .border_b_1()
             .border_color(materials::bar_edge(tokens));
 
@@ -551,7 +670,9 @@ impl Render for DragStrip {
                             )
                         })
                         .when(!drag.images.contains_key(&rect.address), |tile| {
-                            tile.child(div().truncate().child(rect.title.clone()))
+                            // Like the card label, the title needs the full
+                            // frost tint under its ink.
+                            tile.child(div().truncate().bg(tint).child(rect.title.clone()))
                         }),
                 );
             }
@@ -575,8 +696,11 @@ impl Render for DragStrip {
                     .overflow_hidden()
                     .child(miniature)
                     .child(
+                        // The label keeps the full frost tint that its ink was
+                        // chosen for, because the pane alone is too thin.
                         div()
                             .px_1()
+                            .bg(tint)
                             .text_color(ink)
                             .text_size(px(10.))
                             .truncate()
@@ -601,6 +725,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::theme::{MIN_TEXT_CONTRAST, Preferences};
 
     #[test]
     fn test_app_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
@@ -652,6 +777,300 @@ mod tests {
         assert!(2. * height + GAP <= 180. - 2. * PADDING);
 
         Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_native_preview_once_per_entry() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec & Check
+        let preview = drag
+            .window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .ok_or("Should preview the window on entry")?;
+        assert_eq!(
+            preview,
+            WindowRequest::Preview {
+                address: "0xabc".to_owned()
+            }
+        );
+        drag.record_queued(&preview);
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            None
+        );
+
+        let restore = drag
+            .window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .ok_or("Should restore the window on exit")?;
+        assert_eq!(restore, WindowRequest::Restore);
+        drag.record_queued(&restore);
+        assert_eq!(
+            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            None
+        );
+
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            Some(preview)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_repeats_until_queued() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec & Check
+        // A full command queue rejects the request, so nothing is recorded.
+        let request = drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now);
+        assert!(request.is_some());
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            request
+        );
+
+        drag.record_queued(&WindowRequest::Preview {
+            address: "0xabc".to_owned(),
+        });
+        let restore = drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now);
+        assert_eq!(restore, Some(WindowRequest::Restore));
+        assert_eq!(
+            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            restore
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_fallback_shrinks_until_settled() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let start = Instant::now();
+        let shrink = |started, progress, settled| WindowRequest::Shrink {
+            address: "0xabc".to_owned(),
+            started,
+            progress,
+            settled,
+        };
+
+        // -- Exec & Check
+        let first = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, start)
+            .ok_or("Should start the shrink on entry")?;
+        assert_eq!(first, shrink(start, 0., false));
+        drag.record_queued(&first);
+
+        let later = start + Duration::from_millis(200);
+        let bounce = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, later)
+            .ok_or("Should keep shrinking while the spring moves")?;
+        let WindowRequest::Shrink {
+            started, progress, ..
+        } = bounce
+        else {
+            return Err("Should keep shrinking while the spring moves".into());
+        };
+        assert_eq!(started, start);
+        assert!(progress > 1., "the spring overshoots: {progress}");
+        drag.record_queued(&bounce);
+
+        let settle = start + Duration::from_millis(600);
+        let last = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, settle)
+            .ok_or("Should send the settled size")?;
+        assert_eq!(last, shrink(start, 1., true));
+        drag.record_queued(&last);
+        assert_eq!(
+            drag.window_request(
+                INSIDE,
+                false,
+                false,
+                DEFAULT_ELASTICITY,
+                settle + Duration::from_millis(100)
+            ),
+            None
+        );
+
+        assert_eq!(
+            drag.window_request(OUTSIDE, false, false, DEFAULT_ELASTICITY, settle),
+            Some(WindowRequest::Restore)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_reduced_motion_shrinks_at_once() -> Result<()> {
+        // -- Setup & Fixtures
+        let drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec
+        let request = drag.window_request(INSIDE, false, true, DEFAULT_ELASTICITY, now);
+
+        // -- Check
+        assert_eq!(
+            request,
+            Some(WindowRequest::Shrink {
+                address: "0xabc".to_owned(),
+                started: now,
+                progress: 1.,
+                settled: true,
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_without_address_leaves_window_alone() -> Result<()> {
+        // -- Setup & Fixtures
+        let drag = WorkspaceDrag {
+            address: None,
+            ..dragging_window()
+        };
+        let now = Instant::now();
+
+        // -- Exec & Check
+        for native_preview in [true, false] {
+            assert_eq!(
+                drag.window_request(INSIDE, native_preview, false, DEFAULT_ELASTICITY, now),
+                None
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_pane_fill_stays_solid_when_transparency_is_unwanted() -> Result<()> {
+        // -- Setup & Fixtures
+        let solid = [
+            Preferences {
+                reduced_transparency: true,
+                ..Default::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Default::default()
+            },
+        ];
+
+        // -- Exec & Check
+        for preferences in solid {
+            let tokens = Tokens {
+                preferences,
+                ..Tokens::built_in()
+            };
+            assert_eq!(pane_fill(&tokens).a, 1., "{preferences:?}");
+        }
+        assert!(pane_fill(&Tokens::built_in()).a <= SEE_THROUGH_TINT);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_pane_fill_needs_text_backing_for_readable_inks() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::built_in();
+        let (text_backing, ink, secondary) = materials::frost_palette(&tokens);
+
+        // -- Exec & Check
+        // A black wallpaper is the darkest backdrop the strip can cover. Card
+        // labels use `ink`, and the titles of uncaptured windows `secondary`.
+        for ink in [ink, secondary].map(materials::to_color) {
+            let thin = ink.contrast_ratio(over_black(pane_fill(&tokens)));
+            assert!(thin < MIN_TEXT_CONTRAST, "{ink} on the pane: {thin}");
+            let backed = ink.contrast_ratio(over_black(text_backing));
+            assert!(
+                backed >= MIN_TEXT_CONTRAST,
+                "{ink} on the backing: {backed}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_set_rectangles_leaves_out_dragged_window() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let rectangles = vec![
+            rectangle("0xabc", 1),
+            rectangle("0x1", 1),
+            rectangle("0x2", 2),
+        ];
+
+        // -- Exec
+        drag.set_rectangles(rectangles);
+
+        // -- Check
+        let addresses: Vec<_> = drag.rectangles.iter().map(|rect| &rect.address).collect();
+        assert_eq!(addresses, ["0x1", "0x2"]);
+        assert_eq!(drag.capture_addresses(), ["0x1", "0x2"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_capture_addresses_skips_repeats_and_stops_at_limit() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let mut rectangles = vec![rectangle("0x1", 1), rectangle("0x1", 2)];
+        rectangles.extend((2..=20).map(|window| rectangle(&format!("0x{window:x}"), 1)));
+        drag.set_rectangles(rectangles);
+
+        // -- Exec
+        let addresses = drag.capture_addresses();
+
+        // -- Check
+        let expected: Vec<_> = (1..=MAX_CAPTURES)
+            .map(|window| format!("0x{window:x}"))
+            .collect();
+        assert_eq!(addresses, expected);
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    const INSIDE: Option<[f32; 2]> = Some([600., 90.]);
+    const OUTSIDE: Option<[f32; 2]> = Some([600., 400.]);
+
+    /// A drag of window `0xabc` over a 1200 × 180 pane.
+    fn dragging_window() -> WorkspaceDrag {
+        WorkspaceDrag {
+            address: Some("0xabc".to_owned()),
+            pane_size: [1200., 180.],
+            ..Default::default()
+        }
+    }
+
+    /// A window `address` that fills workspace `workspace`.
+    fn rectangle(address: &str, workspace: u64) -> WorkspaceRectangle {
+        WorkspaceRectangle {
+            address: address.to_owned(),
+            workspace,
+            position: [0., 0.],
+            size: [1., 1.],
+            title: format!("window {address}"),
+        }
+    }
+
+    /// The color `tint` shows over a black backdrop.
+    fn over_black(tint: gpui_kit::Rgba) -> crate::theme::Color {
+        materials::to_color(gpui_kit::Rgba {
+            r: tint.r * tint.a,
+            g: tint.g * tint.a,
+            b: tint.b * tint.a,
+            a: 1.,
+        })
     }
 }
 
