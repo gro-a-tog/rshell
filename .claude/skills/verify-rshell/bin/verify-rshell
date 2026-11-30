@@ -426,7 +426,8 @@ cmd_doctor() {
     if grep -q 'panicked' "$run_dir/logs/rshell.log"; then
         fail "rshell.log contains a panic"
     else
-        pass "rshell.log has no panic ($(grep -c ' ERROR ' "$run_dir/logs/rshell.log" || true) ERROR lines)"
+        # rshell logs "ERROR rshell::module]" and GPUI logs "ERROR]".
+        pass "rshell.log has no panic ($(grep -cE '^\[[^] ]+ ERROR[] ]' "$run_dir/logs/rshell.log" || true) ERROR lines)"
     fi
     return "$failed"
 }
