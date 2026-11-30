@@ -56,7 +56,7 @@ export RSV_RUN=<the run ID it printed>
    - No `shell.json`, so every shell setting has its default.
 3. Starts a private `dbus-daemon` on `$XDG_RUNTIME_DIR/bus`.
 4. Starts `cage`, which runs Hyprland behind the bind clamp. It waits up to 30 s for `hyprctl instances` to list the instance, checks that the instance belongs to this run, and records its signature and Wayland socket.
-5. Starts rshell in the nested session with `RUST_LOG=warn,rshell=debug`.
+5. Starts rshell in the nested session with `RUST_LOG=warn,rshell=debug`, under a waiter that writes rshell's exit status and exit time to `logs/rshell.exit` when it exits.
 6. Waits up to 60 s for the shell to be ready. Ready means usable: `rshell ping` answers `pong`, and `hyprctl layers` lists an `rshell-bar` layer surface.
 
 On any failure, launch prints the log tails, runs cleanup, and exits 1. The logs and any Hyprland crash report stay in the run directory.
@@ -118,6 +118,8 @@ Keyboard:
 
 Each call creates a virtual device, sends its events, and removes the device, which takes about 0.6 s. The devices are a `zwlr_virtual_pointer_v1` and a `zwp_virtual_keyboard_v1`; Hyprland 0.57.1 advertises both managers, and `doctor` checks for them. To see everything the nested compositor advertises, run `$V run -- python3 -I .claude/skills/verify-rshell/bin/wayland-input globals`.
 
+`lose-display` kills the run's nested Hyprland, which takes rshell's display away, and prints rshell's exit status, the seconds from the loss to the exit, and the lines its log gained. It fails when rshell is still running after `--timeout` seconds, 5 by default. Only `cleanup` can follow it. `features/lost-display.md` has the recipe.
+
 `contrast SHOT X0 Y0 X1 Y1` measures text against its backing in a region of the screenshot `SHOT`, up to but not including `X1,Y1`. Draw the region tightly around one piece of text on one backing. It prints the backing (the most common colour), the text (the pixel that contrasts most with the backing), and their WCAG 2 ratio. `--ink RRGGBB` adds the count of pixels that match a designed colour and the ratio the design intends. `--min RATIO` makes it fail below that ratio. It needs Pillow and says so when Pillow is missing.
 
 Stable handles:
@@ -150,7 +152,7 @@ Each run keeps its proof in `${RSHELL_VERIFY_ROOT:-${XDG_STATE_HOME:-~/.local/st
 
 - `evidence/NNN-<command>.run.txt`: one file per `run`, `pointer`, `key`, `type`, or `contrast`, with the time, the exact command, the exit code, stdout, and stderr.
 - `evidence/<name>.png`, plus `<name>.layers.json`, `<name>.clients.json`, and `<name>.monitors.json`, from `verify-rshell shot`. These record the screen and the compositor's view of it at the same moment.
-- `logs/rshell.log` (rshell stderr), `logs/cage.log` (cage and early Hyprland output), `logs/hyprland.log` (copied at cleanup), `logs/hyprland-version.json`, and any `hyprlandCrashReport*.txt`.
+- `logs/rshell.log` (rshell stderr), `logs/rshell.exit` (once rshell has exited: `status=N time=SECONDS`, where a status above 128 is 128 plus the signal that ended it), `logs/cage.log` (cage and early Hyprland output), `logs/hyprland.log` (copied at cleanup), `logs/hyprland-version.json`, and any `hyprlandCrashReport*.txt`.
 - `run.env`: the run's paths, PIDs and their start times, the instance signature, and the `git describe` of the build.
 
 Proof standards:
@@ -192,6 +194,7 @@ Every helper is executable. `bin/verify-rshell` prints its usage when run with n
 .claude/skills/verify-rshell/bin/verify-rshell wait-layer NAMESPACE [--absent | --count N] [--timeout SECONDS]
 .claude/skills/verify-rshell/bin/verify-rshell shot NAME [OUTPUT] [--settle NAMESPACE]
 .claude/skills/verify-rshell/bin/verify-rshell contrast SHOT X0 Y0 X1 Y1 [--ink RRGGBB]... [--min RATIO]
+.claude/skills/verify-rshell/bin/verify-rshell lose-display [--timeout SECONDS]
 .claude/skills/verify-rshell/bin/verify-rshell cleanup
 .claude/skills/verify-rshell/bin/verify-rshell list
 ```

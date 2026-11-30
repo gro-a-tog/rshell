@@ -40,12 +40,18 @@ usage: verify-rshell COMMAND [ARGS]
   contrast SHOT X0 Y0 X1 Y1 [--ink RRGGBB]... [--min RATIO]
                              Measure the WCAG contrast of the text in a region of the
                              screenshot SHOT against its backing. Fails below --min.
+  lose-display [--timeout SECONDS]
+                             Kill the nested Hyprland, which takes rshell's display away,
+                             and report rshell's exit status, the seconds from the loss to
+                             the exit, and the lines its log gained. Fails when rshell is
+                             still running after SECONDS (5 by default). Only cleanup can
+                             follow it.
   cleanup                    Stop every process this run started, delete its runtime and
                              scratch state, and keep its evidence and logs.
   list                       List runs under the evidence root and whether each is live.
 
-Every command except launch and list reads RSV_RUN. pointer, key, type, and contrast
-are recorded as evidence the way run is.
+Every command except launch and list reads RSV_RUN. pointer, key, type, contrast, and
+lose-display are recorded as evidence the way run is.
 Evidence root: ${RSHELL_VERIFY_ROOT:-${XDG_STATE_HOME:-~/.local/state}/rshell-verify}
 EOF
 }
@@ -321,8 +327,21 @@ cmd_launch() {
         launch_failed "hyprctl could not reach the nested instance"
 
     session_env
-    setsid env -i "${env_session[@]}" "$bin" </dev/null >"$run_dir/logs/rshell.log" 2>&1 &
-    record RSV_RSHELL_PID "$!"
+    # A waiter starts rshell and keeps its exit status and exit time, because
+    # nothing else could read them once this script has returned.
+    # shellcheck disable=SC2016
+    setsid env -i "${env_session[@]}" bash -c '
+        "$1" &
+        printf "%s\n" "$!" >"$2.pid"
+        wait "$!"
+        printf "status=%s time=%s\n" "$?" "$EPOCHREALTIME" >"$2"
+    ' rshell-waiter "$bin" "$run_dir/logs/rshell.exit" </dev/null >"$run_dir/logs/rshell.log" 2>&1 &
+    deadline=$((SECONDS + 5))
+    until [ -s "$run_dir/logs/rshell.exit.pid" ]; do
+        [ $SECONDS -lt $deadline ] || launch_failed "rshell did not start within 5s"
+        sleep 0.05
+    done
+    record RSV_RSHELL_PID "$(cat "$run_dir/logs/rshell.exit.pid")"
     record RSV_RSHELL_START "$(start_time "$RSV_RSHELL_PID")"
 
     deadline=$((SECONDS + 60))
@@ -643,6 +662,55 @@ running_run_pids() {
     done
 }
 
+# What rshell did since the display was lost at $1, when its log had $2 lines:
+# its exit status and how long it took, or that it is still running after $3 s.
+exit_report() {
+    local lost=$1 lines=$2 timeout=$3 exit_file=$run_dir/logs/rshell.exit status time gained deadline
+    deadline=$((SECONDS + timeout))
+    until [ -s "$exit_file" ] || [ $SECONDS -ge $deadline ]; do
+        sleep 0.02
+    done
+    gained=$(($(wc -l <"$run_dir/logs/rshell.log") - lines))
+    if [ ! -s "$exit_file" ]; then
+        printf 'rshell is still running %s s after the loss; its log gained %s lines\n' "$timeout" "$gained"
+        return 1
+    fi
+    status=$(sed -n 's/^status=\([0-9]*\) .*/\1/p' "$exit_file")
+    time=$(sed -n 's/.* time=//p' "$exit_file")
+    printf 'rshell exited with status %s, %s s after the loss; its log gained %s lines\n' \
+        "$status" "$(awk -v a="$lost" -v b="$time" 'BEGIN { printf "%.3f", b - a }')" "$gained"
+}
+
+lose_display() {
+    local timeout=$1 lost lines
+    [ ! -s "$run_dir/logs/rshell.exit" ] || die "rshell has already exited: $(cat "$run_dir/logs/rshell.exit")"
+    [ "$(start_time "$RSV_HYPR_PID")" = "$RSV_HYPR_START" ] && ours "$RSV_HYPR_PID" ||
+        die "the nested Hyprland of this run is not running"
+    lines=$(wc -l <"$run_dir/logs/rshell.log")
+    lost=$EPOCHREALTIME
+    kill -KILL "$RSV_HYPR_PID"
+    exit_report "$lost" "$lines" "$timeout"
+}
+
+cmd_lose_display() {
+    load_run
+    local timeout=5
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --timeout)
+                timeout=${2:-}
+                shift
+                ;;
+            *) die "unknown lose-display option: $1" ;;
+        esac
+        shift
+    done
+    case $timeout in
+        '' | *[!0-9]*) die "--timeout needs whole seconds" ;;
+    esac
+    record_run "verify-rshell lose-display --timeout $timeout" lose_display "$timeout"
+}
+
 cmd_cleanup() {
     load_run
     local pid pids deadline
@@ -717,6 +785,7 @@ case $command in
     wait-layer) cmd_wait_layer "$@" ;;
     shot) cmd_shot "$@" ;;
     contrast) cmd_contrast "$@" ;;
+    lose-display) cmd_lose_display "$@" ;;
     cleanup) cmd_cleanup "$@" ;;
     list) cmd_list "$@" ;;
     "" | -h | --help | help) usage ;;

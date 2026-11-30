@@ -61,3 +61,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Tooltips and dock](./tooltips-and-dock.md) covers the dark frost tooltip of a bar control and of a dock tile, how it closes when a surface opens, the dock's utility glass, and the dock revealed from the screen edge: that it stays under the pointer and hides after the pointer leaves.
 - [Workspace drag](./workspace-drag.md) covers the workspace pane that opens while a window is dragged, the preview over a workspace card, and the drop.
 - [Tray](./tray.md) covers tray applications registering with the watcher, their icons on the bar, a stalled application, and removal.
+- [Lost display](./lost-display.md) covers rshell exiting with status 1 and one error line when the compositor exits or ends its connection, the events that must not end it, and the test suite staying off the display it runs beside.
