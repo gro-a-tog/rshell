@@ -5,7 +5,7 @@ use gpui_kit::TestAppContext;
 use super::support::{create_shell, remove_scenario_files, run_scenario, scenario_path};
 
 #[gpui_kit::test]
-fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
+fn test_ui_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
 
@@ -55,7 +55,7 @@ fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn test_app_diagnostics_report_failed_worker_start_is_unavailable_with_reason(
+fn test_ui_diagnostics_report_failed_worker_start_is_unavailable_with_reason(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

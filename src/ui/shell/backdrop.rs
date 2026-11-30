@@ -412,7 +412,7 @@ mod tests {
     use crate::theme::{Color, Meniscus, Preferences};
 
     #[test]
-    fn test_app_backdrop_fade_shown_moves_between_the_backdrops_for_the_medium_duration()
+    fn test_ui_shell_backdrop_fade_shown_moves_between_the_backdrops_for_the_medium_duration()
     -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_backdrop_fade_shown_reduced_motion_is_the_short_crossfade() -> Result<()> {
+    fn test_ui_shell_backdrop_fade_shown_reduced_motion_is_the_short_crossfade() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::new(
             Meniscus::default(),

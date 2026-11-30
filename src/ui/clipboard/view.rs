@@ -386,7 +386,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_app_clipboard_key_from_key_normalizes() -> Result<()> {
+    fn test_ui_clipboard_clipboard_key_from_key_normalizes() -> Result<()> {
         // -- Exec & Check
         assert_eq!(ClipboardKey::from_key("Down"), Some(ClipboardKey::Down));
         assert_eq!(ClipboardKey::from_key("arrowup"), Some(ClipboardKey::Up));

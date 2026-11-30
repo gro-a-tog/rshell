@@ -15,7 +15,7 @@ use crate::ui::osd;
 use crate::ui::shell::ShellApp;
 
 #[gpui_kit::test]
-fn test_app_osd_failed_volume_change_shows_sentence_in_pill_and_keeps_bar_layout(
+fn test_ui_osd_failed_volume_change_shows_sentence_in_pill_and_keeps_bar_layout(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -64,7 +64,7 @@ fn test_app_osd_failed_volume_change_shows_sentence_in_pill_and_keeps_bar_layout
 }
 
 #[gpui_kit::test]
-fn test_app_osd_new_notice_replaces_the_old_one_in_the_same_pill(cx: &mut TestAppContext) {
+fn test_ui_osd_new_notice_replaces_the_old_one_in_the_same_pill(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -108,7 +108,7 @@ fn test_app_osd_new_notice_replaces_the_old_one_in_the_same_pill(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn test_app_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
+fn test_ui_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -143,7 +143,7 @@ fn test_app_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn test_app_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut TestAppContext) {
+fn test_ui_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -179,7 +179,7 @@ fn test_app_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut
 }
 
 #[gpui_kit::test]
-fn test_app_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestAppContext) {
+fn test_ui_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -214,7 +214,7 @@ fn test_app_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn test_app_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut TestAppContext) {
+fn test_ui_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -279,7 +279,7 @@ fn test_app_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut
 }
 
 #[gpui_kit::test]
-fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
+fn test_ui_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

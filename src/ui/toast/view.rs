@@ -352,7 +352,7 @@ mod tests {
     use crate::services::dock::{DockApp, DockWindow};
 
     #[test]
-    fn test_app_toast_notification_target_uses_desktop_entry_and_prefers_focused_window()
+    fn test_ui_toast_notification_target_uses_desktop_entry_and_prefers_focused_window()
     -> Result<()> {
         // -- Setup & Fixtures
         let notice = Notification::new(NotificationId::new("Editor", 1), "Other", "Saved", "")
@@ -382,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_toast_notification_target_skips_unknown_or_ambiguous_apps() -> Result<()> {
+    fn test_ui_toast_notification_target_skips_unknown_or_ambiguous_apps() -> Result<()> {
         // -- Setup & Fixtures
         let notice = Notification::new(NotificationId::new("Editor", 1), "Editor", "Saved", "");
         let app = |key: &str| DockApp {

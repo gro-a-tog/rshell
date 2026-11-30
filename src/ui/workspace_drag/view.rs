@@ -822,7 +822,7 @@ mod tests {
     use crate::theme::{MIN_TEXT_CONTRAST, Meniscus, Preferences};
 
     #[test]
-    fn test_app_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
+    fn test_ui_workspace_drag_shrink_progress_overshoots_and_settles_at_target() -> Result<()> {
         // -- Exec & Check
         let drag = Tokens::default().motion.drag;
         assert_eq!(shrink_progress(0., DEFAULT_ELASTICITY, &drag), 0.);
@@ -834,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_hit_uses_bar_output_cards_and_excludes_gaps() -> Result<()> {
+    fn test_ui_workspace_drag_hit_uses_bar_output_cards_and_excludes_gaps() -> Result<()> {
         // -- Setup & Fixtures
         let ids = [WorkspaceId::new(1), WorkspaceId::new(2)];
         let drag = WorkspaceDrag {
@@ -861,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_thumbnail_size_shares_pane_and_wraps_when_needed() -> Result<()> {
+    fn test_ui_workspace_drag_thumbnail_size_shares_pane_and_wraps_when_needed() -> Result<()> {
         // -- Exec & Check
         let (width, height) = thumbnail_size(1440., 180., 3);
         assert_eq!(height, 155.);
@@ -875,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_window_request_native_preview_once_per_entry() -> Result<()> {
+    fn test_ui_workspace_drag_window_request_native_preview_once_per_entry() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
         let motion = Tokens::default().motion.drag;
@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_window_request_repeats_until_queued() -> Result<()> {
+    fn test_ui_workspace_drag_window_request_repeats_until_queued() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
         let motion = Tokens::default().motion.drag;
@@ -945,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_window_request_fallback_shrinks_until_settled() -> Result<()> {
+    fn test_ui_workspace_drag_window_request_fallback_shrinks_until_settled() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
         let motion = Tokens::default().motion.drag;
@@ -1005,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_window_request_reduced_motion_shrinks_at_once() -> Result<()> {
+    fn test_ui_workspace_drag_window_request_reduced_motion_shrinks_at_once() -> Result<()> {
         // -- Setup & Fixtures
         let drag = dragging_window();
         let motion = Tokens::default().motion.drag;
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_window_request_without_address_leaves_window_alone() -> Result<()> {
+    fn test_ui_workspace_drag_window_request_without_address_leaves_window_alone() -> Result<()> {
         // -- Setup & Fixtures
         let drag = WorkspaceDrag {
             address: None,
@@ -1057,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_pane_fill_stays_solid_when_transparency_is_unwanted() -> Result<()> {
+    fn test_ui_workspace_drag_pane_fill_stays_solid_when_transparency_is_unwanted() -> Result<()> {
         // -- Setup & Fixtures
         let solid = [
             Preferences {
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_pane_fill_needs_text_backing_for_readable_inks() -> Result<()> {
+    fn test_ui_workspace_drag_pane_fill_needs_text_backing_for_readable_inks() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let (text_backing, ink, secondary) = materials::frost_palette(&tokens);
@@ -1109,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_set_rectangles_leaves_out_dragged_window() -> Result<()> {
+    fn test_ui_workspace_drag_set_rectangles_leaves_out_dragged_window() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
         let rectangles = vec![
@@ -1130,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_capture_addresses_skips_repeats_and_stops_at_limit() -> Result<()> {
+    fn test_ui_workspace_drag_capture_addresses_skips_repeats_and_stops_at_limit() -> Result<()> {
         // -- Setup & Fixtures
         let mut drag = dragging_window();
         let mut rectangles = vec![rectangle("0x1", 1), rectangle("0x1", 2)];
@@ -1150,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_workspace_drag_missing_miniatures_report_warns_once_for_every_window() -> Result<()>
+    fn test_ui_workspace_drag_missing_miniatures_report_warns_once_for_every_window() -> Result<()>
     {
         // -- Setup & Fixtures
         crate::services::test_log::start();

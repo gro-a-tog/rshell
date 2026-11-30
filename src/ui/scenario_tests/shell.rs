@@ -23,7 +23,7 @@ use crate::ui::osd;
 use crate::ui::shell::{BAR_NAMESPACE, LAUNCHER_NAMESPACE, ShellApp, backdrop};
 
 #[gpui_kit::test]
-fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut TestAppContext) {
+fn test_ui_shell_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -73,7 +73,9 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut TestAppContext) {
+fn test_ui_shell_handle_update_startup_without_compositor_stays_fail_closed(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -121,7 +123,7 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn test_app_dispatch_command_request_cli_ping_and_settings_through_local_socket(
+fn test_ui_shell_dispatch_command_request_cli_ping_and_settings_through_local_socket(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -199,7 +201,7 @@ fn test_app_dispatch_command_request_cli_ping_and_settings_through_local_socket(
 }
 
 #[gpui_kit::test]
-fn test_app_dispatch_command_request_child_windows_open_and_close_without_nested_reads(
+fn test_ui_shell_dispatch_command_request_child_windows_open_and_close_without_nested_reads(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -253,7 +255,7 @@ fn test_app_dispatch_command_request_child_windows_open_and_close_without_nested
 }
 
 #[gpui_kit::test]
-fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wpctl_out_of_bar(
+fn test_ui_shell_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wpctl_out_of_bar(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -303,7 +305,9 @@ fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wp
 }
 
 #[gpui_kit::test]
-fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mut TestAppContext) {
+fn test_ui_shell_adjust_volume_failed_change_is_reported_without_wpctl_output(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -353,7 +357,9 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_app_watch_outside_click_offline_shell_starts_no_display_helper(cx: &mut TestAppContext) {
+fn test_ui_shell_watch_outside_click_offline_shell_starts_no_display_helper(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -384,7 +390,7 @@ fn test_app_watch_outside_click_offline_shell_starts_no_display_helper(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark_one(
+fn test_ui_shell_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark_one(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -425,7 +431,7 @@ fn test_app_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark_one(
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_until_it_leaves(
+fn test_ui_shell_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_until_it_leaves(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -483,7 +489,7 @@ fn test_app_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_unt
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_is_xray(
+fn test_ui_shell_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_is_xray(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -529,7 +535,7 @@ fn test_app_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its_shadow_room(
+fn test_ui_shell_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its_shadow_room(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -600,7 +606,9 @@ fn test_app_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its_shad
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(cx: &mut TestAppContext) {
+fn test_ui_shell_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -647,7 +655,7 @@ fn test_app_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case(
+fn test_ui_shell_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -717,7 +725,7 @@ fn test_app_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case
 }
 
 #[gpui_kit::test]
-fn test_app_backdrop_tokens_polls_the_compositor_only_while_a_window_could_change_a_tint(
+fn test_ui_shell_backdrop_tokens_polls_the_compositor_only_while_a_window_could_change_a_tint(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

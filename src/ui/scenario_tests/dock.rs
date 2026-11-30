@@ -14,7 +14,7 @@ use crate::theme::{MaterialType, materials};
 use crate::ui::{dock, tooltip};
 
 #[gpui_kit::test]
-fn test_app_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mut TestAppContext) {
+fn test_ui_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -79,7 +79,9 @@ fn test_app_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut TestAppContext) {
+fn test_ui_dock_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -130,7 +132,7 @@ fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn test_app_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_rests(
+fn test_ui_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_rests(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

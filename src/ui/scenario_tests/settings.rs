@@ -20,7 +20,7 @@ use crate::ui::osd;
 use crate::ui::osd::Mishap;
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
+fn test_ui_settings_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -85,7 +85,9 @@ fn test_app_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(cx: &mut TestAppContext) {
+fn test_ui_settings_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -142,7 +144,7 @@ fn test_app_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_click_and_key_press_each_flip_a_toggle_and_the_setting_changes(
+fn test_ui_settings_toggle_settings_click_and_key_press_each_flip_a_toggle_and_the_setting_changes(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -192,7 +194,9 @@ fn test_app_toggle_settings_click_and_key_press_each_flip_a_toggle_and_the_setti
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_choosing_a_segment_changes_the_setting(cx: &mut TestAppContext) {
+fn test_ui_settings_toggle_settings_choosing_a_segment_changes_the_setting(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -229,7 +233,7 @@ fn test_app_toggle_settings_choosing_a_segment_changes_the_setting(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_selected_tab_and_focused_control_draw_different_signals(
+fn test_ui_settings_toggle_settings_selected_tab_and_focused_control_draw_different_signals(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -279,7 +283,9 @@ fn test_app_toggle_settings_selected_tab_and_focused_control_draw_different_sign
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_stale_child_window_request_is_cancelled(cx: &mut TestAppContext) {
+fn test_ui_settings_toggle_settings_stale_child_window_request_is_cancelled(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -312,7 +318,7 @@ fn test_app_toggle_settings_stale_child_window_request_is_cancelled(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_teardown_closes_windows_and_releases_command_socket(
+fn test_ui_settings_toggle_settings_teardown_closes_windows_and_releases_command_socket(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -353,7 +359,9 @@ fn test_app_toggle_settings_teardown_closes_windows_and_releases_command_socket(
 }
 
 #[gpui_kit::test]
-fn test_app_open_default_apps_lists_five_categories_with_current_defaults(cx: &mut TestAppContext) {
+fn test_ui_settings_open_default_apps_lists_five_categories_with_current_defaults(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -394,7 +402,9 @@ fn test_app_open_default_apps_lists_five_categories_with_current_defaults(cx: &m
 }
 
 #[gpui_kit::test]
-fn test_app_choose_default_app_sends_change_and_shows_confirmed_default(cx: &mut TestAppContext) {
+fn test_ui_settings_choose_default_app_sends_change_and_shows_confirmed_default(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -437,7 +447,7 @@ fn test_app_choose_default_app_sends_change_and_shows_confirmed_default(cx: &mut
 }
 
 #[gpui_kit::test]
-fn test_app_choose_default_app_failed_change_shows_failure_and_keeps_old_default(
+fn test_ui_settings_choose_default_app_failed_change_shows_failure_and_keeps_old_default(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -471,7 +481,7 @@ fn test_app_choose_default_app_failed_change_shows_failure_and_keeps_old_default
 }
 
 #[gpui_kit::test]
-fn test_app_open_default_apps_missing_gio_is_unavailable_without_command_output(
+fn test_ui_settings_open_default_apps_missing_gio_is_unavailable_without_command_output(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -501,7 +511,7 @@ fn test_app_open_default_apps_missing_gio_is_unavailable_without_command_output(
 }
 
 #[gpui_kit::test]
-fn test_app_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
+fn test_ui_settings_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -537,7 +547,7 @@ fn test_app_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_browse_sends_one_request_and_the_chosen_folder_fills_the_field(
+fn test_ui_settings_toggle_settings_browse_sends_one_request_and_the_chosen_folder_fills_the_field(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -589,7 +599,7 @@ fn test_app_toggle_settings_browse_sends_one_request_and_the_chosen_folder_fills
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_browse_without_a_portal_tells_the_person_to_type_the_path(
+fn test_ui_settings_toggle_settings_browse_without_a_portal_tells_the_person_to_type_the_path(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -645,7 +655,7 @@ fn test_app_toggle_settings_browse_without_a_portal_tells_the_person_to_type_the
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_browse_offline_shell_starts_no_worker_and_shows_the_sentence(
+fn test_ui_settings_toggle_settings_browse_offline_shell_starts_no_worker_and_shows_the_sentence(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -685,7 +695,9 @@ fn test_app_toggle_settings_browse_offline_shell_starts_no_worker_and_shows_the_
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_tab_scrolls_the_control_it_reaches_into_view(cx: &mut TestAppContext) {
+fn test_ui_settings_toggle_settings_tab_scrolls_the_control_it_reaches_into_view(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -757,7 +769,7 @@ fn test_app_toggle_settings_tab_scrolls_the_control_it_reaches_into_view(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_one(
+fn test_ui_settings_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_one(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -806,7 +818,7 @@ fn test_app_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_o
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_settings_night_light_failure_shows_a_sentence_and_logs_the_raw_error(
+fn test_ui_settings_toggle_settings_night_light_failure_shows_a_sentence_and_logs_the_raw_error(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

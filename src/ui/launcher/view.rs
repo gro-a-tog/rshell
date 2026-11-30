@@ -525,7 +525,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_app_next_selection_index_wraps_at_both_ends() -> Result<()> {
+    fn test_ui_launcher_next_selection_index_wraps_at_both_ends() -> Result<()> {
         // -- Exec & Check
         assert_eq!(next_selection_index(0, 3, 1), 1);
         assert_eq!(next_selection_index(2, 3, 1), 0);
@@ -536,7 +536,8 @@ mod tests {
     }
 
     #[test]
-    fn test_app_launcher_key_from_keystroke_reads_keys_and_the_tab_direction() -> Result<()> {
+    fn test_ui_launcher_launcher_key_from_keystroke_reads_keys_and_the_tab_direction() -> Result<()>
+    {
         // -- Setup & Fixtures
         let key = |text: &'static str| -> Result<Option<LauncherKey>> {
             let keystroke = gpui_kit::Keystroke::parse(text)?;

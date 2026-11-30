@@ -13,7 +13,7 @@ use super::support::{
 use crate::services::app_launcher::LauncherCommand;
 
 #[gpui_kit::test]
-fn test_app_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut TestAppContext) {
+fn test_ui_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::app_launcher::AppCatalog;
         use crate::services::desktop_entry::parse_desktop_file;
@@ -78,7 +78,7 @@ fn test_app_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn test_app_launcher_tab_reaches_the_last_row_and_enter_launches_it(cx: &mut TestAppContext) {
+fn test_ui_launcher_tab_reaches_the_last_row_and_enter_launches_it(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -137,7 +137,7 @@ fn test_app_launcher_tab_reaches_the_last_row_and_enter_launches_it(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn test_app_launcher_typing_after_opening_filters_without_a_click(cx: &mut TestAppContext) {
+fn test_ui_launcher_typing_after_opening_filters_without_a_click(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);

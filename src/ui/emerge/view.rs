@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_popover_placement_new_bar_keeps_button_anchor_at_edge() -> Result<()> {
+    fn test_ui_emerge_popover_placement_new_bar_keeps_button_anchor_at_edge() -> Result<()> {
         // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
 
@@ -1156,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_popover_placement_new_dock_opens_above_button() -> Result<()> {
+    fn test_ui_emerge_popover_placement_new_dock_opens_above_button() -> Result<()> {
         // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
         let button = Bounds::new(point(px(780.), px(800.)), size(px(44.), px(44.)));
@@ -1173,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_popover_placement_new_dock_keeps_the_whole_room_for_the_shadow_under_the_card()
+    fn test_ui_emerge_popover_placement_new_dock_keeps_the_whole_room_for_the_shadow_under_the_card()
     -> Result<()> {
         // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
@@ -1216,7 +1216,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_clip_under_cuts_the_outline_at_the_edge() -> Result<()> {
+    fn test_ui_emerge_clip_under_cuts_the_outline_at_the_edge() -> Result<()> {
         // -- Setup & Fixtures
         // A square from 10 to 30, cut at 20.
         let square = vec![
@@ -1247,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_panel_size_configure_cannot_expand_past_placement() -> Result<()> {
+    fn test_ui_emerge_panel_size_configure_cannot_expand_past_placement() -> Result<()> {
         // -- Setup & Fixtures
         let display = size(px(1440.), px(900.));
         let button = Bounds::new(point(px(1020.), px(3.)), size(px(32.), px(28.)));
@@ -1266,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_popover_placement_new_surface_is_the_card_plus_room_for_its_shadow()
+    fn test_ui_emerge_popover_placement_new_surface_is_the_card_plus_room_for_its_shadow()
     -> Result<()> {
         // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
@@ -1301,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_popover_placement_surface_stops_at_the_edge_of_the_output() -> Result<()> {
+    fn test_ui_emerge_popover_placement_surface_stops_at_the_edge_of_the_output() -> Result<()> {
         // -- Setup & Fixtures
         let output = size(px(1536.), px(864.));
         // A card 12 px from the right edge and 30 px from the bottom.
@@ -1320,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_shape_nub_points_at_the_control_only_when_anchored() -> Result<()> {
+    fn test_ui_emerge_shape_nub_points_at_the_control_only_when_anchored() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let output = size(px(1536.), px(864.));
@@ -1349,7 +1349,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_neck_center_fits_seed_on_fractional_coordinate() -> Result<()> {
+    fn test_ui_emerge_neck_center_fits_seed_on_fractional_coordinate() -> Result<()> {
         // -- Exec & Check
         // These inputs inverted the original screen-coordinate clamp bounds.
         assert_eq!(neck_center(704., 677.5, 23.999_94, 12.), 689.5);
@@ -1358,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_seed_top_retracts_past_button_edge() -> Result<()> {
+    fn test_ui_emerge_seed_top_retracts_past_button_edge() -> Result<()> {
         // -- Setup & Fixtures
         let seed = Tokens::default().motion.popover.seed;
 
@@ -1373,7 +1373,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_outline_blur_region_covers_neck_and_leaves_gutter_clear() -> Result<()> {
+    fn test_ui_emerge_outline_blur_region_covers_neck_and_leaves_gutter_clear() -> Result<()> {
         // -- Setup & Fixtures
         let blob = Blob {
             left: 12.,
@@ -1402,8 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_shape_blur_region_is_the_card_and_its_nub_without_the_margin() -> Result<()>
-    {
+    fn test_ui_emerge_shape_blur_region_is_the_card_and_its_nub_without_the_margin() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let output = size(px(1536.), px(864.));
@@ -1443,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_page_opacity_reduced_motion_fades_for_the_whole_duration() -> Result<()> {
+    fn test_ui_emerge_page_opacity_reduced_motion_fades_for_the_whole_duration() -> Result<()> {
         // -- Setup & Fixtures
         let fade_end = Tokens::default().motion.popover.page_fade_end;
 
@@ -1458,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_emerge_redirect_keeps_current_progress_when_reversed() -> Result<()> {
+    fn test_ui_emerge_redirect_keeps_current_progress_when_reversed() -> Result<()> {
         // -- Setup & Fixtures
         let mut motion = Emerge::new(None);
         let timing = Timing::new(&Tokens::default());

@@ -6,7 +6,7 @@ use super::support::{run_scenario, scenario_path};
 use crate::theme::materials;
 
 #[gpui_kit::test]
-fn test_app_ui_font_lists_emoji_fallback_once_font_is_available(cx: &mut TestAppContext) {
+fn test_ui_fonts_ui_font_lists_emoji_fallback_once_font_is_available(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -25,7 +25,7 @@ fn test_app_ui_font_lists_emoji_fallback_once_font_is_available(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
+fn test_ui_fonts_load_emoji_fallback_needs_installed_family_or_readable_font_file(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

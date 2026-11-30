@@ -9,7 +9,7 @@ use super::support::{
 use crate::domain::{WindowId, WorkspaceId};
 
 #[gpui_kit::test]
-fn test_app_toggle_overview_tab_reaches_the_last_window_and_enter_activates_it(
+fn test_ui_overview_toggle_overview_tab_reaches_the_last_window_and_enter_activates_it(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

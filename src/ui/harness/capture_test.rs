@@ -321,7 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_capture_status_unavailable_records_failure() -> Result<()> {
+    fn test_ui_harness_capture_test_status_unavailable_records_failure() -> Result<()> {
         // -- Setup & Fixtures
         let failed = Arc::new(AtomicBool::new(false));
         let _app = CaptureTestApp {

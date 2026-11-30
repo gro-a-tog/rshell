@@ -592,7 +592,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_layer_shell_insert_scopes_surfaces_by_output_identity() -> Result<()> {
+    fn test_ui_harness_layer_shell_insert_scopes_surfaces_by_output_identity() -> Result<()> {
         // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let first = OutputIdentity::new("output-a");
@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn test_layer_shell_remove_output_keeps_other_outputs() -> Result<()> {
+    fn test_ui_harness_layer_shell_remove_output_keeps_other_outputs() -> Result<()> {
         // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let first = OutputIdentity::new("output-a");
@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn test_layer_shell_remove_output_last_keeps_session_generation() -> Result<()> {
+    fn test_ui_harness_layer_shell_remove_output_last_keeps_session_generation() -> Result<()> {
         // -- Setup & Fixtures
         let mut registry = SurfaceRegistry::new(SessionGeneration::INITIAL);
         let output = OutputIdentity::new("output-a");

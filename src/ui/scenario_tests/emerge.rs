@@ -14,7 +14,7 @@ use crate::theme::Tokens;
 use crate::ui::{emerge, system_menu};
 
 #[gpui_kit::test]
-fn test_app_emerge_finish_popup_removes_the_retracted_menu_after_its_last_frame(
+fn test_ui_emerge_finish_popup_removes_the_retracted_menu_after_its_last_frame(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -50,7 +50,7 @@ fn test_app_emerge_finish_popup_removes_the_retracted_menu_after_its_last_frame(
 }
 
 #[gpui_kit::test]
-fn test_app_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
+fn test_ui_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -92,7 +92,7 @@ fn test_app_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
 }
 
 #[gpui_kit::test]
-fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut TestAppContext) {
+fn test_ui_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);

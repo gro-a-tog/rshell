@@ -753,8 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_anchor_surface_opens_under_the_bar_centred_on_its_trigger() -> Result<()>
-    {
+    fn test_ui_tooltip_anchor_surface_opens_under_the_bar_centred_on_its_trigger() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let card = size(px(60.), px(30.));
@@ -777,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_anchor_surface_opens_over_the_dock_clear_of_it() -> Result<()> {
+    fn test_ui_tooltip_anchor_surface_opens_over_the_dock_clear_of_it() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let card = size(px(60.), px(30.));
@@ -798,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_anchor_surface_stays_on_the_output_at_its_edges() -> Result<()> {
+    fn test_ui_tooltip_anchor_surface_stays_on_the_output_at_its_edges() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let card = size(px(120.), px(30.));
@@ -815,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_corner_radius_never_exceeds_half_the_height() -> Result<()> {
+    fn test_ui_tooltip_corner_radius_never_exceeds_half_the_height() -> Result<()> {
         // -- Setup & Fixtures
         let mut wide_corners = Meniscus::default();
         wide_corners.radii.chip = 16.;
@@ -832,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_entrance_pose_fades_in_while_it_rises() -> Result<()> {
+    fn test_ui_tooltip_entrance_pose_fades_in_while_it_rises() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let entrance = Entrance::new(&tokens);
@@ -862,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_bar_tooltip_entrance_pose_reduced_motion_crossfades_in_place() -> Result<()> {
+    fn test_ui_tooltip_entrance_pose_reduced_motion_crossfades_in_place() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::new(
             Meniscus::default(),

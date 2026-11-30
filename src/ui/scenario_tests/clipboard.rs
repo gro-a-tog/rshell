@@ -8,7 +8,9 @@ use super::support::{create_shell, press_key, remove_scenario_files, run_scenari
 use crate::ui::clipboard::ClipboardHistoryWindow;
 
 #[gpui_kit::test]
-fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut TestAppContext) {
+fn test_ui_clipboard_toggle_clipboard_history_bar_window_retracts_on_escape(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -43,7 +45,7 @@ fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_clipboard_history_tab_reaches_the_button_and_enter_activates_each_stop(
+fn test_ui_clipboard_toggle_clipboard_history_tab_reaches_the_button_and_enter_activates_each_stop(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -113,7 +115,7 @@ fn test_app_toggle_clipboard_history_tab_reaches_the_button_and_enter_activates_
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_clipboard_history_tab_and_arrows_scroll_the_entry_into_view(
+fn test_ui_clipboard_toggle_clipboard_history_tab_and_arrows_scroll_the_entry_into_view(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

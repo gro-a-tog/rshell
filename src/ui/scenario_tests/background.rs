@@ -10,7 +10,9 @@ use super::support::{
 use crate::ui::background::{wallpaper_overscan, wallpaper_size};
 
 #[gpui_kit::test]
-fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAppContext) {
+fn test_ui_background_show_wallpaper_result_failed_apply_keeps_shown_image(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
         use crate::services::wallpaper_runtime::ApplyResult;
@@ -82,7 +84,8 @@ fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAp
 }
 
 #[test]
-fn test_app_wallpaper_overscan_enlarged_image_gets_room_for_its_blended_edges() -> Result<()> {
+fn test_ui_background_wallpaper_overscan_enlarged_image_gets_room_for_its_blended_edges()
+-> Result<()> {
     use crate::services::wallpaper::WallpaperFit;
 
     // -- Setup & Fixtures
@@ -127,7 +130,8 @@ fn test_app_wallpaper_overscan_enlarged_image_gets_room_for_its_blended_edges() 
 }
 
 #[test]
-fn test_app_wallpaper_overscan_image_drawn_at_its_size_or_smaller_gets_none() -> Result<()> {
+fn test_ui_background_wallpaper_overscan_image_drawn_at_its_size_or_smaller_gets_none() -> Result<()>
+{
     use crate::services::wallpaper::WallpaperFit;
 
     // -- Setup & Fixtures

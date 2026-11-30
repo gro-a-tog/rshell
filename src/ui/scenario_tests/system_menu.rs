@@ -16,7 +16,7 @@ use crate::ui::shell::ShellApp;
 use crate::ui::{emerge, system_menu};
 
 #[gpui_kit::test]
-fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_reopening(
+fn test_ui_system_menu_toggle_system_menu_settings_and_information_share_menu_and_survive_reopening(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -65,7 +65,7 @@ fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_r
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surface(
+fn test_ui_system_menu_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surface(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -125,7 +125,7 @@ fn test_app_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surf
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_system_menu_notification_history_survives_close_and_reopen(
+fn test_ui_system_menu_toggle_system_menu_notification_history_survives_close_and_reopen(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -202,7 +202,7 @@ fn test_app_toggle_system_menu_notification_history_survives_close_and_reopen(
 }
 
 #[gpui_kit::test]
-fn test_app_toggle_system_menu_from_the_bar_is_a_card_with_a_nub_on_a_surface_with_shadow_room(
+fn test_ui_system_menu_toggle_system_menu_from_the_bar_is_a_card_with_a_nub_on_a_surface_with_shadow_room(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

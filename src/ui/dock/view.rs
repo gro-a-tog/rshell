@@ -470,7 +470,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_app_dock_hover_requires_edge_dwell_and_hides_after_leave() -> Result<()> {
+    fn test_ui_dock_hover_requires_edge_dwell_and_hides_after_leave() -> Result<()> {
         // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();
@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_dock_running_dot_stands_out_at_three_to_one_on_its_tile() -> Result<()> {
+    fn test_ui_dock_running_dot_stands_out_at_three_to_one_on_its_tile() -> Result<()> {
         // -- Setup & Fixtures
         // The dot is drawn in the accent on a tile, a utility control, on
         // the dock's utility glass, over a backdrop the shell cannot know.
@@ -522,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_dock_surface_remaps_to_edge_when_pointer_misses_dock() -> Result<()> {
+    fn test_ui_dock_surface_remaps_to_edge_when_pointer_misses_dock() -> Result<()> {
         // -- Setup & Fixtures
         let now = Instant::now();
         let mut reveal = EdgeReveal::default();

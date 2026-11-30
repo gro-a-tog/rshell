@@ -12,7 +12,7 @@ use crate::ui::shell::ShellApp;
 use crate::ui::{bar, tooltip};
 
 #[gpui_kit::test]
-fn test_app_bar_tooltip_closes_the_moment_the_launcher_a_panel_or_the_overview_opens(
+fn test_ui_tooltip_closes_the_moment_the_launcher_a_panel_or_the_overview_opens(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -75,7 +75,7 @@ fn test_app_bar_tooltip_closes_the_moment_the_launcher_a_panel_or_the_overview_o
 }
 
 #[gpui_kit::test]
-fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_trigger(
+fn test_ui_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_trigger(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -190,7 +190,7 @@ fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_tr
 }
 
 #[gpui_kit::test]
-fn test_app_bar_tooltip_reduced_motion_crossfades_in_place(cx: &mut TestAppContext) {
+fn test_ui_tooltip_reduced_motion_crossfades_in_place(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -221,7 +221,7 @@ fn test_app_bar_tooltip_reduced_motion_crossfades_in_place(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_control(
+fn test_ui_tooltip_closes_when_its_surface_draws_a_frame_without_its_control(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

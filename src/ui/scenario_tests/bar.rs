@@ -7,7 +7,7 @@ use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions, prelude::*};
 use super::support::{BlankPane, create_shell, remove_scenario_files, run_scenario, scenario_path};
 
 #[gpui_kit::test]
-fn test_app_render_bar_hides_under_workspace_drag_pane_until_it_closes(cx: &mut TestAppContext) {
+fn test_ui_bar_render_bar_hides_under_workspace_drag_pane_until_it_closes(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);

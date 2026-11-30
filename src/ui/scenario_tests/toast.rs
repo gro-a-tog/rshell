@@ -12,7 +12,9 @@ use crate::domain::{Notification, NotificationId};
 use crate::ui::{bar, toast};
 
 #[gpui_kit::test]
-fn test_app_activate_notification_toast_click_focuses_the_matched_sender(cx: &mut TestAppContext) {
+fn test_ui_toast_activate_notification_toast_click_focuses_the_matched_sender(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -45,7 +47,9 @@ fn test_app_activate_notification_toast_click_focuses_the_matched_sender(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_app_activate_notification_toast_click_hides_an_unmatched_toast(cx: &mut TestAppContext) {
+fn test_ui_toast_activate_notification_toast_click_hides_an_unmatched_toast(
+    cx: &mut TestAppContext,
+) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
@@ -74,7 +78,7 @@ fn test_app_activate_notification_toast_click_hides_an_unmatched_toast(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn test_app_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow_room(
+fn test_ui_toast_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow_room(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {
@@ -124,7 +128,7 @@ fn test_app_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow
 }
 
 #[gpui_kit::test]
-fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_ellipsis(
+fn test_ui_toast_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_ellipsis(
     cx: &mut TestAppContext,
 ) {
     run_scenario(cx, |cx| {

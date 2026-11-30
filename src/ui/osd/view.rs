@@ -697,7 +697,7 @@ mod tests {
     use crate::theme::{Meniscus, Preferences};
 
     #[test]
-    fn test_app_osd_show_gives_each_notice_its_own_deadline() -> Result<()> {
+    fn test_ui_osd_show_gives_each_notice_its_own_deadline() -> Result<()> {
         // -- Setup & Fixtures
         let mut osd = Osd::default();
         assert_eq!(osd.notice(), None);
@@ -723,8 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_fail_shows_the_sentence_and_keeps_the_raw_error_for_diagnostics() -> Result<()>
-    {
+    fn test_ui_osd_fail_shows_the_sentence_and_keeps_the_raw_error_for_diagnostics() -> Result<()> {
         // -- Setup & Fixtures
         let mut osd = Osd::default();
         let mut history = FailureHistory::default();
@@ -749,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_take_change_reports_each_change_once() -> Result<()> {
+    fn test_ui_osd_take_change_reports_each_change_once() -> Result<()> {
         // -- Setup & Fixtures
         let mut osd = Osd::default();
         assert!(!osd.take_change());
@@ -765,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_duration_is_two_seconds() -> Result<()> {
+    fn test_ui_osd_duration_is_two_seconds() -> Result<()> {
         // -- Exec & Check
         assert_eq!(OSD_DURATION, Duration::from_secs(2));
 
@@ -773,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_presence_at_moves_linearly_and_stops_at_its_target() -> Result<()> {
+    fn test_ui_osd_presence_at_moves_linearly_and_stops_at_its_target() -> Result<()> {
         // -- Setup & Fixtures
         let start = Instant::now();
         let duration = Duration::from_millis(160);
@@ -788,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_presence_turn_reverses_from_where_the_pill_is() -> Result<()> {
+    fn test_ui_osd_presence_turn_reverses_from_where_the_pill_is() -> Result<()> {
         // -- Setup & Fixtures
         let start = Instant::now();
         let duration = Duration::from_millis(160);
@@ -812,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_pill_motion_pose_slides_out_from_behind_the_bar() -> Result<()> {
+    fn test_ui_osd_pill_motion_pose_slides_out_from_behind_the_bar() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
         let motion = PillMotion::new(&tokens);
@@ -840,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_osd_pill_motion_pose_reduced_motion_crossfades_in_place() -> Result<()> {
+    fn test_ui_osd_pill_motion_pose_reduced_motion_crossfades_in_place() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::new(
             Meniscus::default(),

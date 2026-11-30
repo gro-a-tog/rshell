@@ -1803,7 +1803,7 @@ mod tests {
     use gpui_kit::point;
 
     #[test]
-    fn test_app_system_menu_sensor_indicators_omit_missing_readings() -> Result<()> {
+    fn test_ui_system_menu_sensor_indicators_omit_missing_readings() -> Result<()> {
         // -- Setup & Fixtures
         let sample = crate::services::sensors::Sample {
             cpu: Some(5),
@@ -1823,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_system_menu_push_uses_vertical_direction_and_accumulates_trackpad_pixels()
+    fn test_ui_system_menu_push_uses_vertical_direction_and_accumulates_trackpad_pixels()
     -> Result<()> {
         // -- Setup & Fixtures
         let mut scroll = ScrollSteps::default();

@@ -495,7 +495,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_top_bar_media_prefix_end_counts_visible_characters() -> Result<()> {
+    fn test_ui_bar_media_prefix_end_counts_visible_characters() -> Result<()> {
         // -- Setup & Fixtures
         let prefix = "e\u{301}".repeat(MAX_MEDIA_CHARS);
 
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_media_scroll_progress_holds_at_start_then_moves_linearly() -> Result<()> {
+    fn test_ui_bar_media_scroll_progress_holds_at_start_then_moves_linearly() -> Result<()> {
         // -- Exec & Check
         let pause = Tokens::default().motion.marquee.pause;
         assert_eq!(media_scroll_progress(0.0, pause, 2.0), 0.0);
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_truncate_title_keeps_short_titles() -> Result<()> {
+    fn test_ui_bar_truncate_title_keeps_short_titles() -> Result<()> {
         // -- Exec & Check
         assert_eq!(truncate_title("Hello"), "Hello");
 
@@ -527,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_truncate_title_ellipsizes_long_titles() -> Result<()> {
+    fn test_ui_bar_truncate_title_ellipsizes_long_titles() -> Result<()> {
         // -- Setup & Fixtures
         let long = "a".repeat(70);
 
@@ -542,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_truncate_title_keeps_multibyte_text_intact() -> Result<()> {
+    fn test_ui_bar_truncate_title_keeps_multibyte_text_intact() -> Result<()> {
         // -- Setup & Fixtures
         let long = "é".repeat(70);
 
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_seconds_until_next_minute_waits_at_most_one_minute() -> Result<()> {
+    fn test_ui_bar_seconds_until_next_minute_waits_at_most_one_minute() -> Result<()> {
         // -- Exec
         let delay = seconds_until_next_minute(chrono::Local::now());
 
@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_seconds_until_next_minute_from_second_crosses_minute_boundary() -> Result<()> {
+    fn test_ui_bar_seconds_until_next_minute_from_second_crosses_minute_boundary() -> Result<()> {
         // -- Exec & Check
         assert_eq!(
             seconds_until_next_minute_from_second(0),
@@ -583,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn test_top_bar_format_time_has_two_parts() -> Result<()> {
+    fn test_ui_bar_format_time_has_two_parts() -> Result<()> {
         // -- Exec
         let time = format_time(chrono::Local::now(), Default::default());
 

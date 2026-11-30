@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_mishap_sentence_is_one_plain_line_without_a_colon() -> Result<()> {
+    fn test_ui_osd_mishap_sentence_is_one_plain_line_without_a_colon() -> Result<()> {
         // -- Exec & Check
         for mishap in every_mishap() {
             let sentence = mishap.sentence();
@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_mishap_sentence_names_the_app_and_the_workspace() -> Result<()> {
+    fn test_ui_osd_mishap_sentence_names_the_app_and_the_workspace() -> Result<()> {
         // -- Exec & Check
         let launch = Mishap::Launch {
             name: "Files".to_owned(),
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_mishap_from_unknown_action_shows_the_generic_sentence() -> Result<()> {
+    fn test_ui_osd_mishap_from_unknown_action_shows_the_generic_sentence() -> Result<()> {
         // -- Exec
         let mishap = Mishap::from(None);
 
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn test_app_mishap_from_action_keeps_the_diagnostics_label() -> Result<()> {
+    fn test_ui_osd_mishap_from_action_keeps_the_diagnostics_label() -> Result<()> {
         // -- Setup & Fixtures
         let focus = Action::FocusWorkspace(WorkspaceId::new(2));
         let activate = Action::ActivateWindow(WindowId::new("0x1".to_owned()));
