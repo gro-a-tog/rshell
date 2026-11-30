@@ -10,6 +10,11 @@
 (*     StatusNotifier::register, then each time recv_timeout(SCAN_INTERVAL)*)
 (*     times out in TrayWorker::spawn_with (tray_worker.rs).               *)
 (*                                                                         *)
+(* The watcher may start while another program owns its bus name. It then  *)
+(* waits in the bus's queue for the name (bus_name::claim) and scans all   *)
+(* the same. The bus routes RegisterStatusNotifierItem to the name's       *)
+(* owner, so apps reach the watcher only once the name has arrived.        *)
+(*                                                                         *)
 (* Each action below is one indivisible step in that code. SKILL.md maps   *)
 (* every action to its lines.                                              *)
 (***************************************************************************)
@@ -37,6 +42,9 @@ Apps == PathOnly \cup WellKnown \cup Named
 Reowned == WellKnown \cup Named
 
 VARIABLES
+    name,       \* who owns WATCHER_BUS_NAME: "watcher", or "other" while
+                \* another program owns it and the watcher waits in the
+                \* bus's queue for it (Claim::Waiting)
     life,       \* life[a]: "offline", "online" (its bus name is on the bus), "gone"
     call,       \* call[a]: the latest RegisterStatusNotifierItem call for a:
                 \*   "none", "sent", "read" (read_item succeeded), "done"
@@ -56,12 +64,13 @@ VARIABLES
     items,      \* scan_items' `items`: identities it read successfully
     last        \* the step just taken, in the code's words; only for traces
 
-vars == <<life, call, current, accepted, registry, registered, scan, known, departed,
-          toRead, items, last>>
+vars == <<name, life, call, current, accepted, registry, registered, scan, known,
+          departed, toRead, items, last>>
 
 Online == {a \in Apps : life[a] = "online"}
 
 TypeOK ==
+    /\ name \in {"other", "watcher"}
     /\ life \in [Apps -> {"offline", "online", "gone"}]
     /\ call \in [Apps -> {"none", "sent", "read", "done"}]
     /\ current \in [Apps -> BOOLEAN]
@@ -74,8 +83,10 @@ TypeOK ==
     /\ toRead \subseteq Apps
     /\ items \subseteq Apps
 
-(* An app may already be on the bus when the watcher starts. *)
+(* An app may already be on the bus when the watcher starts, and so may    *)
+(* another program that owns the watcher's bus name.                      *)
 Init ==
+    /\ name \in {"other", "watcher"}
     /\ life \in [Apps -> {"offline", "online"}]
     /\ call = [a \in Apps |-> "none"]
     /\ current = [a \in Apps |-> FALSE]
@@ -87,7 +98,9 @@ Init ==
     /\ departed = {}
     /\ toRead = {}
     /\ items = {}
-    /\ last = <<"watcher starts", "-">>
+    /\ last = <<IF name = "watcher"
+                   THEN "watcher starts and owns its bus name"
+                   ELSE "watcher starts and waits for its bus name", "-">>
 
 -----------------------------------------------------------------------------
 (* The apps. A process takes its bus names when it connects and loses all *)
@@ -98,7 +111,7 @@ Connect(a) ==
     /\ life[a] = "offline"
     /\ life' = [life EXCEPT ![a] = "online"]
     /\ last' = <<"app connects to the session bus", a>>
-    /\ UNCHANGED <<call, current, accepted, registry, registered, scan, known,
+    /\ UNCHANGED <<name, call, current, accepted, registry, registered, scan, known,
                    departed, toRead, items>>
 
 \* The registration belonged to the process that leaves.
@@ -108,27 +121,50 @@ Exit(a) ==
     /\ current' = [current EXCEPT ![a] = FALSE]
     /\ accepted' = [accepted EXCEPT ![a] = FALSE]
     /\ last' = <<"app leaves the bus", a>>
-    /\ UNCHANGED <<call, registry, registered, scan, known, departed, toRead, items>>
+    /\ UNCHANGED <<name, call, registry, registered, scan, known, departed, toRead, items>>
 
 Restart(a) ==
     /\ a \in Reowned
     /\ life[a] = "gone"
     /\ life' = [life EXCEPT ![a] = "online"]
     /\ last' = <<"app starts again and owns its bus name again", a>>
-    /\ UNCHANGED <<call, current, accepted, registry, registered, scan, known,
+    /\ UNCHANGED <<name, call, current, accepted, registry, registered, scan, known,
                    departed, toRead, items>>
 
-\* Each process registers at most once, and only after the watcher finished
-\* the call of the app's earlier process.
+\* The bus daemon routes the call to the owner of WATCHER_BUS_NAME, so it
+\* reaches the watcher only while the watcher owns the name. The watcher
+\* serves WATCHER_PATH before it asks for the name (StatusNotifier::register),
+\* so every call that reaches it has its handler. A call sent while another
+\* program owns the name goes to that program and changes nothing here.
+\*
+\* Each process registers with the watcher at most once, and only after the
+\* watcher finished the call of the app's earlier process.
 Register(a) ==
+    /\ name = "watcher"
     /\ life[a] = "online"
     /\ ~current[a]
     /\ call[a] \in {"none", "done"}
     /\ call' = [call EXCEPT ![a] = "sent"]
     /\ current' = [current EXCEPT ![a] = TRUE]
     /\ last' = <<"app calls RegisterStatusNotifierItem", a>>
-    /\ UNCHANGED <<life, accepted, registry, registered, scan, known, departed,
+    /\ UNCHANGED <<name, life, accepted, registry, registered, scan, known, departed,
                    toRead, items>>
+
+-----------------------------------------------------------------------------
+(* The watcher's bus name. bus_name::claim asks for it with                *)
+(* ReplaceExisting and without DoNotQueue or AllowReplacement: the request *)
+(* waits in the name's queue behind an owner that keeps the name, and no   *)
+(* program can take the name from the watcher afterwards.                  *)
+
+\* The owner of WATCHER_BUS_NAME, and every program ahead of the watcher in
+\* the name's queue, has left the bus, and the bus daemon gives the name to
+\* the watcher. They may also stay for good.
+NameArrives ==
+    /\ name = "other"
+    /\ name' = "watcher"
+    /\ last' = <<"the other owner leaves, and the bus gives the watcher its bus name", "-">>
+    /\ UNCHANGED <<life, call, current, accepted, registry, registered, scan, known,
+                   departed, toRead, items>>
 
 -----------------------------------------------------------------------------
 (* WatcherInterface::register_status_notifier_item, on the zbus executor. *)
@@ -142,7 +178,7 @@ HandlerRead(a) ==
     /\ last' = <<IF life[a] = "online"
                     THEN "register_status_notifier_item: read_item succeeds"
                     ELSE "register_status_notifier_item: read_item fails", a>>
-    /\ UNCHANGED <<life, current, accepted, registry, registered, scan, known,
+    /\ UNCHANGED <<name, life, current, accepted, registry, registered, scan, known,
                    departed, toRead, items>>
 
 \* self.registry.lock().unwrap_or_else(PoisonError::into_inner).register(item):
@@ -155,7 +191,7 @@ HandlerInsert(a) ==
     /\ registered' = registered \cup {a}
     /\ accepted' = [accepted EXCEPT ![a] = current[a]]
     /\ last' = <<"register_status_notifier_item: registry insert", a>>
-    /\ UNCHANGED <<life, current, scan, known, departed, toRead, items>>
+    /\ UNCHANGED <<name, life, current, scan, known, departed, toRead, items>>
 
 -----------------------------------------------------------------------------
 (* StatusNotifier::scan_items, on the rshell-tray thread.                 *)
@@ -168,7 +204,7 @@ ScanCopy ==
     /\ known' = registry
     /\ registered' = {}
     /\ last' = <<"scan_items: copy registry keys", "-">>
-    /\ UNCHANGED <<life, call, current, accepted, registry, departed, toRead, items>>
+    /\ UNCHANGED <<name, life, call, current, accepted, registry, departed, toRead, items>>
 
 \* proxy.call("ListNames"): the bus daemon answers with one snapshot. The rest
 \* is local: split `known` by `active` into the identities to read and
@@ -180,7 +216,7 @@ ScanList ==
     /\ departed' = known \ Online
     /\ known' = {}
     /\ last' = <<"scan_items: ListNames, split known by active, add well-known names", "-">>
-    /\ UNCHANGED <<life, call, current, accepted, registry, registered, items>>
+    /\ UNCHANGED <<name, life, call, current, accepted, registry, registered, items>>
 
 \* read_item_with(&self.conn, ...) for one identity, outside the lock.
 ScanRead(a) ==
@@ -191,7 +227,7 @@ ScanRead(a) ==
     /\ last' = <<IF life[a] = "online"
                     THEN "scan_items: read_item_with succeeds"
                     ELSE "scan_items: read_item_with fails", a>>
-    /\ UNCHANGED <<life, call, current, accepted, registry, registered, scan,
+    /\ UNCHANGED <<name, life, call, current, accepted, registry, registered, scan,
                    known, departed>>
 
 \* Entries::finish_scan, under one lock: remove every key in `departed` that
@@ -206,18 +242,21 @@ ScanCommit ==
     /\ departed' = {}
     /\ items' = {}
     /\ last' = <<"scan_items: remove departed, insert read items", "-">>
-    /\ UNCHANGED <<life, call, current, accepted, registered, known, toRead>>
+    /\ UNCHANGED <<name, life, call, current, accepted, registered, known, toRead>>
 
 -----------------------------------------------------------------------------
 Next ==
+    \/ NameArrives
     \/ ScanCopy \/ ScanList \/ ScanCommit
     \/ \E a \in Apps :
         \/ Connect(a) \/ Exit(a) \/ Restart(a) \/ Register(a)
         \/ HandlerRead(a) \/ HandlerInsert(a)
         \/ ScanRead(a)
 
-(* The tray worker keeps scanning, and zbus finishes every call it took.  *)
-(* The apps owe nothing: they may never register, exit, or start again.   *)
+(* The tray worker keeps scanning, whether the watcher owns its bus name   *)
+(* or waits for it, and zbus finishes every call it took. The apps and the *)
+(* other owner of the name owe nothing: an app may never register, exit,   *)
+(* or start again, and the name may never arrive.                          *)
 Fairness ==
     /\ WF_vars(ScanCopy)
     /\ WF_vars(ScanList)
@@ -237,8 +276,9 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 RegisteredItemStays ==
     \A a \in Apps : (accepted[a] /\ life[a] = "online") => a \in registry
 
-\* An app that registers and stays on the bus ends up in the tray for good.
-\* Only the registration of the process that stays counts.
+\* An app that registers with the watcher and stays on the bus ends up in the
+\* tray for good. Only the registration of the process that stays counts, and
+\* only a call that reached the watcher is a registration.
 ItemShows(a) ==
     <>[](life[a] = "online" /\ current[a]) => <>[](a \in registry)
 

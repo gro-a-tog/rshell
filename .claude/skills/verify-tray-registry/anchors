@@ -4,6 +4,15 @@
 # Each line: <action> <file> <code>. The comparison ignores whitespace, so
 # code that spans several lines in the file is written on one line here.
 
+# NameArrives holds the request for the name: it replaces an owner that allows
+# it, waits in the queue behind one that does not, and never allows its own
+# replacement, so the name arrives at most once and stays.
+NameArrives src/services/bus_name.rs match conn.request_name_with_flags(name, RequestNameFlags::ReplaceExisting.into())? {
+NameArrives src/services/bus_name.rs RequestNameReply::InQueue => Ok(Claim::Waiting),
+# Register holds the order in StatusNotifier::register: the watcher serves
+# WATCHER_PATH before it asks for the name, so a call the bus routes to it
+# always finds register_status_notifier_item.
+Register src/services/status_notifier.rs conn.object_server().at(WATCHER_PATH, interface)?; bus_name::claim(&conn, bus_name)?;
 HandlerRead src/services/status_notifier.rs let service = if service.starts_with('/') { let sender = header.sender().map(|s| s.to_string()).unwrap_or_default(); format!("{sender}{service}")
 HandlerRead src/services/status_notifier.rs if let Some(item) = read_item(&service) {
 HandlerInsert src/services/status_notifier.rs self.registry.lock().unwrap_or_else(PoisonError::into_inner).register(item);
