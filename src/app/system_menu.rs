@@ -582,7 +582,20 @@ pub(super) struct SystemMenu {
     confirm_logout: bool,
     motion: emerge::Emerge,
     page_motion: emerge::Emerge,
+
+    /// Where each of the menu's own scrolling pages is scrolled to.
+    scrolls: Scrolls,
     _observe_shell: Subscription,
+}
+
+/// The scroll handles of the menu's own pages. Each page brings the control
+/// that takes the keyboard into view.
+#[derive(Default)]
+struct Scrolls {
+    home: gpui_kit::ScrollHandle,
+    quick_controls: gpui_kit::ScrollHandle,
+    notifications: gpui_kit::ScrollHandle,
+    tray_menu: gpui_kit::ScrollHandle,
 }
 
 impl emerge::EmergeView for SystemMenu {
@@ -617,6 +630,7 @@ impl SystemMenu {
             confirm_logout: false,
             motion,
             page_motion: emerge::Emerge::settled(),
+            scrolls: Scrolls::default(),
             _observe_shell: observe_shell,
         };
         if entry == MenuEntry::Settings {
@@ -800,7 +814,7 @@ impl SystemMenu {
 
     fn quick_controls(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (_, _, secondary) = materials::frost_palette(tokens);
-        let mut list = div()
+        let list = div()
             .id("system-quick-controls")
             .flex_1()
             .min_h(px(0.))
@@ -808,6 +822,11 @@ impl SystemMenu {
             .flex()
             .flex_col()
             .gap_2();
+        // A scrolling list clips its rows, so it keeps a focus ring's room
+        // around them, and it brings the row that takes the keyboard into
+        // view.
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.quick_controls);
         if let Some(state) = &self.quick_controls {
             let pending = self.quick_pending;
             for (id, label, enabled) in [
@@ -1002,7 +1021,7 @@ impl SystemMenu {
             .collect();
         drop(coord);
 
-        let mut list = div()
+        let list = div()
             .id("notifications-list")
             .flex_1()
             .min_h(px(0.))
@@ -1010,6 +1029,8 @@ impl SystemMenu {
             .flex()
             .flex_col()
             .gap_2();
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.notifications);
         if entries.is_empty() {
             list = list.child(div().p_3().text_color(secondary).child("No notifications"));
         }
@@ -1137,6 +1158,7 @@ impl SystemMenu {
                     div()
                         .flex()
                         .items_center()
+                        .gap_1()
                         .child(icon(IconName::Coffee, ink))
                         .child(if pending {
                             "Starting…"
@@ -1248,30 +1270,31 @@ impl SystemMenu {
         let history = parents.clone();
         let back = identity.clone();
         let (_, ink, secondary) = materials::frost_palette(tokens);
-        let mut list = div()
+        let list = div()
             .id("tray-menu-list")
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
-                materials::control("tray-menu-back", tokens, ControlState::Resting)
-                    .child(icon(IconName::ArrowLeft, ink))
-                    .child("Back")
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.shell.update(cx, |shell, cx| {
-                            let mut previous = history.clone();
-                            if previous.pop().is_some() {
-                                shell.request_tray_menu(back.clone(), previous);
-                            } else {
-                                shell.tray_menu = None;
-                            }
-                            cx.notify();
-                        });
-                    })),
-            );
+            .gap_1();
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.tray_menu).child(
+            materials::control("tray-menu-back", tokens, ControlState::Resting)
+                .child(icon(IconName::ArrowLeft, ink))
+                .child("Back")
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.shell.update(cx, |shell, cx| {
+                        let mut previous = history.clone();
+                        if previous.pop().is_some() {
+                            shell.request_tray_menu(back.clone(), previous);
+                        } else {
+                            shell.tray_menu = None;
+                        }
+                        cx.notify();
+                    });
+                })),
+        );
         match &menu.items {
             None => list = list.child("Loading menu…"),
             Some(Err(message)) => list = list.child(message.to_string()),
@@ -1670,11 +1693,11 @@ impl Render for SystemMenu {
                     ),
             )
             .when_some(self.settings.clone(), |menu, settings| {
+                // Settings ends its pages in a droplet, whose two rings reach
+                // further than a row's one. The clip keeps their room.
+                let page = div().flex_1().min_h(px(0.)).overflow_hidden();
                 menu.child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
+                    controls::ring_room(page, controls::FocusShape::Droplet, &tokens)
                         .child(settings),
                 )
             })
@@ -1688,11 +1711,11 @@ impl Render for SystemMenu {
                 )
             })
             .when_some(self.clipboard.clone(), |menu, clipboard| {
+                // The page's entries and its button reach its edges, so the
+                // clip keeps a focus ring's room around the page.
+                let page = div().flex_1().min_h(px(0.)).overflow_hidden();
                 menu.child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
+                    controls::ring_room(page, controls::FocusShape::Rectangle, &tokens)
                         .child(clipboard),
                 )
             })
@@ -1714,7 +1737,10 @@ impl Render for SystemMenu {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_3();
+                let controls_page =
+                    controls::ring_room(controls_page, controls::FocusShape::Rectangle, &tokens);
+                let controls_page = controls::reveal_focus(controls_page, &self.scrolls.home)
                     .child(
                         div()
                             .flex()

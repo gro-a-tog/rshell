@@ -23,7 +23,7 @@ use crate::app::emerge;
 use crate::app::{ShellApp, system_menu};
 use crate::domain::WorkspaceId;
 use crate::services::state_sync::ConnectionStatus;
-use crate::theme::{ControlState, MaterialType, Tokens, materials};
+use crate::theme::{ControlState, MaterialType, Tokens, controls, materials};
 use system_menu::icon;
 
 /// Height of the bar in logical pixels.
@@ -166,7 +166,6 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
     };
     let (bg, border, text) = materials::resolve_style(ControlState::Resting, kind, tokens);
     let (hover_bg, _, _) = materials::resolve_style(ControlState::Hovered, kind, tokens);
-    let accent = materials::focus_color(tokens);
     // A failed request marks the chip's edge in the danger tone. The OSD
     // pill carries the sentence, so the chip keeps its width.
     let border = if chip.failed {
@@ -188,7 +187,7 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
         }
     });
 
-    let mut element = div()
+    let element = div()
         .id(("workspace", id.value()))
         .h(px(CHIP_HEIGHT))
         .px_2()
@@ -203,17 +202,18 @@ fn render_chip(chip: &Chip, tokens: &Tokens, cx: &mut Context<ShellApp>) -> impl
         } else {
             FontWeight::NORMAL
         })
+        // The chip keeps its edge, drawn or not, so its ring stands the same
+        // distance off it.
+        .border_1()
+        .border_color(border.unwrap_or(bg))
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg))
-        .focus_visible(move |style| style.border_2().border_color(accent))
         .on_click(on_click)
         .on_key_down(on_key)
         .child(chip.label.clone());
-
-    if let Some(border) = border {
-        element = element.border_1().border_color(border);
-    }
-    element
+    // Keyboard focus is the ring that stands off the chip, never a change
+    // of its border.
+    controls::focus_ring(element, tokens.radii.chip, tokens)
 }
 
 /// Render the focused window title.

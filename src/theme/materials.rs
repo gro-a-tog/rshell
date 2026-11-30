@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Corners, IntoElement, PathBuilder, Pixels, RenderImage, Rgba, Size, Window,
+    Corners, IntoElement, PathBuilder, Pixels, RenderImage, Rgba, Role, Size, Window,
     WindowBackgroundAppearance, canvas, div, point, prelude::*, px,
 };
 
@@ -190,6 +190,10 @@ pub fn utility_element(
 }
 
 /// Compact Utility control with a visible edge and interaction states.
+///
+/// It is a button to assistive technology. A caller that makes it a switch,
+/// a tab, or a list item sets that role, and a caller whose control shows
+/// no text adds an `aria_label`.
 pub fn control(
     id: impl Into<gpui_kit::ElementId>,
     tokens: &Tokens,
@@ -198,6 +202,8 @@ pub fn control(
     interactive_control(id, tokens, MaterialType::Utility, state)
 }
 
+/// The droplet: the one main action of a page. Keyboard focus draws the
+/// droplet's two rings.
 pub fn primary_control(
     id: impl Into<gpui_kit::ElementId>,
     tokens: &Tokens,
@@ -225,6 +231,7 @@ fn interactive_control(
     };
     let control = div()
         .id(id)
+        .role(Role::Button)
         .h(px(tokens.controls.target))
         .px_2()
         .flex()
@@ -247,7 +254,11 @@ fn interactive_control(
                 .hover(move |style| style.bg(hovered))
                 .active(move |style| style.bg(pressed))
         });
-    controls::focus_ring(control, radius, tokens)
+    if kind == MaterialType::Droplet {
+        controls::droplet_focus(control, radius, tokens)
+    } else {
+        controls::focus_ring(control, radius, tokens)
+    }
 }
 
 /// The bar's chrome background: ambient glass, with preference fallbacks.
@@ -264,8 +275,8 @@ pub fn bar_edge(tokens: &Tokens) -> Rgba {
     }
 }
 
-/// The accent in use, opaque: an input's focused border, and accent marks.
-/// A control's keyboard focus is [`controls::focus_ring`].
+/// The accent in use, opaque: accent marks. A control's keyboard focus is
+/// [`controls::focus_ring`], and a text input's is [`controls::field`].
 pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }

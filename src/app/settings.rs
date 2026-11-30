@@ -1,9 +1,13 @@
 //! Settings pages and form state.
 
-use gpui_kit::{Context, Entity, IntoElement, Render, Role, Window, div, prelude::*, px};
+use gpui_kit::{
+    Context, Entity, Focusable, IntoElement, Render, Role, Window, div, prelude::*, px,
+};
+use log::warn;
 
 use super::ShellApp;
 use super::default_apps_page::DefaultAppsPage;
+use super::mishap::Mishap;
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
 use crate::theme::{ControlState, Tokens, controls, materials};
@@ -52,12 +56,19 @@ pub(super) struct SettingsPanel {
     night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
     night_light_status: Option<Result<night_light::State, crate::Failure>>,
     night_light_pending: Option<bool>,
-    night_light_error: Option<crate::Failure>,
+
+    /// What went wrong with Night Light, as the row words it. The raw error
+    /// is in Diagnostics and the log.
+    night_light_mishap: Option<Mishap>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
 
     /// The Default Apps page, which owns its own state and worker.
     pub(super) default_apps: Entity<DefaultAppsPage>,
+
+    /// Where the page is scrolled to. The page brings the control that
+    /// takes the keyboard into view.
+    pub(super) scroll: gpui_kit::ScrollHandle,
 }
 
 impl SettingsPanel {
@@ -88,6 +99,7 @@ impl SettingsPanel {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(config.shell.bar_output.clone().unwrap_or_default())
         });
+        let mut night_light_mishap = None;
         let (night_light_actions, night_light_status) = if shell.read(cx).offline_mode {
             (None, Some(Ok(night_light::State::Unavailable)))
         } else {
@@ -96,19 +108,7 @@ impl SettingsPanel {
                     cx.spawn(async move |view, cx| {
                         while let Ok(update) = updates.recv().await {
                             if view
-                                .update(cx, |panel, cx| {
-                                    match update {
-                                        night_light::Update::Status(status) => {
-                                            panel.night_light_status = Some(status);
-                                        }
-                                        night_light::Update::Completed { status, error } => {
-                                            panel.night_light_status = Some(status);
-                                            panel.night_light_error = error;
-                                            panel.night_light_pending = None;
-                                        }
-                                    }
-                                    cx.notify();
-                                })
+                                .update(cx, |panel, cx| panel.apply_night_light(update, cx))
                                 .is_err()
                             {
                                 return;
@@ -117,17 +117,24 @@ impl SettingsPanel {
                         let _ = view.update(cx, |panel, cx| {
                             panel.night_light_actions = None;
                             panel.night_light_pending = None;
-                            panel.night_light_status = Some(Err(crate::Error::custom(
-                                "Night Light worker stopped",
-                            )
-                            .into()));
+                            let stopped = crate::Error::custom("Night Light worker stopped");
+                            panel.read_night_light(Err(stopped.into()), cx);
                             cx.notify();
                         });
                     })
                     .detach();
                     (Some(actions), None)
                 }
-                Err(error) => (None, Some(Err(error.into()))),
+                Err(error) => {
+                    let failure = crate::Failure::from(error);
+                    night_light_mishap = Some(report_night_light(
+                        &shell,
+                        Mishap::NightLightUnavailable,
+                        &failure,
+                        cx,
+                    ));
+                    (None, Some(Err(failure)))
+                }
             }
         };
         let default_apps = cx.new(|_| DefaultAppsPage::new(shell.clone()));
@@ -147,10 +154,11 @@ impl SettingsPanel {
             night_light_actions,
             night_light_status,
             night_light_pending: None,
-            night_light_error: None,
+            night_light_mishap,
             pending_browse_path: None,
             pending_bar_output: None,
             default_apps,
+            scroll: gpui_kit::ScrollHandle::new(),
             page: SettingsPage::Wallpaper,
         }
     }
@@ -161,6 +169,56 @@ impl SettingsPanel {
         self.status = None;
         self.default_apps.update(cx, |page, cx| page.open(cx));
         cx.notify();
+    }
+
+    /// Take in what the Night Light worker reports.
+    pub(super) fn apply_night_light(
+        &mut self,
+        update: night_light::Update,
+        cx: &mut Context<Self>,
+    ) {
+        match update {
+            night_light::Update::Status(status) => self.read_night_light(status, cx),
+            night_light::Update::Completed { status, error } => {
+                let on = self.night_light_pending.take().unwrap_or(true);
+                self.read_night_light(status, cx);
+                if let Some(error) = error {
+                    self.night_light_mishap = Some(report_night_light(
+                        &self.shell,
+                        Mishap::NightLight { on },
+                        &error,
+                        cx,
+                    ));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keep a reading of Night Light's state. A reading that failed shows as
+    /// its sentence, and one that worked clears the last failure.
+    fn read_night_light(
+        &mut self,
+        status: Result<night_light::State, crate::Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.night_light_mishap = status
+            .as_ref()
+            .err()
+            .map(|error| report_night_light(&self.shell, Mishap::NightLightUnavailable, error, cx));
+        self.night_light_status = Some(status);
+    }
+
+    /// The sentence under the Night Light row: what went wrong, or what the
+    /// session lacks when Night Light cannot run in it. The raw error never
+    /// shows here.
+    pub(super) fn night_light_note(&self) -> Option<String> {
+        let missing = self.night_light_actions.is_some()
+            && self.night_light_status == Some(Ok(night_light::State::Unavailable));
+        self.night_light_mishap
+            .clone()
+            .or_else(|| missing.then_some(Mishap::NightLightUnavailable))
+            .map(|mishap| mishap.sentence())
     }
 
     fn night_light_row(
@@ -188,15 +246,7 @@ impl SettingsPanel {
         let target = state
             .and_then(State::toggle_target)
             .filter(|_| self.night_light_pending.is_none() && self.night_light_actions.is_some());
-        let error = self
-            .night_light_error
-            .as_ref()
-            .or_else(|| {
-                self.night_light_status
-                    .as_ref()
-                    .and_then(|status| status.as_ref().err())
-            })
-            .map(ToString::to_string);
+        let note = self.night_light_note();
         let (_, _, secondary) = materials::frost_palette(tokens);
         let on = state == Some(State::Active);
         // The track shows on and off. Any other status stays in words.
@@ -228,11 +278,16 @@ impl SettingsPanel {
                         match actions.try_send(enabled) {
                             Ok(()) => {
                                 panel.night_light_pending = Some(enabled);
-                                panel.night_light_error = None;
+                                panel.night_light_mishap = None;
                             }
                             Err(error) => {
-                                panel.night_light_error =
-                                    Some(crate::Error::custom_from_err(error).into());
+                                let error = crate::Error::custom_from_err(error).into();
+                                panel.night_light_mishap = Some(report_night_light(
+                                    &panel.shell,
+                                    Mishap::NightLight { on: enabled },
+                                    &error,
+                                    cx,
+                                ));
                             }
                         }
                         cx.notify();
@@ -242,7 +297,13 @@ impl SettingsPanel {
         )
         .child(div().text_size(px(12.)).text_color(secondary)
             .child("Enable scheduled color adjustment for this session. Daytime can use a neutral temperature."))
-        .children(error.map(|error| div().text_size(px(12.)).text_color(secondary).child(error)))
+        .children(note.map(|note| {
+            div()
+                .debug_selector(|| "settings-night-light-note".to_owned())
+                .text_size(px(12.))
+                .text_color(secondary)
+                .child(note)
+        }))
     }
 
     /// The pending configuration that the panel would apply.
@@ -287,10 +348,15 @@ impl Render for SettingsPanel {
                 .read(cx)
                 .surface_tokens(super::system_menu::NAMESPACE, None, window);
         let (_, _, secondary) = materials::frost_palette(&tokens);
-        // The menu clips its page, and the body clips what it scrolls. The
-        // panel keeps a focus ring's reach clear of both, so the ring of a
-        // control at an edge shows whole.
-        let ring = px(tokens.focus.width + tokens.focus.gap + 1.);
+        // The body clips what it scrolls, so the panel keeps a focus ring's
+        // room around its controls. A page ends in a droplet, whose two
+        // rings reach further, so the body's clip keeps that much, and the
+        // menu's clip around the page does too.
+        let ring = px(controls::focus_room(
+            controls::FocusShape::Rectangle,
+            &tokens,
+        ));
+        let rings = px(controls::focus_room(controls::FocusShape::Droplet, &tokens));
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
@@ -310,9 +376,9 @@ impl Render for SettingsPanel {
         let on_page_default_apps = cx.listener(|panel, _, _, cx| panel.open_default_apps(cx));
 
         let body: gpui_kit::AnyElement = match self.page {
-            SettingsPage::Wallpaper => self.wallpaper_page(&tokens, cx).into_any_element(),
+            SettingsPage::Wallpaper => self.wallpaper_page(&tokens, window, cx).into_any_element(),
             SettingsPage::Appearance => self.appearance_page(&tokens, cx).into_any_element(),
-            SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
+            SettingsPage::Shell => self.shell_page(&tokens, window, cx).into_any_element(),
             SettingsPage::DefaultApps => self.default_apps.clone().into_any_element(),
         };
 
@@ -360,15 +426,18 @@ impl Render for SettingsPanel {
                     )),
             )
             .child(
-                div()
-                    .id("settings-body")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .mx(-ring)
-                    .mt(-ring)
-                    .p(ring)
-                    .overflow_y_scroll()
-                    .child(body),
+                controls::reveal_focus(
+                    div()
+                        .id("settings-body")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .mx(-rings)
+                        .mt(-rings)
+                        .p(rings)
+                        .overflow_y_scroll(),
+                    &self.scroll,
+                )
+                .child(body),
             )
             .child(
                 div()
@@ -383,11 +452,44 @@ impl Render for SettingsPanel {
     }
 }
 
+/// A text input in its paper field, which draws the input's keyboard focus:
+/// an accent border and the input's ring.
+fn text_field(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    tokens: &Tokens,
+    window: &Window,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Div {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    controls::field(focused, tokens).w_full().child(
+        gpui_kit::component::input::Input::new(state)
+            .appearance(false)
+            .w_full(),
+    )
+}
+
+/// Send the raw error of a Night Light failure to the log and to
+/// Diagnostics, and hand back the mishap whose sentence the row shows.
+fn report_night_light(
+    shell: &Entity<ShellApp>,
+    mishap: Mishap,
+    detail: &crate::Failure,
+    cx: &mut gpui_kit::App,
+) -> Mishap {
+    let action = mishap.action();
+    warn!("{action} failed: {detail}");
+    shell.update(cx, |shell, _| {
+        shell.failure_history.record(action, detail.clone());
+    });
+    mishap
+}
+
 impl SettingsPanel {
     /// The Wallpaper page. It owns the wallpaper path, folder, and interval.
     fn wallpaper_page(
         &mut self,
         tokens: &crate::theme::Tokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (_, ink, secondary) = materials::frost_palette(tokens);
@@ -557,7 +659,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Static path:"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.static_path_state).w_full())
+                    .child(text_field(&self.static_path_state, tokens, window, cx))
                     .child(
                         materials::primary_control("apply-static", tokens)
                             .self_start()
@@ -576,10 +678,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Slideshow folder:"),
                     )
-                    .child(
-                        gpui_kit::component::input::Input::new(&self.slideshow_folder_state)
-                            .w_full(),
-                    )
+                    .child(text_field(&self.slideshow_folder_state, tokens, window, cx))
                     .child(
                         controls::ghost("browse-slideshow", tokens, ControlState::Resting)
                             .self_start()
@@ -592,9 +691,10 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Interval (seconds):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.interval_state).w_full())
+                    .child(text_field(&self.interval_state, tokens, window, cx))
                     .child(
                         materials::primary_control("apply-slideshow", tokens)
+                            .debug_selector(|| "apply-slideshow".to_owned())
                             .self_start()
                             .on_click(on_apply_slideshow)
                             .child("Apply Slideshow"),
@@ -805,6 +905,7 @@ impl SettingsPanel {
     fn shell_page(
         &mut self,
         tokens: &crate::theme::Tokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (_, ink, secondary) = materials::frost_palette(tokens);
@@ -1061,7 +1162,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Bar output (empty means automatic):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.bar_output_state).w_full())
+                    .child(text_field(&self.bar_output_state, tokens, window, cx))
                     .child(output_buttons)
                     .child(
                         div()
@@ -1090,7 +1191,7 @@ impl SettingsPanel {
                             .text_size(px(12.0))
                             .child("Dock items (1-20):"),
                     )
-                    .child(gpui_kit::component::input::Input::new(&self.dock_limit_state).w_full()),
+                    .child(text_field(&self.dock_limit_state, tokens, window, cx)),
             )
             .child(toggle_row(
                 "Keyboard layout",

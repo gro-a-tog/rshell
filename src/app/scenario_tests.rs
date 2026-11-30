@@ -15,6 +15,7 @@ use gpui_kit::{AppContext, Entity, TestAppContext};
 use super::default_apps_page::{DefaultAppsPage, Row};
 use super::*;
 use crate::domain::{Notification, NotificationId};
+use crate::services::app_launcher::{LauncherCommand, LauncherResult};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::default_apps::Category;
 use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
@@ -2988,6 +2989,513 @@ fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_el
     });
 }
 
+#[gpui_kit::test]
+fn test_app_launcher_tab_reaches_the_last_row_and_enter_launches_it(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("launcher-tab");
+        let shell = create_shell(cx, &config_path)?;
+        let (launcher, view, launches, _results) =
+            open_launcher(cx, &shell, &["Alpha", "Beta", "Gamma"])?;
+        let mut launcher = gpui_kit::VisualTestContext::from_window(launcher, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).rows.focused(window))
+        };
+        let selected =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| view.read(cx).selected_id.clone());
+
+        // -- Exec & Check
+        // The query has the keyboard when the launcher opens, and Tab goes
+        // down the rows in order. The selection follows the keyboard.
+        assert_eq!(focused_row(&mut launcher), None);
+        for (row, id) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+            press_key(&mut launcher, "tab");
+            assert_eq!(focused_row(&mut launcher), Some(row));
+            assert_eq!(selected(&mut launcher).as_deref(), Some(id));
+        }
+        // Shift+Tab goes back a row, and the arrow keys move the keyboard
+        // with the selection.
+        press_key(&mut launcher, "shift-tab");
+        assert_eq!(focused_row(&mut launcher), Some(1));
+        press_key(&mut launcher, "down");
+        assert_eq!(focused_row(&mut launcher), Some(2));
+        assert!(launches.try_recv().is_err());
+
+        // Enter on the last row launches it. Space does the same.
+        press_key(&mut launcher, "enter");
+        let LauncherCommand::Launch { id, .. } = launches.try_recv()?;
+        assert_eq!(id, "gamma");
+
+        // Tab from the last row returns to the query, and Shift+Tab from
+        // the query goes to the last row.
+        press_key(&mut launcher, "tab");
+        assert_eq!(focused_row(&mut launcher), None);
+        press_key(&mut launcher, "shift-tab");
+        assert_eq!(focused_row(&mut launcher), Some(2));
+
+        // Escape closes the launcher from a row too.
+        launcher.simulate_keystrokes("escape");
+        let closing = launcher.read(|cx| {
+            shell.read(cx).launcher_window.is_none() || view.read(cx).motion.retracting()
+        });
+        assert!(closing);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_launcher_typing_after_opening_filters_without_a_click(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("launcher-typing");
+        let shell = create_shell(cx, &config_path)?;
+        let (launcher, view, launches, _results) =
+            open_launcher(cx, &shell, &["Alpha", "Beta", "Gamma"])?;
+        let mut launcher = gpui_kit::VisualTestContext::from_window(launcher, cx);
+        let listed = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                let view = view.read(cx);
+                view.matching_items(cx)
+                    .into_iter()
+                    .map(|item| item.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(listed(&mut launcher), ["alpha", "beta", "gamma"]);
+
+        // -- Exec
+        launcher.simulate_input("be");
+        launcher.run_until_parked();
+
+        // -- Check
+        assert_eq!(listed(&mut launcher), ["beta"]);
+        // Enter in the query still launches the selected row.
+        press_key(&mut launcher, "enter");
+        let LauncherCommand::Launch { id, .. } = launches.try_recv()?;
+        assert_eq!(id, "beta");
+
+        // Typing on a row goes to the query too, and takes the keyboard
+        // back there.
+        press_key(&mut launcher, "tab");
+        let focused_row = launcher.update(|window, cx| view.read(cx).rows.focused(window));
+        assert_eq!(focused_row, Some(0));
+        let handle = launcher.window_handle();
+        launcher.dispatch_keystroke(
+            handle,
+            gpui_kit::Keystroke {
+                key: "t".to_owned(),
+                key_char: Some("t".to_owned()),
+                ..Default::default()
+            },
+        );
+        launcher.run_until_parked();
+        assert_eq!(launcher.read(|cx| view.read(cx).query.clone()), "bet");
+        assert_eq!(listed(&mut launcher), ["beta"]);
+        let focused_row = launcher.update(|window, cx| view.read(cx).rows.focused(window));
+        assert_eq!(focused_row, None);
+        launcher.simulate_input("a");
+        launcher.run_until_parked();
+        assert_eq!(launcher.read(|cx| view.read(cx).query.clone()), "beta");
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_clipboard_history_tab_reaches_the_button_and_enter_activates_each_stop(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-tab");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                shell.clipboard_history.insert("older");
+                shell.clipboard_history.insert("newer");
+                shell.toggle_clipboard_history(None, cx);
+            })
+        });
+        cx.run_until_parked();
+        let (handle, page) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            (shell.clipboard_window, shell.clipboard_entity.clone())
+        });
+        let handle = handle.ok_or("Should open the clipboard history window")?;
+        let page = page.ok_or("Should hold the clipboard history page")?;
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| page.read(cx).rows.focused(window))
+        };
+        let copied = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+
+        // -- Exec & Check
+        // Tab stops on each entry, newest first, and the selection follows.
+        assert_eq!(focused_row(&mut window), None);
+        press_key(&mut window, "tab");
+        assert_eq!(focused_row(&mut window), Some(0));
+        press_key(&mut window, "tab");
+        assert_eq!(focused_row(&mut window), Some(1));
+        assert_eq!(window.read(|cx| page.read(cx).selected_index), 1);
+        // Space copies the entry that has the keyboard.
+        press_key(&mut window, "space");
+        assert_eq!(copied(&mut window).as_deref(), Some("older"));
+        // The arrow keys still move the selection, and the keyboard with it.
+        press_key(&mut window, "up");
+        assert_eq!(focused_row(&mut window), Some(0));
+        press_key(&mut window, "enter");
+        assert_eq!(copied(&mut window).as_deref(), Some("newer"));
+
+        // The last stop is the button, and Enter clears the history.
+        press_key(&mut window, "tab");
+        press_key(&mut window, "tab");
+        assert_eq!(focused_row(&mut window), None);
+        assert_eq!(
+            window.read(|cx| shell.read(cx).clipboard_history().len()),
+            2
+        );
+        press_key(&mut window, "enter");
+        assert_eq!(
+            window.read(|cx| shell.read(cx).clipboard_history().len()),
+            0
+        );
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_overview_tab_reaches_the_last_window_and_enter_activates_it(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("overview-tab");
+        let shell = create_shell(cx, &config_path)?;
+        let queue = connect_with_windows(cx, &shell, &[]);
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                let workspace = WorkspaceId::new(1);
+                let state = shell.coordinator.state_mut();
+                state.add_workspace(crate::domain::Workspace::new(workspace, 1));
+                for (address, title) in [("0x1", "Terminal"), ("0x2", "Editor")] {
+                    state.add_window(crate::domain::Window::new(
+                        WindowId::new(address.to_owned()),
+                        title,
+                        Some(workspace),
+                        None,
+                    ));
+                }
+                shell.open_overview_panel(cx);
+            })
+        });
+        cx.run_until_parked();
+        let overview = cx
+            .read(|cx| shell.read(cx).overview_panel)
+            .ok_or("Should open the overview")?;
+        let mut overview = gpui_kit::VisualTestContext::from_window(overview, cx);
+
+        // -- Exec
+        // The stops are the workspace and then its two windows.
+        for _ in 0..3 {
+            press_key(&mut overview, "tab");
+        }
+        press_key(&mut overview, "enter");
+
+        // -- Check
+        assert_eq!(queue.take_window_activations(), ["0x2"]);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_overview_panel(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_tab_scrolls_the_control_it_reaches_into_view(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-tab-scroll");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        // The page's viewport and how far its contents are scrolled.
+        let page = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                let scroll = &panel.read(cx).scroll;
+                (scroll.bounds(), scroll.offset().y)
+            })
+        };
+        let last = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.debug_bounds("apply-slideshow")
+                .ok_or("Should draw Apply Slideshow")
+        };
+        // The Wallpaper page is taller than the panel, so its last control
+        // starts below the fold.
+        menu.run_until_parked();
+        let (viewport, offset) = page(&mut menu);
+        assert_eq!(offset, px(0.));
+        assert!(last(&mut menu)?.bottom() > viewport.bottom());
+        assert_eq!(menu.read(|cx| panel.read(cx).status.clone()), None);
+
+        // -- Exec
+        // Two buttons in the title bar, four tabs, and eleven controls on
+        // the page: the last is Apply Slideshow.
+        for _ in 0..17 {
+            press_key(&mut menu, "tab");
+        }
+
+        // -- Check
+        // The page scrolled, and the control and its rings are inside it.
+        let (viewport, offset) = page(&mut menu);
+        let shown = last(&mut menu)?;
+        let tokens = menu.read(|cx| shell.read(cx).tokens().clone());
+        let rings = px(controls::focus_room(controls::FocusShape::Droplet, &tokens));
+        assert!(offset < px(0.));
+        assert!(shown.top() >= viewport.top());
+        assert!(shown.bottom() + rings <= viewport.bottom() + px(1.));
+        // It is the control that has the keyboard: Space applies the
+        // slideshow.
+        press_key(&mut menu, "space");
+        assert!(menu.read(|cx| panel.read(cx).status.is_some()));
+
+        // Shift+Tab back to the page's first control scrolls it into view
+        // again, and the last control leaves.
+        let first = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.debug_bounds("fit-fill")
+                .ok_or("Should draw the Fill segment")
+        };
+        assert!(first(&mut menu)?.top() < viewport.top());
+        for _ in 0..10 {
+            press_key(&mut menu, "shift-tab");
+        }
+        let (viewport, back) = page(&mut menu);
+        let shown = first(&mut menu)?;
+        assert!(back > offset);
+        assert!(shown.top() >= viewport.top() && shown.bottom() <= viewport.bottom());
+        assert!(last(&mut menu)?.bottom() > viewport.bottom());
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_clipboard_history_tab_and_arrows_scroll_the_entry_into_view(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-scroll");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                for entry in 0..24 {
+                    shell.clipboard_history.insert(format!("entry {entry}"));
+                }
+                shell.toggle_clipboard_history(None, cx);
+            })
+        });
+        cx.run_until_parked();
+        let (handle, page) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            (shell.clipboard_window, shell.clipboard_entity.clone())
+        });
+        let handle = handle.ok_or("Should open the clipboard history window")?;
+        let page = page.ok_or("Should hold the clipboard history page")?;
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let viewport =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| page.read(cx).scroll.bounds());
+        let inside = |cx: &mut gpui_kit::VisualTestContext, entry: &'static str| -> Result<bool> {
+            let bounds = cx
+                .debug_bounds(entry)
+                .ok_or_else(|| format!("Should draw {entry}"))?;
+            let viewport = viewport(cx);
+            Ok(bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom())
+        };
+        // The list is longer than its panel.
+        window.run_until_parked();
+        assert!(inside(&mut window, "clipboard-entry-0")?);
+        assert!(!inside(&mut window, "clipboard-entry-23")?);
+
+        // -- Exec & Check
+        // Tab walks down the entries, and the list follows.
+        for _ in 0..24 {
+            press_key(&mut window, "tab");
+        }
+        assert_eq!(
+            window.update(|window, cx| page.read(cx).rows.focused(window)),
+            Some(23)
+        );
+        assert!(inside(&mut window, "clipboard-entry-23")?);
+        assert!(!inside(&mut window, "clipboard-entry-0")?);
+
+        // Down wraps to the first entry, and the list follows it back.
+        press_key(&mut window, "down");
+        assert_eq!(window.read(|cx| page.read(cx).selected_index), 0);
+        assert!(inside(&mut window, "clipboard-entry-0")?);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_one(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::theme::controls::FocusShape;
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-focus-shapes");
+        let shell = create_shell(cx, &config_path)?;
+        let tokens = cx.read(|cx| shell.read(cx).tokens().clone());
+
+        // -- Exec
+        let rectangle = controls::focus_rings(FocusShape::Rectangle, &tokens);
+        let droplet = controls::focus_rings(FocusShape::Droplet, &tokens);
+        let input = controls::focus_rings(FocusShape::Input, &tokens);
+
+        // -- Check
+        // A rounded rectangle draws one ring that stands off it.
+        let [ring] = rectangle.as_slice() else {
+            return Err("a rounded rectangle should draw one ring".into());
+        };
+        assert!(ring.gap > 0. && ring.width > 0.);
+        // A droplet draws two: a softer one outside the first.
+        let [inner, halo] = droplet.as_slice() else {
+            return Err("a droplet should draw two rings".into());
+        };
+        assert!(halo.gap >= inner.gap + inner.width);
+        assert!(halo.color.a < inner.color.a);
+        assert_ne!(inner, ring);
+        // A text input draws its ring at its edge, around an accent border.
+        let [edge] = input.as_slice() else {
+            return Err("a text input should draw one ring".into());
+        };
+        assert_eq!(edge.gap, 0.);
+        assert_ne!(edge, ring);
+        // The droplet's rings reach furthest, and Settings keeps that room.
+        assert!(
+            controls::focus_room(FocusShape::Droplet, &tokens)
+                > controls::focus_room(FocusShape::Rectangle, &tokens)
+        );
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_night_light_failure_shows_a_sentence_and_logs_the_raw_error(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::services::night_light::{State, Update};
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-night-light");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        click_control(&mut menu, "page-shell")?;
+        assert!(menu.debug_bounds("settings-night-light-note").is_none());
+        // What the worker reports when the service manager is not installed.
+        let raw = crate::Failure::from(crate::Error::from(std::io::Error::from_raw_os_error(2)));
+        assert!(raw.to_string().contains("os error 2"));
+        let recorded = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                shell
+                    .read(cx)
+                    .failure_history
+                    .entries()
+                    .map(|entry| (entry.action.clone(), entry.message.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // -- Exec
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_night_light(Update::Status(Err(raw.clone())), cx)
+            })
+        });
+        menu.run_until_parked();
+
+        // -- Check
+        // The row shows a sentence a person can act on, never the raw error.
+        let note = menu
+            .read(|cx| panel.read(cx).night_light_note())
+            .ok_or("Should show a sentence under Night Light")?;
+        assert_eq!(note, Mishap::NightLightUnavailable.sentence());
+        assert!(!note.contains("os error"), "{note}");
+        assert!(menu.debug_bounds("settings-night-light-note").is_some());
+        // The raw error is in Diagnostics.
+        assert_eq!(
+            recorded(&mut menu),
+            [("Read Night Light status".to_owned(), raw.clone())]
+        );
+
+        // A switch that fails says which way it failed.
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let update = Update::Completed {
+                    status: Ok(State::Inactive),
+                    error: Some(raw.clone()),
+                };
+                panel.apply_night_light(update, cx)
+            })
+        });
+        let note = menu
+            .read(|cx| panel.read(cx).night_light_note())
+            .ok_or("Should show why the switch failed")?;
+        assert_eq!(note, "Couldn't turn on Night Light");
+        assert_eq!(recorded(&mut menu).len(), 2);
+
+        // A reading that works clears the sentence.
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_night_light(Update::Status(Ok(State::Inactive)), cx)
+            })
+        });
+        assert_eq!(menu.read(|cx| panel.read(cx).night_light_note()), None);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");
@@ -3008,6 +3516,55 @@ fn open_settings(
     Ok((
         menu.ok_or("Should open the system menu window")?,
         panel.ok_or("Should have the Settings panel")?,
+    ))
+}
+
+/// Opens the launcher over a catalog of applications with these names. It
+/// returns the launcher's window and view, the commands the shell sends to
+/// its launcher worker, and that worker's end of the result channel.
+#[expect(
+    clippy::type_complexity,
+    reason = "one helper returns the four ends a launcher scenario drives"
+)]
+fn open_launcher(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    names: &[&str],
+) -> Result<(
+    AnyWindowHandle,
+    Entity<LauncherView>,
+    mpsc::Receiver<LauncherCommand>,
+    mpsc::Sender<LauncherResult>,
+)> {
+    use crate::services::app_launcher::{AppCatalog, LauncherWorker};
+    use crate::services::desktop_entry::parse_desktop_file;
+
+    let entries = names
+        .iter()
+        .map(|name| {
+            let body = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+            parse_desktop_file(&name.to_lowercase(), &body).ok_or("Should parse the entry")
+        })
+        .collect::<core::result::Result<Vec<_>, _>>()?;
+    let (cmd_tx, launches) = mpsc::channel();
+    let (results, result_rx) = mpsc::channel();
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.app_catalog = AppCatalog::from_entries(entries);
+            shell.launcher_worker = Some(LauncherWorker { cmd_tx, result_rx });
+            shell.toggle_launcher(None, cx);
+        })
+    });
+    cx.run_until_parked();
+    let (window, view) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.launcher_window, shell.launcher_entity.clone())
+    });
+    Ok((
+        window.ok_or("Should open the launcher")?,
+        view.ok_or("Should hold the launcher view")?,
+        launches,
+        results,
     ))
 }
 

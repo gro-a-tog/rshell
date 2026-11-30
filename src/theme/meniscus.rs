@@ -306,6 +306,9 @@ pub struct Droplet {
     /// A disabled droplet's opacity, 50%. *(new)* §4.2
     pub disabled: Opacity,
 
+    /// The two rings of keyboard focus. *(new)* §4.2
+    pub focus: DropletFocus,
+
     /// Heights and the pill's least width. *(new)* §4.2
     pub sizes: DropletSizes,
 
@@ -424,6 +427,18 @@ pub struct DropletSizes {
     pub pill_min_width: f32,
 }
 
+/// A droplet's keyboard focus: a 2 px accent ring at 65% with a 3.5 px gap,
+/// plus a softer 2 px ring at 18% with a 6 px gap. *(new)* §4.2
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct DropletFocus {
+    /// The ring next to the droplet.
+    pub ring: FocusRing,
+
+    /// The softer ring outside it.
+    pub halo: FocusRing,
+}
+
 /// A droplet's label: 13 px bold, a 16 px icon, an 8 px gap, and a 13 px
 /// spinner arc of 1.8 px while loading. *(new)* §4.1, §4.2
 #[derive(Clone, Copy, Debug)]
@@ -529,6 +544,9 @@ pub struct Controls {
     /// The keyboard focus ring. §8
     pub focus: FocusRing,
 
+    /// The keyboard focus of a text input. §8
+    pub input_focus: InputFocus,
+
     /// The toggle. §3, §7
     pub toggle: Toggle,
 
@@ -562,6 +580,18 @@ pub struct FocusRing {
 
     /// The gap between the control and its ring in px.
     pub gap: f32,
+
+    /// The accent's opacity in the ring.
+    pub opacity: Opacity,
+}
+
+/// The keyboard focus of a text input: an accent border plus a 3 px accent
+/// ring at 35% that grows in from the input's edge, so it has no gap. §7, §8
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct InputFocus {
+    /// The ring's width in px.
+    pub width: f32,
 
     /// The accent's opacity in the ring.
     pub opacity: Opacity,
@@ -799,6 +829,18 @@ impl Default for Droplet {
                 },
             },
             disabled: Opacity::from_percent(50),
+            focus: DropletFocus {
+                ring: FocusRing {
+                    width: 2.,
+                    gap: 3.5,
+                    opacity: Opacity::from_percent(65),
+                },
+                halo: FocusRing {
+                    width: 2.,
+                    gap: 6.,
+                    opacity: Opacity::from_percent(18),
+                },
+            },
             sizes: DropletSizes {
                 large: 40.,
                 medium: 32.,
@@ -883,6 +925,10 @@ impl Default for Controls {
                 width: 2.,
                 gap: 3.,
                 opacity: Opacity::from_percent(60),
+            },
+            input_focus: InputFocus {
+                width: 3.,
+                opacity: Opacity::from_percent(35),
             },
             toggle: Toggle {
                 width: 36.,

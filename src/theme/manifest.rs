@@ -20,10 +20,10 @@ use toml::{Table, Value};
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::meniscus::{
-    Caustic, Contrast, Controls, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks,
-    FocusRing, Frost, Glass, Glint, Gradient, Meniscus, Nub, Osd, Palette, Paper, Pressed, Radii,
-    Refraction, Rim, RimLight, Segmented, Selection, Shadow, ShadowLayer, Sheen, Spacing, Toggle,
-    Tooltip,
+    Caustic, Contrast, Controls, DarkFrost, Droplet, DropletFocus, DropletLabel, DropletSizes,
+    Fallbacks, FocusRing, Frost, Glass, Glint, Gradient, InputFocus, Meniscus, Nub, Osd, Palette,
+    Paper, Pressed, Radii, Refraction, Rim, RimLight, Segmented, Selection, Shadow, ShadowLayer,
+    Sheen, Spacing, Toggle, Tooltip,
 };
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
@@ -280,6 +280,7 @@ impl Override for Droplet {
                 "shadow" => self.shadow.apply(key, value)?,
                 "pressed" => self.pressed.apply(key, value)?,
                 "disabled" => self.disabled = opacity(key, value)?,
+                "focus" => self.focus.apply(key, value)?,
                 "sizes" => self.sizes.apply(key, value)?,
                 "label" => self.label.apply(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
@@ -404,6 +405,16 @@ impl Override for DropletSizes {
             };
             *slot = length(key, value)?;
             Ok(())
+        })
+    }
+}
+
+impl Override for DropletFocus {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| match name {
+            "ring" => self.ring.apply(key, value),
+            "halo" => self.halo.apply(key, value),
+            _ => Err(Error::UnknownKey(key.to_owned())),
         })
     }
 }
@@ -579,6 +590,7 @@ impl Override for Controls {
                 "target" => self.target = length(key, value)?,
                 "selection" => self.selection.apply(key, value)?,
                 "focus" => self.focus.apply(key, value)?,
+                "input_focus" => self.input_focus.apply(key, value)?,
                 "toggle" => self.toggle.apply(key, value)?,
                 "segmented" => self.segmented.apply(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
@@ -608,6 +620,19 @@ impl Override for FocusRing {
             match name {
                 "width" => self.width = length(key, value)?,
                 "gap" => self.gap = length(key, value)?,
+                "opacity" => self.opacity = opacity(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for InputFocus {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "width" => self.width = length(key, value)?,
                 "opacity" => self.opacity = opacity(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             }
@@ -963,10 +988,43 @@ fn validate_droplet(droplet: &Droplet) -> Result<()> {
         shadow,
         pressed,
         disabled,
+        focus,
         sizes,
         label,
         ..
     } = *droplet;
+    // Section 4.2: focus is two rings that stand off the droplet, the softer
+    // one outside the other.
+    for (key, shown) in [
+        ("droplet.focus.ring.width", focus.ring.width > 0.),
+        ("droplet.focus.ring.gap", focus.ring.gap > 0.),
+        (
+            "droplet.focus.ring.opacity",
+            focus.ring.opacity.percent() > 0,
+        ),
+        ("droplet.focus.halo.width", focus.halo.width > 0.),
+        (
+            "droplet.focus.halo.opacity",
+            focus.halo.opacity.percent() > 0,
+        ),
+    ] {
+        if !shown {
+            return Err(Error::BrokenRule {
+                key,
+                rule: "the signal must show, so it must be above 0",
+            });
+        }
+    }
+    if focus.halo.gap < focus.ring.gap + focus.ring.width {
+        return Err(Error::BrokenRule {
+            key: "droplet.focus.halo.gap",
+            rule: "the softer ring must clear the ring inside it",
+        });
+    }
+    ordered([
+        ("droplet.focus.halo.opacity", focus.halo.opacity),
+        ("droplet.focus.ring.opacity", focus.ring.opacity),
+    ])?;
     let highlights = [
         ("droplet.underlay", underlay),
         ("droplet.gradient.top", gradient.top),
@@ -1152,6 +1210,7 @@ fn validate_controls(controls: &Controls) -> Result<()> {
         target,
         selection,
         focus,
+        input_focus,
         toggle,
         segmented,
     } = *controls;
@@ -1173,6 +1232,11 @@ fn validate_controls(controls: &Controls) -> Result<()> {
         ("controls.focus.opacity", focus.opacity.percent() > 0),
         ("controls.focus.width", focus.width > 0.),
         ("controls.focus.gap", focus.gap > 0.),
+        ("controls.input_focus.width", input_focus.width > 0.),
+        (
+            "controls.input_focus.opacity",
+            input_focus.opacity.percent() > 0,
+        ),
     ] {
         if !shown {
             return Err(Error::BrokenRule {
@@ -1808,6 +1872,77 @@ mod tests {
         );
         assert_eq!(controls.toggle.off, Color::new(0, 0, 0, 0x33));
         assert_eq!(controls.segmented.padding, 3.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_overrides_the_focus_of_droplets_and_inputs() -> Result<()> {
+        // -- Setup & Fixtures
+        let text = r##"
+            [droplet.focus]
+            ring = { width = 3, gap = 4, opacity = 70 }
+            halo = { width = 1, gap = 8, opacity = 20 }
+
+            [controls]
+            input_focus = { width = 4, opacity = 40 }
+        "##;
+
+        // -- Exec
+        let tokens = parse(text)?;
+
+        // -- Check
+        let focus = tokens.droplet.focus;
+        assert_eq!((focus.ring.width, focus.ring.gap), (3., 4.));
+        assert_eq!(focus.ring.opacity.percent(), 70);
+        assert_eq!((focus.halo.width, focus.halo.gap), (1., 8.));
+        assert_eq!(focus.halo.opacity.percent(), 20);
+        let input = tokens.controls.input_focus;
+        assert_eq!(input.width, 4.);
+        assert_eq!(input.opacity.percent(), 40);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_rejects_focus_that_breaks_sections_4_and_8() -> Result<()> {
+        // -- Exec & Check
+        for (text, key) in [
+            // The softer ring would sit on the ring inside it.
+            ("[droplet.focus.halo]\ngap = 5", "droplet.focus.halo.gap"),
+            (
+                "[droplet.focus.ring]\nopacity = 0",
+                "droplet.focus.ring.opacity",
+            ),
+            ("[droplet.focus.ring]\ngap = 0", "droplet.focus.ring.gap"),
+            (
+                "[droplet.focus.halo]\nwidth = 0",
+                "droplet.focus.halo.width",
+            ),
+            (
+                "[controls.input_focus]\nwidth = 0",
+                "controls.input_focus.width",
+            ),
+            (
+                "[controls.input_focus]\nopacity = 0",
+                "controls.input_focus.opacity",
+            ),
+        ] {
+            let Err(Error::BrokenRule { key: path, .. }) = parse(text) else {
+                return Err(format!("{text} should break a rule").into());
+            };
+            assert_eq!(path, key);
+        }
+        // The outer ring is the softer one.
+        let Err(Error::OutOfOrder { lesser, greater }) =
+            parse("[droplet.focus.halo]\nopacity = 80")
+        else {
+            return Err("a halo stronger than its ring should be out of order".into());
+        };
+        assert_eq!(
+            (lesser, greater),
+            ("droplet.focus.halo.opacity", "droplet.focus.ring.opacity")
+        );
 
         Ok(())
     }

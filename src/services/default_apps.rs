@@ -231,14 +231,14 @@ fn answer(backend: &impl Backend, command: Command) -> Update {
 }
 
 /// Start the worker on GIO.
-pub fn watch() -> std::io::Result<(SyncSender<Command>, async_channel::Receiver<Update>)> {
+pub fn watch() -> crate::Result<(SyncSender<Command>, async_channel::Receiver<Update>)> {
     watch_with(Gio)
 }
 
 /// Start the worker on `backend`. It stops when either channel end is dropped.
 pub fn watch_with(
     backend: impl Backend,
-) -> std::io::Result<(SyncSender<Command>, async_channel::Receiver<Update>)> {
+) -> crate::Result<(SyncSender<Command>, async_channel::Receiver<Update>)> {
     let (commands, requests) = mpsc::sync_channel(1);
     let (updates, receiver) = async_channel::unbounded();
     std::thread::Builder::new()

@@ -205,7 +205,7 @@ In a surface with keyboard focus, Tab reaches every control, and Enter or Space 
 - **Why.** People who use the keyboard need every control (§8).
 - **Do.** Make each Settings toggle a focusable control.
 - **Don't.** Draw an on/off row as text that the keyboard cannot reach.
-- **Today.** Only the system menu's surface moves focus on Tab (`impl Render for SystemMenu`), which covers Settings and the other menu pages. `LauncherView`, `ClipboardHistoryView`, and `OverviewPanel` (`src/app.rs`) do not handle Tab. `sync_dock` (`src/app/dock.rs`) gives the dock `KeyboardInteractivity::None`.
+- **Today.** Every surface that takes the keyboard follows this. The system menu's surface moves focus on Tab (`impl Render for SystemMenu`), which covers Settings and the other menu pages, and `OverviewPanel` and `ClipboardHistoryWindow` (`src/app.rs`) do the same. `LauncherView` moves focus itself, from the query through every row and back, because its list draws only the rows in view. In the launcher and the clipboard history the selection follows the row that has the keyboard, the arrow keys move both, and typing on a launcher row goes to the query. A control that takes the keyboard outside the visible part of its scrolling container is scrolled into view: `controls::reveal_focus` does it for the Settings pages, the menu's own pages, the overview's list, and the clipboard history, and the launcher scrolls its own list. `sync_dock` (`src/app/dock.rs`) gives the dock `KeyboardInteractivity::None`.
 
 ### 4.2 Give every bar surface a keyboard entry point
 
@@ -222,7 +222,7 @@ A rounded rectangle gets a 2 px accent ring at 60% with a 3 px gap. A droplet ge
 - **Why.** A border colour change is hard to find, and it looks like selection.
 - **Do.** Draw a ring outside the control, with a gap.
 - **Don't.** Change the border colour.
-- **Today.** `render_chip` (`src/top_bar.rs`) draws a 2 px accent border with no gap. `primary_control` (`src/theme/materials.rs`) draws the rounded rectangle's one ring, not the droplet's two. `controls::focus_ring` draws the ring outside its control, so a container that clips, such as a scrolling list, cuts the ring of a control at its edge unless it keeps the ring's reach clear, as `impl Render for SettingsPanel` does.
+- **Today.** `src/theme/controls.rs` draws each kind: `focus_ring` the one ring of a rounded rectangle, `droplet_focus` the two rings of `primary_control`, and `field` the accent border and ring of a text input, which the launcher's query and the Settings fields use. `render_chip` (`src/top_bar.rs`) draws the ring too, though the bar takes no keyboard (D3). A ring is drawn outside its control, so a container that clips keeps `controls::focus_room` clear around its controls: `controls::ring_room` does it for the scrolling lists of the system menu and the clipboard history and for the menu's Settings and clipboard pages, and the launcher's list, the overview's list, and `impl Render for SettingsPanel` keep the room themselves.
 
 Proposed addition 5 would draw rings in accent ink #1A5FB4, because accent #3584E4 reaches only 3.0:1 on light glass. Until the owner adopts it, use the colour in §8.
 
@@ -493,7 +493,7 @@ Every control exposes a role, a name, and its state. A toggle or a segmented con
 - **Why.** Assistive technology reads these, not the pixels.
 - **Do.** Build a toggle that reports "checked".
 - **Don't.** Build an on/off row from a div that cannot report its state.
-- **Today.** `interactive_control` (`src/theme/materials.rs`) sets no role, so a `materials::control` button exposes none. The rows of `LauncherView` and `ClipboardHistoryView` are divs with a click handler.
+- **Today.** `interactive_control` (`src/theme/materials.rs`) exposes the button role, and a caller that makes the control a switch or a tab sets that role. The rows of `LauncherView` and `ClipboardHistoryView` are list box options with a label and their selected state. A `materials::control` that shows only an icon needs its caller's `aria_label`.
 
 ### 11.5 Map secondary inks to the primary ink in high contrast
 
