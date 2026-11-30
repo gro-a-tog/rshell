@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::domain::WindowId;
 use crate::services::app_launcher::AppCatalog;
 
 /// One running window in the dock.
@@ -35,6 +36,15 @@ impl DockApp {
     /// Whether the application has a running window.
     pub fn is_running(&self) -> bool {
         !self.windows.is_empty()
+    }
+
+    /// The window to activate: the focused window when it belongs to this
+    /// application, otherwise its first window.
+    pub fn preferred_window(&self, focused: Option<&WindowId>) -> Option<&DockWindow> {
+        self.windows
+            .iter()
+            .find(|window| focused.is_some_and(|id| id.as_str() == window.address))
+            .or_else(|| self.windows.first())
     }
 
     /// The number of running windows.
@@ -250,6 +260,41 @@ mod tests {
             try_exec: None,
         }
     }
+
+    #[test]
+    fn test_services_dock_preferred_window_prefers_focused_then_first() -> Result<()> {
+        // -- Setup & Fixtures
+        let app = DockApp {
+            key: "editor".to_owned(),
+            name: "Editor".to_owned(),
+            desktop_entry: None,
+            windows: vec![
+                DockWindow {
+                    address: "0x1".to_owned(),
+                },
+                DockWindow {
+                    address: "0x2".to_owned(),
+                },
+            ],
+        };
+        let focused = WindowId::new("0x2".to_owned());
+        let elsewhere = WindowId::new("0x9".to_owned());
+
+        // -- Exec
+        let preferred = |focused| {
+            app.preferred_window(focused)
+                .map(|window| window.address.as_str())
+        };
+
+        // -- Check
+        assert_eq!(preferred(Some(&focused)), Some("0x2"));
+        assert_eq!(preferred(Some(&elsewhere)), Some("0x1"));
+        assert_eq!(preferred(None), Some("0x1"));
+
+        Ok(())
+    }
+
+    // -- Test Support
 
     fn window(class: &str, address: &str) -> CompositorWindow {
         CompositorWindow {

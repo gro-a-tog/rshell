@@ -46,7 +46,7 @@ impl NotificationInterface {
         summary: &str,
         body: &str,
         _actions: Vec<&str>,
-        _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
+        hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
         use crate::domain::{Notification, NotificationId};
@@ -70,7 +70,10 @@ impl NotificationInterface {
             let serial = coord.state_mut().allocate_serial();
             NotificationId::new(app_name, serial)
         };
-        let notif = Notification::new(id.clone(), app_name, summary, body);
+        let mut notif = Notification::new(id.clone(), app_name, summary, body);
+        if let Some(entry) = desktop_entry_hint(&hints) {
+            notif = notif.with_desktop_entry(entry);
+        }
         coord.state_mut().upsert(id.clone(), notif);
         if let Some(deadline) = deadline {
             coord.state_mut().set_expiry(&id, deadline);
@@ -206,6 +209,22 @@ impl Drop for NotificationServer {
     }
 }
 
+// region:    --- Support
+
+/// The sender's desktop entry from the `desktop-entry` hint. A hint that is
+/// empty or not a string is ignored, as the specification lets a server
+/// ignore any hint.
+fn desktop_entry_hint<'a>(
+    hints: &'a std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
+) -> Option<&'a str> {
+    hints
+        .get("desktop-entry")
+        .and_then(|value| <&str>::try_from(value).ok())
+        .filter(|entry| !entry.is_empty())
+}
+
+// endregion: --- Support
+
 // region:    --- Tests
 
 #[cfg(test)]
@@ -275,6 +294,26 @@ mod tests {
             tracked.ok_or("Should track the notification")?.close_reason,
             Some(CloseReason::DismissedByServer)
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_dbus_notification_desktop_entry_hint_ignores_empty_and_non_string()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let hints = |value: zbus::zvariant::Value<'static>| {
+            std::collections::HashMap::from([("desktop-entry".to_owned(), value)])
+        };
+        let named = hints("org.test.Editor".into());
+        let empty = hints("".into());
+        let number = hints(7u32.into());
+
+        // -- Exec & Check
+        assert_eq!(desktop_entry_hint(&named), Some("org.test.Editor"));
+        assert_eq!(desktop_entry_hint(&empty), None);
+        assert_eq!(desktop_entry_hint(&number), None);
+        assert_eq!(desktop_entry_hint(&std::collections::HashMap::new()), None);
 
         Ok(())
     }
