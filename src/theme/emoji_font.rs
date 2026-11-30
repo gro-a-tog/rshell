@@ -19,9 +19,25 @@
 //! weight. The copy has no variation data, so the axis moves no glyph. Every
 //! other table is the font's own, so the emoji and their colours don't
 //! change.
+//!
+//! The font file is whatever its path holds, so nothing in it is trusted.
+//! `fallback_copy` returns an error for a font it cannot copy within these
+//! bounds, which a well-formed font keeps:
+//!
+//! - The copy is at most three times the size of the font. The tables of a
+//!   font share no bytes, so together they are no longer than the file, and
+//!   the same holds for the subtables of its character map. A font whose
+//!   tables or subtables claim more bytes than that is rejected before
+//!   anything is copied.
+//! - The work grows in proportion to the size of the font. Each subtable is
+//!   read once, however many records name it, and a character map that
+//!   repeats a record is rejected.
+//! - Every offset, length, and glyph number from the file is checked, so a
+//!   debug build and a release build do the same.
 
 use crate::{Error, Result};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// The size of the header that starts a font file.
 const HEADER_LEN: usize = 12;
@@ -34,15 +50,16 @@ const RECORD_LEN: usize = 16;
 /// compressed font starts with none of them.
 const SFNT_VERSIONS: [u32; 3] = [0x0001_0000, 0x7472_7565, 0x4F54_544F];
 
+/// The sizes of the header that starts a character map and of one record
+/// after it, which names the subtable for a platform and an encoding.
+const CMAP_HEADER_LEN: usize = 4;
+const CMAP_RECORD_LEN: usize = 8;
+
 /// The character map format that covers all of Unicode in ranges, and the
 /// sizes of its header and of one range.
 const CMAP_RANGES: u16 = 12;
 const CMAP_RANGES_HEADER_LEN: usize = 16;
 const CMAP_RANGE_LEN: usize = 12;
-
-/// One range of a character map: its first and last character, and the glyph
-/// of the first. The characters after it take the glyphs after that one.
-type Range = [u32; 3];
 
 /// The name the weight axis points to. OpenType wants a font-specific name
 /// number, above 255, and nothing in the text system reads the name.
@@ -56,6 +73,9 @@ const AXIS_NAME: u16 = 256;
 /// `font` is the content of one TrueType or OpenType file, not a collection.
 /// The copy is for the text system only, which checks no checksum: the
 /// whole-file checksum in its `head` table is the original's.
+///
+/// The copy is at most three times the size of `font`. No content of `font`
+/// makes this function panic: a font it cannot copy is an error.
 pub fn fallback_copy(font: &[u8]) -> Result<Vec<u8>> {
     let (version, mut tables) = read_tables(font)?;
 
@@ -87,95 +107,151 @@ pub fn fallback_copy(font: &[u8]) -> Result<Vec<u8>> {
 /// A changed subtable goes after the others, so that no other subtable
 /// moves, and the records that named it name the new one.
 fn map_latin_m(cmap: &[u8]) -> Result<Vec<u8>> {
-    let records = usize::from(read_u16(cmap, 2)?);
-    let mut mapped = cmap.to_vec();
-    let mut moved: Vec<(u32, u32)> = Vec::new();
-    let mut covers_unicode = false;
-
-    for record in (0..records).map(|index| 4 + index * 8) {
-        let offset = read_u32(cmap, record + 4)?;
-        if read_u16(cmap, offset as usize)? != CMAP_RANGES {
-            continue;
-        }
-        covers_unicode = true;
-        let new_offset = match moved.iter().find(|(old, _)| *old == offset) {
-            Some(&(_, new)) => new,
-            None => {
-                let Some(subtable) = ranges_with_latin_m(cmap, offset as usize)? else {
-                    continue;
-                };
-                mapped.resize(mapped.len().next_multiple_of(4), 0);
-                let new = be_len(mapped.len())?;
-                mapped.extend(subtable);
-                moved.push((offset, new));
-                new
-            }
-        };
-        mapped[record + 4..record + 8].copy_from_slice(&new_offset.to_be_bytes());
+    let count = usize::from(read_u16(cmap, 2)?);
+    let (records, _) = cmap
+        .get(CMAP_HEADER_LEN..CMAP_HEADER_LEN + count * CMAP_RECORD_LEN)
+        .ok_or_else(cut_short)?
+        .as_chunks::<CMAP_RECORD_LEN>();
+    if repeats(records) {
+        return Err(Error::custom(
+            "the emoji font's character map repeats a record",
+        ));
     }
 
-    if !covers_unicode {
+    // Where the copy of each subtable of ranges goes, by the offset of the
+    // subtable. `None` is a subtable that maps `m` already, which stays.
+    let mut copies = BTreeMap::new();
+    // The offset of each subtable to copy, and the glyph `m` gets in it.
+    let mut changed = Vec::new();
+    // The subtables share no bytes, so together they are no longer than
+    // what follows the records.
+    let mut room = cmap.len() - CMAP_HEADER_LEN - records.len() * CMAP_RECORD_LEN;
+    let mut len = cmap.len();
+    for record in records {
+        let offset = read_u32(record, 4)?;
+        if copies.contains_key(&offset) || read_u16(cmap, offset as usize)? != CMAP_RANGES {
+            continue;
+        }
+        let ranges = Ranges::read(cmap, offset as usize)?;
+        room = room.checked_sub(ranges.len()).ok_or_else(|| {
+            Error::custom("the emoji font's character map has subtables that overlap")
+        })?;
+        let copy = match ranges.glyph('m')? {
+            Some(_) => None,
+            None => {
+                // `m` gets the glyph of the space, which is blank, so that
+                // the letter draws nothing if text ever takes it from this
+                // font.
+                let blank = ranges.glyph(' ')?.unwrap_or(1);
+                let copy = len.checked_next_multiple_of(4).ok_or_else(too_large)?;
+                len = copy
+                    .checked_add(ranges.len() + CMAP_RANGE_LEN)
+                    .ok_or_else(too_large)?;
+                changed.push((offset as usize, blank));
+                Some(be_len(copy)?)
+            }
+        };
+        copies.insert(offset, copy);
+    }
+    if copies.is_empty() {
         return Err(Error::custom(
             "the emoji font has no character map that covers all of Unicode",
         ));
     }
+
+    let mut mapped = Vec::with_capacity(len);
+    mapped.extend_from_slice(cmap);
+    for (offset, blank) in changed {
+        mapped.resize(mapped.len().next_multiple_of(4), 0);
+        Ranges::read(cmap, offset)?.write_with_latin_m(blank, &mut mapped)?;
+    }
+    let (records, _) = mapped[CMAP_HEADER_LEN..].as_chunks_mut::<CMAP_RECORD_LEN>();
+    for record in records.iter_mut().take(count) {
+        let offset = &mut record[4..];
+        if let Some(Some(copy)) = copies.get(&read_u32(offset, 0)?) {
+            offset.copy_from_slice(&copy.to_be_bytes());
+        }
+    }
     Ok(mapped)
 }
 
-/// Returns the subtable of ranges at `offset` in `cmap` with a range that
-/// maps `m`, or `None` when the subtable maps `m` already.
+/// Whether `records` of a character map hold one record twice.
 ///
-/// `m` gets the glyph of the space, which is blank, so that the letter draws
-/// nothing if text ever takes it from this font.
-fn ranges_with_latin_m(cmap: &[u8], offset: usize) -> Result<Option<Vec<u8>>> {
-    let mut ranges = read_ranges(cmap, offset)?;
-    if glyph(&ranges, 'm').is_some() {
-        return Ok(None);
-    }
-    let blank = glyph(&ranges, ' ').unwrap_or(1);
-    let m = u32::from('m');
-    let at = ranges.partition_point(|[first, ..]| *first < m);
-    ranges.insert(at, [m, m, blank]);
-
-    let len = CMAP_RANGES_HEADER_LEN + ranges.len() * CMAP_RANGE_LEN;
-    let mut subtable = Vec::with_capacity(len);
-    subtable.extend(CMAP_RANGES.to_be_bytes());
-    subtable.extend(0_u16.to_be_bytes());
-    subtable.extend(be_len(len)?.to_be_bytes());
-    // The language field, which a Unicode subtable leaves at zero.
-    subtable.extend(read::<4>(cmap, offset + 8)?);
-    subtable.extend(be_len(ranges.len())?.to_be_bytes());
-    subtable.extend(
-        ranges
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_be_bytes()),
-    );
-    Ok(Some(subtable))
+/// OpenType lets each combination of platform, encoding, and language appear
+/// once, and the language is the subtable's, so two equal records break
+/// that rule.
+fn repeats(records: &[[u8; CMAP_RECORD_LEN]]) -> bool {
+    let mut sorted = records.to_vec();
+    sorted.sort_unstable();
+    sorted.windows(2).any(|pair| pair[0] == pair[1])
 }
 
-/// Reads the ranges of the subtable at `offset` in `cmap`.
-fn read_ranges(cmap: &[u8], offset: usize) -> Result<Vec<Range>> {
-    let count = read_u32(cmap, offset + 12)? as usize;
-    (0..count)
-        .map(|index| {
-            let range = offset + CMAP_RANGES_HEADER_LEN + index * CMAP_RANGE_LEN;
-            Ok([
-                read_u32(cmap, range)?,
-                read_u32(cmap, range + 4)?,
-                read_u32(cmap, range + 8)?,
-            ])
+/// A subtable of ranges, as it lies in a character map.
+struct Ranges<'a> {
+    /// The language field, which a Unicode subtable leaves at zero.
+    language: [u8; 4],
+
+    /// Each range: its first and last character, and the glyph of the
+    /// first. The characters after it take the glyphs after that one.
+    ranges: &'a [[[u8; 4]; 3]],
+}
+
+impl<'a> Ranges<'a> {
+    /// Reads the subtable at `offset` in `cmap`.
+    fn read(cmap: &'a [u8], offset: usize) -> Result<Self> {
+        let subtable = cmap.get(offset..).ok_or_else(cut_short)?;
+        let count = read_u32(subtable, 12)? as usize;
+        let (fields, _) = count
+            .checked_mul(CMAP_RANGE_LEN)
+            .and_then(|len| subtable.get(CMAP_RANGES_HEADER_LEN..)?.get(..len))
+            .ok_or_else(cut_short)?
+            .as_chunks();
+        let (ranges, _) = fields.as_chunks();
+        Ok(Self {
+            language: read(subtable, 8)?,
+            ranges,
         })
-        .collect()
-}
+    }
 
-/// The glyph that `ranges` map `character` to.
-fn glyph(ranges: &[Range], character: char) -> Option<u32> {
-    let code = u32::from(character);
-    ranges
-        .iter()
-        .find(|[first, last, _]| (*first..=*last).contains(&code))
-        .map(|[first, _, glyph]| glyph + (code - first))
+    /// The size of the subtable in bytes.
+    fn len(&self) -> usize {
+        CMAP_RANGES_HEADER_LEN + self.ranges.len() * CMAP_RANGE_LEN
+    }
+
+    /// The glyph that the subtable maps `character` to.
+    fn glyph(&self, character: char) -> Result<Option<u32>> {
+        let code = u32::from(character);
+        self.ranges
+            .iter()
+            .map(|range| range.map(u32::from_be_bytes))
+            .find(|[first, last, _]| (*first..=*last).contains(&code))
+            .map(|[first, _, glyph]| {
+                glyph.checked_add(code - first).ok_or_else(|| {
+                    Error::custom("the emoji font's character map names a glyph past the last one")
+                })
+            })
+            .transpose()
+    }
+
+    /// Appends the subtable to `cmap` with one more range, which maps `m`
+    /// to the glyph `blank`.
+    fn write_with_latin_m(&self, blank: u32, cmap: &mut Vec<u8>) -> Result<()> {
+        let m = u32::from('m');
+        let at = self
+            .ranges
+            .partition_point(|[first, ..]| u32::from_be_bytes(*first) < m);
+        let (before, after) = self.ranges.split_at(at);
+
+        cmap.extend(CMAP_RANGES.to_be_bytes());
+        cmap.extend(0_u16.to_be_bytes());
+        cmap.extend(be_len(self.len() + CMAP_RANGE_LEN)?.to_be_bytes());
+        cmap.extend(self.language);
+        cmap.extend(be_len(self.ranges.len() + 1)?.to_be_bytes());
+        cmap.extend_from_slice(before.as_flattened().as_flattened());
+        cmap.extend([m, m, blank].iter().flat_map(|value| value.to_be_bytes()));
+        cmap.extend_from_slice(after.as_flattened().as_flattened());
+        Ok(())
+    }
 }
 
 /// Returns a font variations table (`fvar`) whose one axis is weight, from 1
@@ -217,28 +293,45 @@ fn read_tables(font: &[u8]) -> Result<(u32, Vec<Table<'_>>)> {
         ));
     }
     let count = usize::from(read_u16(font, 4)?);
-    let tables = (0..count)
-        .map(|index| {
-            let record = HEADER_LEN + index * RECORD_LEN;
-            let offset = read_u32(font, record + 8)? as usize;
-            let len = read_u32(font, record + 12)? as usize;
-            let data = offset
-                .checked_add(len)
-                .and_then(|end| font.get(offset..end))
-                .ok_or_else(cut_short)?;
-            Ok(Table {
-                tag: read(font, record)?,
-                data: Cow::Borrowed(data),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let (records, _) = font
+        .get(HEADER_LEN..HEADER_LEN + count * RECORD_LEN)
+        .ok_or_else(cut_short)?
+        .as_chunks::<RECORD_LEN>();
+
+    // The tables share no bytes with each other or with the directory, so
+    // together they are no longer than what follows the directory.
+    let mut room = font.len() - HEADER_LEN - records.len() * RECORD_LEN;
+    // One more than the font has, for the table `fallback_copy` adds.
+    let mut tables = Vec::with_capacity(records.len() + 1);
+    for record in records {
+        let offset = read_u32(record, 8)? as usize;
+        let len = read_u32(record, 12)? as usize;
+        let data = offset
+            .checked_add(len)
+            .and_then(|end| font.get(offset..end))
+            .ok_or_else(cut_short)?;
+        room = room
+            .checked_sub(len)
+            .ok_or_else(|| Error::custom("the emoji font has tables that overlap"))?;
+        tables.push(Table {
+            tag: read(record, 0)?,
+            data: Cow::Borrowed(data),
+        });
+    }
+
+    // A reader takes either table of one tag, and the copy changes only one.
+    let mut tags = tables.iter().map(|table| table.tag).collect::<Vec<_>>();
+    tags.sort_unstable();
+    if tags.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(Error::custom("the emoji font has two tables of one tag"));
+    }
     Ok((version, tables))
 }
 
 /// Writes a font file of `version` that holds `tables`, in the order of
 /// their tags and each padded to four bytes, as OpenType asks.
 fn write_tables(version: u32, mut tables: Vec<Table<'_>>) -> Result<Vec<u8>> {
-    tables.sort_by_key(|table| table.tag);
+    tables.sort_unstable_by_key(|table| table.tag);
     // The directory names its own size in 16-bit fields.
     let count = u16::try_from(tables.len())
         .ok()
@@ -246,7 +339,10 @@ fn write_tables(version: u32, mut tables: Vec<Table<'_>>) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::custom("the emoji font has too many tables"))?;
     let directory_len = HEADER_LEN + tables.len() * RECORD_LEN;
     let padded = |table: &Table<'_>| table.data.len().next_multiple_of(4);
-    let len = directory_len + tables.iter().map(padded).sum::<usize>();
+    let len = tables
+        .iter()
+        .try_fold(directory_len, |len, table| len.checked_add(padded(table)))
+        .ok_or_else(too_large)?;
 
     // The header ends with three fields for a binary search of the directory:
     // the largest power of two within the count, as a size and as an
@@ -309,8 +405,11 @@ fn read_u32(data: &[u8], offset: usize) -> Result<u32> {
 
 /// A length or an offset as the 32 bits a font file stores it in.
 fn be_len(len: usize) -> Result<u32> {
-    u32::try_from(len)
-        .map_err(|_| Error::custom("the emoji font is larger than a font file can be"))
+    u32::try_from(len).map_err(|_| too_large())
+}
+
+fn too_large() -> Error {
+    Error::custom("the emoji font is larger than a font file can be")
 }
 
 fn cut_short() -> Error {
@@ -330,6 +429,7 @@ mod tests {
     use gpui_kit::{FontFallbacks, FontWeight, TextRun, TextSystem, WindowTextSystem, font, px};
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     const UI_FAMILY: &str = "Shell Sans";
 
@@ -339,6 +439,12 @@ mod tests {
     /// An emoji DejaVu Sans draws too, and one only the emoji fonts have.
     const GRIN: char = '😀';
     const ROCKET: char = '🚀';
+
+    /// The copy is at most this many times the size of its font.
+    const COPY_GROWTH: usize = 3;
+
+    /// A font the copy cannot handle is rejected well within this time.
+    const REJECTED_WITHIN: Duration = Duration::from_secs(1);
 
     // -- Text system
 
@@ -514,9 +620,117 @@ mod tests {
             (cut_short, "cut short"),
             (unmapped.as_slice(), "no character map"),
         ] {
-            let error = fallback_copy(font).err().ok_or("Should reject the font")?;
-            assert!(error.to_string().contains(problem), "{error}");
+            let error = rejection(font)?;
+            assert!(error.contains(problem), "{error}");
         }
+
+        Ok(())
+    }
+
+    // -- Untrusted font
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_rejects_tables_that_span_the_file() -> Result<()> {
+        // -- Setup & Fixtures
+        // A copy of each of these tables would hold 4 GB in all.
+        let font = font_with_tables_spanning_file(4094, 1 << 20)?;
+
+        // -- Exec
+        let error = rejection(&font)?;
+
+        // -- Check
+        assert!(error.contains("tables that overlap"), "{error}");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_rejects_subtables_that_overlap() -> Result<()> {
+        // -- Setup & Fixtures
+        // A copy of each of these subtables would hold 12 GB in all.
+        let cmap = character_map_of_overlapping_subtables(u16::MAX, 16384)?;
+        assert_eq!(cmap.len(), 1_769_468);
+        let font = font_with_character_map(cmap)?;
+
+        // -- Exec
+        let error = rejection(&font)?;
+
+        // -- Check
+        assert!(error.contains("subtables that overlap"), "{error}");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_rejects_glyph_number_past_the_last() -> Result<()> {
+        // -- Setup & Fixtures
+        // The glyph of `m` in the first, and of the space in the second,
+        // is past what 32 bits hold.
+        let covers_m = vec![[0x20, 0x7E, u32::MAX]];
+        let covers_space = vec![[0x10, 0x30, 0xFFFF_FFF0], [0x1F600, 0x1F600, 4]];
+
+        for ranges in [covers_m, covers_space] {
+            let cmap = character_map(&[(3, 10, 0)], &[ranges_subtable(&ranges)?])?;
+            let font = font_with_character_map(cmap)?;
+
+            // -- Exec
+            let error = rejection(&font)?;
+
+            // -- Check
+            assert!(error.contains("glyph past the last one"), "{error}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_rejects_character_map_that_repeats_a_record()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // 65,535 records that name one subtable, which maps `m` already.
+        let ranges = (0..8000)
+            .map(|index| [0x6D + 2 * index, 0x6D + 2 * index, 1])
+            .collect::<Vec<_>>();
+        let records = vec![(3, 10, 0); usize::from(u16::MAX)];
+        let font = font_with_character_map(character_map(&records, &[ranges_subtable(&ranges)?])?)?;
+        assert_eq!(font.len(), 620_328);
+
+        // -- Exec
+        let error = rejection(&font)?;
+
+        // -- Check
+        assert!(error.contains("repeats a record"), "{error}");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_reads_shared_subtable_once() -> Result<()> {
+        // -- Setup & Fixtures
+        // 65,535 records, each for another encoding, that name one subtable.
+        let ranges = (0..8000)
+            .map(|index| [0x1F600 + 2 * index, 0x1F600 + 2 * index, 1])
+            .collect::<Vec<_>>();
+        let records = (0..u16::MAX)
+            .map(|encoding| (3, encoding, 0))
+            .collect::<Vec<_>>();
+        let font = font_with_character_map(character_map(&records, &[ranges_subtable(&ranges)?])?)?;
+
+        // -- Exec
+        let started = Instant::now();
+        let copy = fallback_copy(&font)?;
+        let taken = started.elapsed();
+
+        // -- Check
+        assert!(taken < REJECTED_WITHIN, "the copy took {taken:?}");
+        assert!(copy.len() <= COPY_GROWTH * font.len());
+        assert_eq!(glyph_of(&copy, 'm')?, Some(1));
+        let (_, tables) = read_tables(&copy)?;
+        let cmap = &tables.first().ok_or("Should have a character map")?.data;
+        let (records, _) = cmap[CMAP_HEADER_LEN..].as_chunks::<CMAP_RECORD_LEN>();
+        let subtable = read_u32(cmap, CMAP_HEADER_LEN + 4)?;
+        let named = |record: &[u8; CMAP_RECORD_LEN]| read_u32(record, 4).ok() == Some(subtable);
+        assert!(records.iter().take(usize::from(u16::MAX)).all(named));
 
         Ok(())
     }
@@ -609,7 +823,17 @@ mod tests {
             .find(|table| table.tag == *b"cmap")
             .ok_or("Should have a character map")?;
         let offset = read_u32(&cmap.data, 8)? as usize;
-        Ok(glyph(&read_ranges(&cmap.data, offset)?, character))
+        Ok(Ranges::read(&cmap.data, offset)?.glyph(character)?)
+    }
+
+    /// The message of the error that `fallback_copy` returns for `font`,
+    /// which it must return within `REJECTED_WITHIN`.
+    fn rejection(font: &[u8]) -> Result<String> {
+        let started = Instant::now();
+        let copy = fallback_copy(font);
+        let taken = started.elapsed();
+        assert!(taken < REJECTED_WITHIN, "the font took {taken:?}");
+        Ok(copy.err().ok_or("Should reject the font")?.to_string())
     }
 
     /// A font file in the temporary directory, removed when dropped.
@@ -628,6 +852,112 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    /// A subtable of `ranges`.
+    fn ranges_subtable(ranges: &[[u32; 3]]) -> Result<Vec<u8>> {
+        let len = CMAP_RANGES_HEADER_LEN + ranges.len() * CMAP_RANGE_LEN;
+        let mut subtable = Vec::with_capacity(len);
+        subtable.extend(
+            [CMAP_RANGES, 0]
+                .iter()
+                .flat_map(|field| field.to_be_bytes()),
+        );
+        subtable.extend(be_len(len)?.to_be_bytes());
+        subtable.extend(0_u32.to_be_bytes());
+        subtable.extend(be_len(ranges.len())?.to_be_bytes());
+        subtable.extend(
+            ranges
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_be_bytes()),
+        );
+        Ok(subtable)
+    }
+
+    /// A character map whose `records` each name a platform, an encoding,
+    /// and one of `subtables` by its place among them.
+    fn character_map(records: &[(u16, u16, usize)], subtables: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let mut offset = CMAP_HEADER_LEN + records.len() * CMAP_RECORD_LEN;
+        let mut offsets = Vec::new();
+        for subtable in subtables {
+            offsets.push(be_len(offset)?);
+            offset += subtable.len();
+        }
+
+        let mut cmap = Vec::with_capacity(offset);
+        cmap.extend(0_u16.to_be_bytes());
+        cmap.extend(u16::try_from(records.len())?.to_be_bytes());
+        for (platform, encoding, subtable) in records {
+            let offset = offsets.get(*subtable).ok_or("Should name a subtable")?;
+            cmap.extend(platform.to_be_bytes());
+            cmap.extend(encoding.to_be_bytes());
+            cmap.extend(offset.to_be_bytes());
+        }
+        cmap.extend(subtables.concat());
+        Ok(cmap)
+    }
+
+    /// A character map of `records` records that each name a subtable of
+    /// their own. A subtable starts every 16 bytes and counts `ranges`
+    /// ranges in what follows it, so the subtables overlap. No range holds
+    /// `m`, so each subtable would be copied.
+    fn character_map_of_overlapping_subtables(records: u16, ranges: u32) -> Result<Vec<u8>> {
+        let records = usize::from(records);
+        let start = CMAP_HEADER_LEN + records * CMAP_RECORD_LEN;
+        let mut cmap = Vec::new();
+        cmap.extend(0_u16.to_be_bytes());
+        cmap.extend(u16::try_from(records)?.to_be_bytes());
+        for index in 0..records {
+            cmap.extend([3_u16, 10].iter().flat_map(|field| field.to_be_bytes()));
+            cmap.extend(be_len(start + index * CMAP_RANGES_HEADER_LEN)?.to_be_bytes());
+        }
+        // The header of a subtable: its format, a length, a language, and
+        // the number of its ranges. Read as ranges, these start above `m`.
+        let header = [
+            u32::from(CMAP_RANGES) << 16,
+            0x0001_0000,
+            0x0001_0000,
+            ranges,
+        ];
+        let headers = records + (ranges as usize * CMAP_RANGE_LEN).div_ceil(16) + 1;
+        for _ in 0..headers {
+            cmap.extend(header.iter().flat_map(|field| field.to_be_bytes()));
+        }
+        Ok(cmap)
+    }
+
+    /// A font file whose only table is the character map `cmap`.
+    fn font_with_character_map(cmap: Vec<u8>) -> Result<Vec<u8>> {
+        let tables = vec![Table {
+            tag: *b"cmap",
+            data: Cow::Owned(cmap),
+        }];
+        Ok(write_tables(SFNT_VERSIONS[0], tables)?)
+    }
+
+    /// A font file of `len` bytes with `count` tables: a small character
+    /// map, and tables that each name the whole file as theirs.
+    fn font_with_tables_spanning_file(count: u16, len: usize) -> Result<Vec<u8>> {
+        let cmap = character_map(&[(3, 10, 0)], &[ranges_subtable(&[[0x20, 0x20, 3]])?])?;
+        let directory_len = HEADER_LEN + usize::from(count) * RECORD_LEN;
+        let record = |tag: &[u8], offset: usize, len: usize| -> Result<Vec<u8>> {
+            let fields = [0, be_len(offset)?, be_len(len)?];
+            let fields = fields.iter().flat_map(|field| field.to_be_bytes());
+            Ok(tag.iter().copied().chain(fields).collect())
+        };
+
+        let mut font = Vec::with_capacity(len);
+        font.extend(SFNT_VERSIONS[0].to_be_bytes());
+        font.extend(count.to_be_bytes());
+        font.extend([0; 6]);
+        font.extend(record(b"cmap", directory_len, cmap.len())?);
+        for index in 1..count {
+            font.extend(record(format!("{index:04}").as_bytes(), 0, len)?);
+        }
+        font.extend(cmap);
+        font.resize(len, 0);
+        Ok(font)
     }
 
     /// Returns a font file with what the text system reads to choose a
@@ -711,29 +1041,12 @@ mod tests {
             .map(|ch| u32::from(*ch))
             .collect::<Vec<_>>();
         codes.sort_unstable();
-        let mut cmap = Vec::new();
-        cmap.extend(
-            [0_u16, 1, 3, 10]
-                .iter()
-                .flat_map(|field| field.to_be_bytes()),
-        );
-        cmap.extend(12_u32.to_be_bytes());
-        cmap.extend(
-            [CMAP_RANGES, 0]
-                .iter()
-                .flat_map(|field| field.to_be_bytes()),
-        );
-        let len = CMAP_RANGES_HEADER_LEN + codes.len() * CMAP_RANGE_LEN;
-        cmap.extend(be_len(len)?.to_be_bytes());
-        cmap.extend(0_u32.to_be_bytes());
-        cmap.extend(be_len(codes.len())?.to_be_bytes());
-        for (code, glyph) in codes.iter().zip(1_u32..) {
-            cmap.extend(
-                [*code, *code, glyph]
-                    .iter()
-                    .flat_map(|value| value.to_be_bytes()),
-            );
-        }
+        let ranges = codes
+            .iter()
+            .zip(1_u32..)
+            .map(|(code, glyph)| [*code, *code, glyph])
+            .collect::<Vec<_>>();
+        let cmap = character_map(&[(3, 10, 0)], &[ranges_subtable(&ranges)?])?;
 
         let tables = [
             (*b"head", head),
