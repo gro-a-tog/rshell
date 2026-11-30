@@ -129,6 +129,7 @@ impl ShellApp {
                 emerge::Emerge::placed(
                     &mut options,
                     &*display,
+                    self.display_socket.as_ref(),
                     output,
                     Bounds::new(
                         gpui_kit::point(output.width - px(TOAST_RIGHT) - card.width, px(TOAST_TOP)),

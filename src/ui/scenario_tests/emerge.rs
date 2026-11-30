@@ -109,6 +109,7 @@ fn test_ui_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Test
             let motion = emerge::Emerge::centered(
                 &mut options,
                 &*display,
+                None,
                 size(px(1280.), px(720.)),
                 &Tokens::default(),
             )

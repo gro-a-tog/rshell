@@ -459,6 +459,7 @@ impl Render for Pill {
             .zip(window.display(cx).and_then(|display| display.uuid().ok()))
             .map(|(bar, output)| layout.blur_placement(bar, output));
         self.blur.sync(
+            self.shell.read(cx).display_socket.as_ref(),
             placement,
             if in_place {
                 layout.blur_mask()

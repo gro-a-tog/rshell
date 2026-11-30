@@ -91,7 +91,7 @@ The application scenarios in `src/ui/scenario_tests/` cover:
 - Cancellation of stale child-window requests
 - Command-socket teardown
 
-The scenarios use the real shell state, configuration worker, notification state, and local Unix socket. They do not start compositor, notification, media, power, or clipboard runtime workers. The shell they build has no display socket, so a popup starts no click target on the display the tests run beside. The suite passes with `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE` set, both against decoy sockets, which received no connection, and inside a nested compositor, which showed no surface of a test.
+The scenarios use the real shell state, configuration worker, notification state, and local Unix socket. They do not start compositor, notification, media, power, or clipboard runtime workers. The shell they build has no display socket, so a popup starts no click target and no blur surface on the display the tests run beside, and no clipboard, capture, or software brightness worker connects to it. The suite passes with `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE` set, both against decoy sockets, which received no connection, and inside a nested compositor, which showed no surface of a test.
 
 ## Earlier live evidence
 
