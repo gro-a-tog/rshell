@@ -48,7 +48,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Command socket CLI](./command-socket.md) covers `rshell ping`, `rshell settings`, and `rshell launcher` against a running shell, and the failure when no shell is running.
+- [Command socket CLI](./command-socket.md) covers `rshell ping`, `rshell settings`, and `rshell launcher` against a running shell, the failure when no shell is running, and the socket's hand-over to a shell that started while the old one still ran.
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
 - [Wallpaper backdrop](./wallpaper-backdrop.md) covers how opaque the bar and a panel are drawn over a dark, a mid-tone, and a pale wallpaper, with a window under them, and with xray blur.
 - [Frost depth](./frost-depth.md) covers the shadow, the rims, and the nub of the system menu, the launcher, and the notification toast, the room each surface keeps for its shadow, a click in that room, and the shadow of a launcher opened from the dock.

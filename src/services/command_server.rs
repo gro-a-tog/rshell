@@ -3,9 +3,14 @@
 //! Exposes a small versioned Unix socket for in-process actions. The socket
 //! lives in a user-private runtime directory with restrictive permissions.
 //! Only an allowlist of commands is accepted; no arbitrary execution.
+//!
+//! One rshell serves the socket at a time. A shell that starts while another
+//! one answers on the socket leaves it alone and binds it once the other has
+//! exited: see [`CommandServer::bind_when_free`].
 
-use log::warn;
+use log::{info, warn};
 use rustix::io::Errno;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -19,6 +24,11 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 /// Read/write timeout for socket operations.
 pub const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a server that found another rshell on the socket waits before it
+/// tries to bind again. A person who restarts the shell does not notice a
+/// quarter of a second, and one connection attempt in that time costs nothing.
+const BIND_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long an idle server waits before it polls the listener again.
 const IDLE_POLL: Duration = Duration::from_millis(1);
@@ -120,6 +130,33 @@ pub fn cleanup_socket(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a server listens on the socket at `path`.
+///
+/// The connection attempt never blocks. A blocking one waits without limit
+/// for room in the queue of a server that has stopped accepting, and a shell
+/// that waits for the socket asks again and again.
+///
+/// # Errors
+///
+/// Fails when the attempt cannot be made, such as when the process is out of
+/// file descriptors. The caller then knows nothing about the socket, and must
+/// not treat it as stale.
+fn is_served(path: &Path) -> io::Result<bool> {
+    let address = SocketAddrUnix::new(path)?;
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    // `EAGAIN` means that a server listens and its queue is full. Any other
+    // error is read as it always was: nothing listens there.
+    Ok(matches!(
+        connect(&socket, &address),
+        Ok(()) | Err(Errno::AGAIN)
+    ))
+}
+
 /// A command server that listens on a Unix socket.
 pub struct CommandServer {
     listener: UnixListener,
@@ -133,13 +170,46 @@ pub struct CommandServer {
 }
 
 impl CommandServer {
-    /// Bind a new server. Fails if a socket already exists (duplicate startup).
-    pub fn bind() -> io::Result<Self> {
-        Self::bind_at(socket_path())
+    /// Binds the server at [`socket_path`] once no other rshell serves it.
+    ///
+    /// A Unix socket has no queue to wait in. While another rshell answers on
+    /// the socket, this leaves the socket with it and tries again every
+    /// [`BIND_RETRY_INTERVAL`]. A second rshell, such as one started by
+    /// mistake beside the shell, therefore never takes the socket of the
+    /// running shell, and a shell that starts while the old one still runs
+    /// takes the socket when the old one exits.
+    ///
+    /// Returns `None` when `shutdown` receives a message, or its sender is
+    /// dropped, before the socket is free.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the socket cannot be bound for another reason, such as a
+    /// runtime directory that other users can enter. Waiting for the socket
+    /// is not an error.
+    pub fn bind_when_free(shutdown: &Receiver<()>) -> crate::Result<Option<Self>> {
+        let path = socket_path();
+        retry_bind(
+            || Self::try_bind_at(path.clone()),
+            |timeout| shutdown_requested(shutdown, timeout),
+        )
     }
 
-    /// Bind a server at a specific path (for testing).
+    /// Binds a server at `path`. Fails with `AddrInUse` when another server
+    /// answers on the socket there.
+    #[cfg(test)]
     pub fn bind_at(path: PathBuf) -> io::Result<Self> {
+        Self::try_bind_at(path)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::AddrInUse, "command server already running")
+        })
+    }
+
+    /// Binds a server at `path`, or returns `None` when another server
+    /// answers on the socket there.
+    ///
+    /// A socket file that nothing listens on is stale, because the shell
+    /// that bound it is gone. The new server replaces it at once.
+    fn try_bind_at(path: PathBuf) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
             if !parent.exists() {
                 std::fs::create_dir_all(parent)?;
@@ -170,14 +240,9 @@ impl CommandServer {
             }
         }
         if path.exists() {
-            // Check if it's a live socket
-            if UnixStream::connect(&path).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "command server already running",
-                ));
+            if is_served(&path)? {
+                return Ok(None);
             }
-            // Stale socket owned by this instance, remove it
             cleanup_socket(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
@@ -193,14 +258,14 @@ impl CommandServer {
             let meta = std::fs::symlink_metadata(&path)?;
             (meta.dev(), meta.ino())
         };
-        Ok(Self {
+        Ok(Some(Self {
             listener,
             socket_path: path,
             #[cfg(unix)]
             socket_dev: dev,
             #[cfg(unix)]
             socket_ino: ino,
-        })
+        }))
     }
 
     /// Accept one connection, handle it with dispatch, and return.
@@ -284,6 +349,38 @@ impl CommandServer {
             },
             |timeout| shutdown_requested(&shutdown, timeout),
         )
+    }
+}
+
+/// Runs the bind loop behind [`CommandServer::bind_when_free`].
+///
+/// It calls `bind` until `bind` returns a server. After each `bind` that
+/// found another server on the socket, it calls `wait` with how long to wait
+/// before the next one, and stops with `Ok(None)` when `wait` returns true.
+/// It logs the wait once, and logs once more when the wait ends with a
+/// server.
+fn retry_bind(
+    mut bind: impl FnMut() -> io::Result<Option<CommandServer>>,
+    mut wait: impl FnMut(Duration) -> bool,
+) -> crate::Result<Option<CommandServer>> {
+    let mut waited = false;
+    loop {
+        if let Some(server) = bind()? {
+            if waited {
+                info!("rshell now owns the command socket and answers commands");
+            }
+            return Ok(Some(server));
+        }
+        if !waited {
+            waited = true;
+            info!(
+                "another rshell owns the command socket and answers commands; \
+                 this one takes over when it exits"
+            );
+        }
+        if wait(BIND_RETRY_INTERVAL) {
+            return Ok(None);
+        }
     }
 }
 
@@ -468,6 +565,8 @@ mod tests {
 
     use super::*;
     use std::collections::VecDeque;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::{self, Sender};
     use std::thread;
 
     #[test]
@@ -899,6 +998,265 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_second_server_waits_and_the_first_keeps_answering()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("wait-live")?;
+        let sock = dir.join("rshell.sock");
+        let first = CommandServer::bind_at(sock.clone())?;
+        let (first_shutdown, first_thread) = serve_as(first, "first")?;
+
+        // -- Exec
+        // A second shell starts beside the first, as a test mode does.
+        let second = Waiting::spawn(sock.clone())?;
+        // Two waits: the second server found the socket taken, waited, and
+        // found it taken again.
+        second.waits.recv_timeout(Duration::from_secs(2))?;
+        second.waits.recv_timeout(Duration::from_secs(2))?;
+        let answered = ask(&sock)?;
+        let second_outcome = second.outcome.try_recv();
+
+        // -- Check
+        assert_eq!(answered, "first");
+        assert!(
+            second_outcome.is_err(),
+            "Should still wait for the socket beside a live server"
+        );
+
+        second.shutdown.send(())?;
+        stop(&first_shutdown, first_thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_waiting_server_binds_when_the_first_exits()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("wait-bind")?;
+        let sock = dir.join("rshell.sock");
+        let first = CommandServer::bind_at(sock.clone())?;
+        let (first_shutdown, first_thread) = serve_as(first, "first")?;
+        // The new shell starts while the old one still owns the socket.
+        let second = Waiting::spawn(sock.clone())?;
+        second.waits.recv_timeout(Duration::from_secs(2))?;
+
+        // -- Exec
+        // The old shell exits.
+        stop(&first_shutdown, first_thread)?;
+        let server = second
+            .outcome
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "Should bind within a second of the first server's exit")??
+            .ok_or("Should bind the socket, not stop without it")?;
+        let (second_shutdown, second_thread) = serve_as(server, "second")?;
+        let answered = ask(&sock)?;
+
+        // -- Check
+        assert_eq!(answered, "second");
+
+        stop(&second_shutdown, second_thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_replaces_a_stale_socket_at_once() -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("stale")?;
+        let sock = dir.join("rshell.sock");
+        // A shell that was killed leaves its socket file behind, and nothing
+        // listens on it.
+        drop(UnixListener::bind(&sock)?);
+        let mut waits = 0;
+
+        // -- Exec
+        let server = retry_bind(
+            || CommandServer::try_bind_at(sock.clone()),
+            |_| {
+                waits += 1;
+                true
+            },
+        )?
+        .ok_or("Should replace the stale socket")?;
+
+        // -- Check
+        assert_eq!(waits, 0, "Should not wait for a socket nobody serves");
+        let (shutdown, thread) = serve_as(server, "new")?;
+        assert_eq!(ask(&sock)?, "new");
+
+        stop(&shutdown, thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_shutdown_ends_the_waiting() -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("wait-stop")?;
+        let sock = dir.join("rshell.sock");
+        let first = CommandServer::bind_at(sock.clone())?;
+        let (first_shutdown, first_thread) = serve_as(first, "first")?;
+        let second = Waiting::spawn(sock.clone())?;
+        second.waits.recv_timeout(Duration::from_secs(2))?;
+
+        // -- Exec
+        // The waiting shell quits.
+        second.shutdown.send(())?;
+        let outcome = second
+            .outcome
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "Should stop waiting within a second of the shutdown")??;
+        let answered = ask(&sock)?;
+
+        // -- Check
+        assert!(outcome.is_none(), "Should stop without a server");
+        assert_eq!(answered, "first");
+
+        stop(&first_shutdown, first_thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_try_bind_at_leaves_a_server_with_a_full_queue_alone()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("full")?;
+        let sock = dir.join("rshell.sock");
+        // A server that has stopped accepting, such as a stopped process. Its
+        // queue holds one connection and is full.
+        let address = SocketAddrUnix::new(&sock)?;
+        let listener = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        rustix::net::bind(&listener, &address)?;
+        rustix::net::listen(&listener, 0)?;
+        let _queued = UnixStream::connect(&sock)?;
+        let probe = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
+        assert_eq!(
+            connect(&probe, &address),
+            Err(Errno::AGAIN),
+            "Should have filled the queue"
+        );
+        let (bound_tx, bound_rx) = mpsc::channel();
+
+        // -- Exec
+        // On a thread, so that an attempt that blocks fails the test.
+        let path = sock.clone();
+        thread::Builder::new().spawn(move || {
+            let _ = bound_tx.send(CommandServer::try_bind_at(path));
+        })?;
+        let bound = bound_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "Should answer without waiting for room in the queue")??;
+
+        // -- Check
+        assert!(bound.is_none(), "Should leave the socket with its server");
+        // The path still leads to the server whose queue is full.
+        assert_eq!(connect(&probe, &address), Err(Errno::AGAIN));
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    /// A server that tries to bind a socket on its own thread, as the shell's
+    /// command socket thread does.
+    struct Waiting {
+        /// Hears each time the server found the socket taken.
+        waits: Receiver<()>,
+
+        /// Ends the server's wait.
+        shutdown: Sender<()>,
+
+        /// Hears how the bind ended.
+        outcome: Receiver<crate::Result<Option<CommandServer>>>,
+    }
+
+    impl Waiting {
+        fn spawn(path: PathBuf) -> Result<Self> {
+            let (waits_tx, waits) = mpsc::channel();
+            let (shutdown, shutdown_rx) = mpsc::channel::<()>();
+            let (outcome_tx, outcome) = mpsc::channel();
+            thread::Builder::new().spawn(move || {
+                let bound = retry_bind(
+                    || CommandServer::try_bind_at(path.clone()),
+                    |timeout| {
+                        let _ = waits_tx.send(());
+                        shutdown_requested(&shutdown_rx, timeout)
+                    },
+                );
+                let _ = outcome_tx.send(bound);
+            })?;
+            Ok(Self {
+                waits,
+                shutdown,
+                outcome,
+            })
+        }
+    }
+
+    /// A new directory for one test's socket, which only this user can enter.
+    fn private_dir(name: &str) -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("rshell-cmd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        Ok(dir)
+    }
+
+    /// Serves `server` on a thread, and answers every dispatched command with
+    /// `name`, so that a reply tells which server took the request. Returns
+    /// what [`stop`] needs.
+    fn serve_as(
+        server: CommandServer,
+        name: &'static str,
+    ) -> Result<(Sender<()>, thread::JoinHandle<io::Result<()>>)> {
+        let (tx, rx) = async_channel::bounded::<DispatchRequest>(1);
+        let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
+        // Ends when the serving thread drops its sender.
+        thread::Builder::new().spawn(move || {
+            while let Ok((_, reply)) = rx.recv_blocking() {
+                let _ = reply.send(name.to_owned());
+            }
+        })?;
+        let serving = thread::Builder::new().spawn(move || server.serve(&tx, shutdown_rx))?;
+        Ok((shutdown_tx, serving))
+    }
+
+    /// Stops a server that [`serve_as`] started. The server is dropped with
+    /// its thread, as when its shell exits.
+    fn stop(shutdown: &Sender<()>, serving: thread::JoinHandle<io::Result<()>>) -> Result<()> {
+        shutdown.send(())?;
+        serving
+            .join()
+            .map_err(|_| "Should join the serving thread")??;
+        Ok(())
+    }
+
+    /// Sends a dispatched command to the server at `path`, and returns the
+    /// name of the server that answered: see [`serve_as`].
+    fn ask(path: &Path) -> Result<String> {
+        let reply = connect_and_send_at(path, &CommandMessage::new(1, b"settings"))?;
+        Ok(String::from_utf8(reply.payload)?)
     }
 }
 
