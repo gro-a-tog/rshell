@@ -1,0 +1,576 @@
+//! Meniscus control shapes: the shape of a control says what it does.
+//!
+//! Section 3 of the design language gives each kind of control a shape, and
+//! sections 5.1 and 8 give each state a signal of its own, so that on,
+//! chosen, selected, and focused never look alike:
+//!
+//! | Meaning | Signal | Built by |
+//! |---|---|---|
+//! | on or off | a pill track with an accent fill and a droplet knob | [`toggle`], [`switch`] |
+//! | one of a few | a group whose chosen segment is a mini droplet | [`segmented`], [`segment`] |
+//! | selected row or tab | the hug, with a bold accent-ink label | [`ghost`] or `materials::control` in [`ControlState::Selected`] |
+//! | keyboard focus | a ring that stands off the control | [`focus_ring`] |
+//! | a tool on frost | no fill until hover | [`ghost`] |
+//!
+//! A failure is not a control state. It is danger ink with an icon, drawn by
+//! the surface that reports it.
+//!
+//! The colours are resolved by pure functions ([`ghost_style`],
+//! [`segment_style`], [`switch_style`]) so they are tested without a display.
+//! Every control here is a tab stop that Enter or Space activates, shows the
+//! focus ring, and exposes its role and state to assistive technology.
+
+use gpui_kit::{
+    BorderStyle, BoxShadow, Div, ElementId, FontWeight, Hsla, Rgba, Role, SharedString, Stateful,
+    Toggled, canvas, div, point, prelude::*, px, quad, transparent_black,
+};
+
+use crate::theme::materials::{resolve_style, to_rgba};
+use crate::theme::meniscus::{Segmented, Toggle};
+use crate::theme::tokens::FocusToken;
+use crate::theme::{Color, ControlState, MaterialType, Tokens};
+
+/// The width of the edge every control keeps, drawn or not, so a control
+/// does not move when a state gives it a border.
+const EDGE: f32 = 1.;
+
+/// A control's label size, 13 px. §5.2
+const LABEL: f32 = 13.;
+
+/// The mark a keyboard-focused control leaves in the text style its children
+/// inherit: a text background nothing can see.
+///
+/// GPUI 0.3.11 has no outline, and `focus_visible` refines only the focused
+/// element, with no group form as `group_hover` is for hover. A box shadow
+/// cannot leave the gap, because it is filled. The text style is the one
+/// thing a focused element's refinement hands down to its children, so the
+/// ring, a child, reads this mark there.
+const FOCUS_MARK: Hsla = Hsla {
+    h: 0.6,
+    s: 1.,
+    l: 0.5,
+    a: 0.,
+};
+
+/// A toggle's resolved look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchStyle {
+    /// The track's fill: the accent when on.
+    pub track: Rgba,
+
+    /// The track's edge, drawn only under high contrast.
+    pub edge: Rgba,
+
+    /// The knob's fill.
+    pub knob: Rgba,
+
+    /// The knob's edge.
+    pub knob_edge: Rgba,
+
+    /// The knob's diameter in px.
+    pub knob_size: f32,
+
+    /// The knob's distance from the track's left edge in px.
+    pub knob_offset: f32,
+}
+
+// region:    --- Styles
+
+/// Pure resolution of a ghost control's colours for a state. Returns
+/// (background, optional border, text).
+///
+/// A ghost control sits on frost and has no fill until hover, so its text is
+/// frost's and glass is never stacked on glass (section 7.1, panels with
+/// fields). Its hovered and pressed fills are utility glass's. Selected, it
+/// draws the hug. Keyboard focus changes no colour: it is the ring.
+pub fn ghost_style(state: ControlState, tokens: &Tokens) -> (Rgba, Option<Rgba>, Rgba) {
+    let edge = tokens
+        .preferences()
+        .high_contrast
+        .then(|| to_rgba(tokens.fallbacks.edge));
+    let ink = tokens.frost.text;
+    let clear = to_rgba(Color::new(0, 0, 0, 0));
+    match state {
+        ControlState::Selected => resolve_style(state, MaterialType::Frost, tokens),
+        ControlState::Resting | ControlState::Focused => (clear, edge, to_rgba(ink)),
+        ControlState::Hovered | ControlState::Pressed => (
+            to_rgba(state.fill(tokens.utility.background, tokens.accent)),
+            edge,
+            to_rgba(ink),
+        ),
+        // Section 5.1 keeps the lightest ink for disabled text.
+        ControlState::Disabled => (clear, edge, to_rgba(tokens.colors.ink_3)),
+    }
+}
+
+/// Pure resolution of a segment's colours. Returns (background, optional
+/// border, text).
+///
+/// The chosen segment is a mini droplet: the droplet's body, its refraction
+/// edge, and a bold accent-ink label. The others are ghosts.
+pub fn segment_style(chosen: bool, tokens: &Tokens) -> (Rgba, Option<Rgba>, Rgba) {
+    if chosen {
+        resolve_style(ControlState::Resting, MaterialType::Droplet, tokens)
+    } else {
+        let (fill, _, ink) = ghost_style(ControlState::Resting, tokens);
+        (fill, None, ink)
+    }
+}
+
+/// Pure resolution of a toggle's track and knob.
+pub fn switch_style(on: bool, tokens: &Tokens) -> SwitchStyle {
+    let Toggle {
+        width,
+        height,
+        inset,
+        off,
+    } = tokens.controls.toggle;
+    let preferences = tokens.preferences();
+    let droplet = tokens.meniscus().droplet;
+    let knob_size = height - inset * 2.;
+    // The knob is droplet-like: the top of the droplet's white body, so a
+    // trace of the track shows through it. It is solid when transparency
+    // is not wanted.
+    let knob = if preferences.reduced_transparency || preferences.high_contrast {
+        Color::white()
+    } else {
+        Color::white().with_opacity(droplet.gradient.top)
+    };
+    SwitchStyle {
+        track: to_rgba(if on { tokens.accent } else { off }),
+        edge: to_rgba(if preferences.high_contrast {
+            tokens.fallbacks.edge
+        } else {
+            Color::new(0, 0, 0, 0)
+        }),
+        knob: to_rgba(knob),
+        knob_edge: to_rgba(droplet.rim_light.hairline),
+        knob_size,
+        knob_offset: if on { width - inset - knob_size } else { inset },
+    }
+}
+
+// endregion: --- Styles
+
+// region:    --- Elements
+
+/// Give `control` the keyboard focus ring of a rounded rectangle: a ring in
+/// the accent that stands off the control by a gap (section 8), shown only
+/// while the control has keyboard focus.
+///
+/// `control` must be focusable and keep a 1 px edge, and `radius` is its
+/// corner radius. The ring is drawn outside the control and takes no room in
+/// the layout, so a container that clips its contents needs the ring's reach
+/// (`focus.width + focus.gap`) of padding around a control at its edge.
+pub fn focus_ring(control: Stateful<Div>, radius: f32, tokens: &Tokens) -> Stateful<Div> {
+    let FocusToken {
+        ring, width, gap, ..
+    } = tokens.focus;
+    let color = to_rgba(ring);
+    // An absolute child is placed inside its parent's edge.
+    let reach = px(-(width + gap + EDGE));
+    control
+        .focus_visible(|style| style.text_bg(FOCUS_MARK))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    if window.text_style().background_color == Some(FOCUS_MARK) {
+                        window.paint_quad(quad(
+                            bounds,
+                            px(radius + width + gap),
+                            transparent_black(),
+                            px(width),
+                            color,
+                            BorderStyle::default(),
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .top(reach)
+            .bottom(reach)
+            .left(reach)
+            .right(reach),
+        )
+}
+
+/// A ghost control: a tool or secondary action on frost, with no fill until
+/// hover. In [`ControlState::Selected`] it is a selected row or tab and
+/// draws the hug.
+///
+/// The caller adds the label, the click handler, and, for a row or tab, its
+/// role and `aria_selected`.
+pub fn ghost(id: impl Into<SharedString>, tokens: &Tokens, state: ControlState) -> Stateful<Div> {
+    let id = id.into();
+    let (fill, edge, ink) = ghost_style(state, tokens);
+    let (hovered, _, _) = ghost_style(ControlState::Hovered, tokens);
+    let (pressed, _, _) = ghost_style(ControlState::Pressed, tokens);
+    let selected = state == ControlState::Selected;
+    let enabled = state != ControlState::Disabled;
+    // The hug takes the chip radius (section 6.3, study 5).
+    let radius = if selected {
+        tokens.radii.chip
+    } else {
+        tokens.radii.button
+    };
+    let control = div()
+        .id(ElementId::from(id.clone()))
+        .debug_selector(move || id.to_string())
+        .min_h(px(tokens.controls.target))
+        .px_2()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(LABEL))
+        .border_1()
+        .border_color(edge.unwrap_or(fill))
+        .when(selected, |control| control.font_weight(FontWeight::BOLD))
+        .when(enabled && !selected, |control| {
+            control
+                .hover(move |style| style.bg(hovered))
+                .active(move |style| style.bg(pressed))
+        });
+    if enabled {
+        focus_ring(
+            control.cursor_pointer().focusable().tab_index(0),
+            radius,
+            tokens,
+        )
+    } else {
+        control
+    }
+}
+
+/// A toggle's pill track and droplet knob, for a control that flips a state.
+///
+/// It is the picture only. [`toggle`] is the whole control, and a control of
+/// another material that flips a state adds this as its last child and
+/// exposes `Role::Switch` with `aria_toggled`.
+pub fn switch(on: bool, tokens: &Tokens) -> Div {
+    let Toggle { width, height, .. } = tokens.controls.toggle;
+    let SwitchStyle {
+        track,
+        edge,
+        knob,
+        knob_edge,
+        knob_size,
+        knob_offset,
+    } = switch_style(on, tokens);
+    div()
+        .flex_shrink_0()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(height / 2.))
+        .bg(track)
+        .border_1()
+        .border_color(edge)
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .size(px(knob_size))
+                .ml(px(knob_offset - EDGE))
+                .rounded(px(knob_size / 2.))
+                .bg(knob)
+                .border_1()
+                .border_color(knob_edge)
+                .shadow(contact_shadow(tokens)),
+        )
+}
+
+/// A toggle: one on/off setting as a ghost row that holds its label and its
+/// pill track. The caller adds the click handler, which flips the setting.
+pub fn toggle(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    tokens: &Tokens,
+) -> Stateful<Div> {
+    let label = label.into();
+    ghost(id, tokens, ControlState::Resting)
+        .w_full()
+        .gap_2()
+        .role(Role::Switch)
+        .aria_label(label.clone())
+        .aria_toggled(toggled(on))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .child(switch(on, tokens))
+}
+
+/// The assistive-technology state of something that is on or off, or chosen
+/// or not.
+pub fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+/// The group of a segmented control, which picks one of a few. The caller
+/// adds one [`segment`] for each choice.
+pub fn segmented(id: impl Into<ElementId>, tokens: &Tokens) -> Stateful<Div> {
+    let Segmented { padding } = tokens.controls.segmented;
+    let edge = if tokens.preferences().high_contrast {
+        tokens.fallbacks.edge
+    } else {
+        tokens.hairline
+    };
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .flex()
+        .flex_shrink_0()
+        .p(px(padding - EDGE))
+        .rounded(px(tokens.radii.group))
+        .border_1()
+        .border_color(to_rgba(edge))
+}
+
+/// One choice of a [`segmented`] control. The chosen segment is a mini
+/// droplet. The caller adds the click handler, which makes the choice.
+pub fn segment(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    tokens: &Tokens,
+) -> Stateful<Div> {
+    let id = id.into();
+    let label = label.into();
+    let (fill, edge, ink) = segment_style(chosen, tokens);
+    let (hovered, _, _) = ghost_style(ControlState::Hovered, tokens);
+    let (pressed, _, _) = ghost_style(ControlState::Pressed, tokens);
+    let Segmented { padding } = tokens.controls.segmented;
+    let radius = tokens.radii.concentric(tokens.radii.group, padding);
+    let control = div()
+        .id(ElementId::from(id.clone()))
+        .debug_selector(move || id.to_string())
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_toggled(toggled(chosen))
+        .h(px(tokens.controls.target))
+        .px_3()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(LABEL))
+        .border_1()
+        .border_color(edge.unwrap_or(fill))
+        .cursor_pointer()
+        .focusable()
+        .tab_index(0)
+        .when(chosen, |control| {
+            control
+                .font_weight(FontWeight::BOLD)
+                .shadow(contact_shadow(tokens))
+        })
+        .when(!chosen, |control| {
+            control
+                .hover(move |style| style.bg(hovered))
+                .active(move |style| style.bg(pressed))
+        })
+        .child(label);
+    focus_ring(control, radius, tokens)
+}
+
+// endregion: --- Elements
+
+// region:    --- Support
+
+/// The droplet's contact shadow, the tight one that seats a knob or a mini
+/// droplet on its track. A Gaussian of σ spreads about 2σ.
+fn contact_shadow(tokens: &Tokens) -> Vec<BoxShadow> {
+    let layer = tokens.meniscus().droplet.shadow.contact;
+    vec![BoxShadow {
+        color: to_rgba(layer.color).into(),
+        offset: point(px(0.), px(layer.y)),
+        blur_radius: px(layer.sigma * 2.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+// endregion: --- Support
+
+// region:    --- Tests
+
+#[cfg(test)]
+mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+    use super::*;
+    use crate::theme::Preferences;
+    use crate::theme::color::MIN_TEXT_CONTRAST;
+    use crate::theme::materials::to_color;
+
+    /// A fill as it shows on this surface's frost over the darkest backdrop.
+    fn on_frost(fill: Rgba, tokens: &Tokens) -> Color {
+        to_color(fill).over(tokens.frost.background.over(Color::black()))
+    }
+
+    #[test]
+    fn test_theme_controls_ghost_style_resting_has_no_fill_until_hover() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+
+        // -- Exec
+        let (resting, edge, ink) = ghost_style(ControlState::Resting, &tokens);
+        let (hovered, _, _) = ghost_style(ControlState::Hovered, &tokens);
+        let (pressed, _, _) = ghost_style(ControlState::Pressed, &tokens);
+
+        // -- Check
+        assert_eq!(resting.a, 0.);
+        assert_eq!(edge, None);
+        assert_eq!(to_color(ink), tokens.frost.text);
+        assert!(hovered.a > 0.);
+        assert_ne!(hovered, pressed);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_ghost_style_focused_changes_no_colour_and_selected_does() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let resting = ghost_style(ControlState::Resting, &tokens);
+
+        // -- Exec
+        let focused = ghost_style(ControlState::Focused, &tokens);
+        let selected = ghost_style(ControlState::Selected, &tokens);
+
+        // -- Check
+        // Focus is the ring alone. Selection is the hug, its border, and
+        // its ink, so the two never look alike.
+        assert_eq!(focused, resting);
+        assert_ne!(selected.0, focused.0);
+        assert_ne!(selected.1, focused.1);
+        assert_ne!(selected.2, focused.2);
+        assert_eq!(to_color(selected.2), tokens.accent_ink);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_ghost_style_text_reads_in_every_enabled_state_on_frost() -> Result<()> {
+        // -- Exec & Check
+        for preferences in [
+            Preferences::default(),
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        ] {
+            let tokens = Tokens::new(Default::default(), preferences);
+            for state in [
+                ControlState::Resting,
+                ControlState::Hovered,
+                ControlState::Focused,
+                ControlState::Selected,
+                ControlState::Pressed,
+            ] {
+                let (fill, _, ink) = ghost_style(state, &tokens);
+                let ratio = to_color(ink).contrast_ratio(on_frost(fill, &tokens));
+                assert!(ratio >= MIN_TEXT_CONTRAST, "{state:?}: {ratio:.2}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_ghost_style_high_contrast_draws_the_edge() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::new(
+            Default::default(),
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        );
+
+        // -- Exec
+        let (_, edge, _) = ghost_style(ControlState::Resting, &tokens);
+
+        // -- Check
+        assert_eq!(edge, Some(to_rgba(tokens.fallbacks.edge)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_segment_style_chosen_is_a_mini_droplet_and_reads() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+
+        // -- Exec
+        let (fill, edge, ink) = segment_style(true, &tokens);
+        let (other, other_edge, other_ink) = segment_style(false, &tokens);
+
+        // -- Check
+        assert_eq!(to_color(fill), tokens.droplet.background);
+        assert!(edge.is_some());
+        assert_eq!(to_color(ink), tokens.accent_ink);
+        assert!(to_color(ink).contrast_ratio(on_frost(fill, &tokens)) >= MIN_TEXT_CONTRAST);
+        assert_eq!(other.a, 0.);
+        assert_eq!(other_edge, None);
+        assert_ne!(other_ink, ink);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_switch_style_on_fills_the_track_and_moves_the_knob() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let Toggle { width, height, .. } = tokens.controls.toggle;
+
+        // -- Exec
+        let (on, off) = (switch_style(true, &tokens), switch_style(false, &tokens));
+
+        // -- Check
+        // Two signals: the accent fill and where the knob is.
+        assert_eq!(to_color(on.track), tokens.accent);
+        assert_ne!(on.track, off.track);
+        assert!(on.knob_offset > off.knob_offset);
+        for style in [on, off] {
+            assert!(style.knob_offset >= 0.);
+            assert!(style.knob_offset + style.knob_size <= width);
+            assert!(style.knob_size < height);
+        }
+        // The track fits in a target.
+        assert!(height <= tokens.controls.target);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_switch_style_solid_preferences_draw_a_solid_knob() -> Result<()> {
+        // -- Exec & Check
+        assert!(switch_style(true, &Tokens::default()).knob.a < 1.);
+        for preferences in [
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        ] {
+            let tokens = Tokens::new(Default::default(), preferences);
+            assert_eq!(switch_style(true, &tokens).knob.a, 1.);
+        }
+
+        Ok(())
+    }
+}
+
+// endregion: --- Tests

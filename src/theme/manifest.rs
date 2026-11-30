@@ -20,9 +20,9 @@ use toml::{Table, Value};
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::meniscus::{
-    Caustic, Contrast, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass,
-    Glint, Gradient, Meniscus, Nub, Osd, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight,
-    Shadow, ShadowLayer, Sheen, Spacing,
+    Caustic, Contrast, Controls, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks,
+    FocusRing, Frost, Glass, Glint, Gradient, Meniscus, Nub, Osd, Palette, Paper, Pressed, Radii,
+    Refraction, Rim, RimLight, Segmented, Selection, Shadow, ShadowLayer, Sheen, Spacing, Toggle,
 };
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
@@ -118,6 +118,7 @@ pub fn validate(tokens: &Meniscus) -> Result<()> {
     validate_shadows(tokens)?;
     validate_droplet(&tokens.droplet)?;
     validate_scales(tokens)?;
+    validate_controls(&tokens.controls)?;
     validate_motion(&tokens.motion)
 }
 
@@ -141,6 +142,7 @@ impl Override for Meniscus {
             "fallback" => self.fallback.apply(key, value),
             "radii" => self.radii.apply(key, value),
             "spacing" => self.spacing.apply(key, value),
+            "controls" => self.controls.apply(key, value),
             "motion" => self.motion.apply(key, value),
             "contrast" => self.contrast.apply(key, value),
             _ => Err(Error::UnknownKey(key.to_owned())),
@@ -544,6 +546,77 @@ impl Override for Spacing {
                         })?;
                 }
                 "panel_padding" => self.panel_padding = length(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for Controls {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "target" => self.target = length(key, value)?,
+                "selection" => self.selection.apply(key, value)?,
+                "focus" => self.focus.apply(key, value)?,
+                "toggle" => self.toggle.apply(key, value)?,
+                "segmented" => self.segmented.apply(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for Selection {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "tint" => self.tint = solid_color(key, value)?,
+                "opacity" => self.opacity = opacity(key, value)?,
+                "border" => self.border = opacity(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for FocusRing {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "width" => self.width = length(key, value)?,
+                "gap" => self.gap = length(key, value)?,
+                "opacity" => self.opacity = opacity(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for Toggle {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "width" => self.width = length(key, value)?,
+                "height" => self.height = length(key, value)?,
+                "inset" => self.inset = length(key, value)?,
+                "off" => self.off = color(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Override for Segmented {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "padding" => self.padding = length(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             }
             Ok(())
@@ -1027,6 +1100,66 @@ fn validate_scales(tokens: &Meniscus) -> Result<()> {
         ("frost.menu_opacity", tokens.frost.menu_opacity),
         ("frost.popover_opacity", tokens.frost.popover_opacity),
     ])
+}
+
+fn validate_controls(controls: &Controls) -> Result<()> {
+    let Controls {
+        target,
+        selection,
+        focus,
+        toggle,
+        segmented,
+    } = *controls;
+    // Section 8: no target is under 28 px.
+    if target < 28. {
+        return Err(Error::BrokenRule {
+            key: "controls.target",
+            rule: "a target must be at least 28 px",
+        });
+    }
+    // Colour is never the only signal, so a selection shows its hug and its
+    // border, and keyboard focus shows a ring that stands off the control.
+    for (key, shown) in [
+        (
+            "controls.selection.opacity",
+            selection.opacity.percent() > 0,
+        ),
+        ("controls.selection.border", selection.border.percent() > 0),
+        ("controls.focus.opacity", focus.opacity.percent() > 0),
+        ("controls.focus.width", focus.width > 0.),
+        ("controls.focus.gap", focus.gap > 0.),
+    ] {
+        if !shown {
+            return Err(Error::BrokenRule {
+                key,
+                rule: "the signal must show, so it must be above 0",
+            });
+        }
+    }
+    // A toggle is a pill track that fits in a target, wider than it is tall
+    // so the knob has somewhere to go, and its knob fits inside it.
+    ordered([
+        ("controls.toggle.height", toggle.height),
+        ("controls.target", target),
+    ])?;
+    ordered([
+        ("controls.toggle.height", toggle.height),
+        ("controls.toggle.width", toggle.width),
+    ])?;
+    if toggle.inset * 2. >= toggle.height {
+        return Err(Error::BrokenRule {
+            key: "controls.toggle.inset",
+            rule: "the knob must fit in the track, so twice the inset must be under the height",
+        });
+    }
+    // A segment keeps the least target height inside the group's padding.
+    if segmented.padding * 2. >= target {
+        return Err(Error::BrokenRule {
+            key: "controls.segmented.padding",
+            rule: "a segment must fit in the group, so twice the padding must be under the target",
+        });
+    }
+    Ok(())
 }
 
 fn validate_motion(motion: &Motion) -> Result<()> {
@@ -1540,6 +1673,89 @@ mod tests {
             return Err("a glint outside the droplet should be invalid".into());
         };
         assert_eq!(key, "droplet.glint.x");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_overrides_the_control_tokens() -> Result<()> {
+        // -- Setup & Fixtures
+        let text = r##"
+            [controls]
+            target = 32
+            selection = { opacity = 90, border = 50 }
+            focus = { width = 3, gap = 2, opacity = 80 }
+            toggle = { width = 40, height = 24, inset = 3, off = "#00000033" }
+            segmented = { padding = 3 }
+        "##;
+
+        // -- Exec
+        let controls = parse(text)?.controls;
+
+        // -- Check
+        assert_eq!(controls.target, 32.);
+        assert_eq!(controls.selection.opacity.percent(), 90);
+        assert_eq!(controls.selection.border.percent(), 50);
+        assert_eq!(controls.selection.tint, Color::white());
+        assert_eq!((controls.focus.width, controls.focus.gap), (3., 2.),);
+        assert_eq!(controls.focus.opacity.percent(), 80);
+        assert_eq!(
+            (
+                controls.toggle.width,
+                controls.toggle.height,
+                controls.toggle.inset
+            ),
+            (40., 24., 3.),
+        );
+        assert_eq!(controls.toggle.off, Color::new(0, 0, 0, 0x33));
+        assert_eq!(controls.segmented.padding, 3.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_rejects_controls_that_break_sections_3_and_8() -> Result<()> {
+        // -- Exec & Check
+        for (text, key) in [
+            ("[controls]\ntarget = 24", "controls.target"),
+            ("[controls.focus]\ngap = 0", "controls.focus.gap"),
+            ("[controls.focus]\nopacity = 0", "controls.focus.opacity"),
+            (
+                "[controls.selection]\nborder = 0",
+                "controls.selection.border",
+            ),
+            ("[controls.toggle]\ninset = 10", "controls.toggle.inset"),
+            (
+                "[controls.segmented]\npadding = 14",
+                "controls.segmented.padding",
+            ),
+        ] {
+            let Err(Error::BrokenRule { key: path, .. }) = parse(text) else {
+                return Err(format!("{text} should break a rule").into());
+            };
+            assert_eq!(path, key);
+        }
+        for (text, keys) in [
+            (
+                "[controls.toggle]\nheight = 30",
+                ("controls.toggle.height", "controls.target"),
+            ),
+            (
+                "[controls.toggle]\nwidth = 10",
+                ("controls.toggle.height", "controls.toggle.width"),
+            ),
+        ] {
+            let Err(Error::OutOfOrder { lesser, greater }) = parse(text) else {
+                return Err(format!("{text} should be out of order").into());
+            };
+            assert_eq!((lesser, greater), keys);
+        }
+        // The accent ink cannot read on a hug of its own colour.
+        let Err(Error::Unreadable { tint, .. }) = parse("[controls.selection]\ntint = \"#1A5FB4\"")
+        else {
+            return Err("a selection tint in the accent ink should be unreadable".into());
+        };
+        assert_eq!(tint, "controls.selection.tint");
 
         Ok(())
     }

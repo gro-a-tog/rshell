@@ -1,12 +1,12 @@
 //! Settings pages and form state.
 
-use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
+use gpui_kit::{Context, Entity, IntoElement, Render, Role, Window, div, prelude::*, px};
 
 use super::ShellApp;
 use super::default_apps_page::DefaultAppsPage;
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
-use crate::theme::{ControlState, Tokens, materials};
+use crate::theme::{ControlState, Tokens, controls, materials};
 
 /// Settings panel surface.
 ///
@@ -198,19 +198,27 @@ impl SettingsPanel {
             })
             .map(ToString::to_string);
         let (_, _, secondary) = materials::frost_palette(tokens);
+        let on = state == Some(State::Active);
+        // The track shows on and off. Any other status stays in words.
+        let status = (!matches!(value, "On" | "Off")).then_some(value);
+        let faded = f32::from(tokens.meniscus().droplet.disabled.percent()) / 100.;
         div().flex().flex_col().gap_1().child(
-            materials::control("settings-night-light", tokens, if target.is_none() {
+            controls::ghost("settings-night-light", tokens, if target.is_none() {
                 ControlState::Disabled
-            } else if state == Some(State::Active) {
-                ControlState::Focused
             } else {
                 ControlState::Resting
             })
             .w_full()
-            .justify_between()
+            .gap_2()
+            .role(Role::Switch)
+            .aria_toggled(controls::toggled(on))
             .aria_label(format!("Night Light, {value}"))
-            .child("Night Light")
-            .child(value)
+            .child(div().flex_1().min_w(px(0.)).truncate().child("Night Light"))
+            .children(status.map(|status| div().text_color(secondary).child(status)))
+            .child(
+                controls::switch(on, tokens)
+                    .when(target.is_none(), |track| track.opacity(faded)),
+            )
             .when_some(target, |button, enabled| {
                 button.on_click(cx.listener(move |panel, _, _, cx| {
                     if panel.night_light_pending.is_some() {
@@ -278,7 +286,11 @@ impl Render for SettingsPanel {
             self.shell
                 .read(cx)
                 .surface_tokens(super::system_menu::NAMESPACE, None, window);
-        let (_, ink, secondary) = materials::frost_palette(&tokens);
+        let (_, _, secondary) = materials::frost_palette(&tokens);
+        // The menu clips its page, and the body clips what it scrolls. The
+        // panel keeps a focus ring's reach clear of both, so the ring of a
+        // control at an edge shows whole.
+        let ring = px(tokens.focus.width + tokens.focus.gap + 1.);
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
             panel.page = SettingsPage::Wallpaper;
@@ -306,44 +318,44 @@ impl Render for SettingsPanel {
 
         div()
             .size_full()
+            .px(ring)
+            .pt(ring)
             .flex()
             .flex_col()
             .gap_3()
             .child(
                 div()
+                    .id("settings-pages")
+                    .role(Role::TabList)
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(choice_button(
+                    .child(page_tab(
                         "page-wallpaper",
                         "Wallpaper",
                         self.page == SettingsPage::Wallpaper,
                         on_page_wallpaper,
-                        ink,
                         &tokens,
                     ))
-                    .child(choice_button(
+                    .child(page_tab(
                         "page-appearance",
                         "Appearance",
                         self.page == SettingsPage::Appearance,
                         on_page_appearance,
-                        ink,
                         &tokens,
                     ))
-                    .child(choice_button(
+                    .child(page_tab(
                         "page-shell",
                         "Shell",
                         self.page == SettingsPage::Shell,
                         on_page_shell,
-                        ink,
                         &tokens,
                     ))
-                    .child(choice_button(
+                    .child(page_tab(
                         "page-default-apps",
                         "Default Apps",
                         self.page == SettingsPage::DefaultApps,
                         on_page_default_apps,
-                        ink,
                         &tokens,
                     )),
             )
@@ -352,6 +364,9 @@ impl Render for SettingsPanel {
                     .id("settings-body")
                     .flex_1()
                     .min_h(px(0.0))
+                    .mx(-ring)
+                    .mt(-ring)
+                    .p(ring)
                     .overflow_y_scroll()
                     .child(body),
             )
@@ -488,15 +503,13 @@ impl SettingsPanel {
             .gap_3()
             .child(div().text_color(ink).text_size(px(12.0)).child("Fit:"))
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                controls::segmented("wallpaper-fit", tokens)
+                    .self_start()
                     .child(choice_button(
                         "fit-fill",
                         "Fill",
                         self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Fill,
                         on_fit_fill,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -504,7 +517,6 @@ impl SettingsPanel {
                         "Fit",
                         self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Fit,
                         on_fit_fit,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -512,7 +524,6 @@ impl SettingsPanel {
                         "Cover",
                         self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Cover,
                         on_fit_cover,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -520,7 +531,6 @@ impl SettingsPanel {
                         "Center",
                         self.wallpaper_fit == crate::services::wallpaper::WallpaperFit::Center,
                         on_fit_center,
-                        ink,
                         tokens,
                     )),
             )
@@ -534,8 +544,7 @@ impl SettingsPanel {
                 "Shuffle slideshow",
                 self.wallpaper_shuffle,
                 on_toggle_shuffle,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(
                 div()
@@ -572,14 +581,10 @@ impl SettingsPanel {
                             .w_full(),
                     )
                     .child(
-                        materials::control(
-                            "browse-slideshow",
-                            tokens,
-                            crate::theme::ControlState::Resting,
-                        )
-                        .self_start()
-                        .on_click(on_browse)
-                        .child("Browse"),
+                        controls::ghost("browse-slideshow", tokens, ControlState::Resting)
+                            .self_start()
+                            .on_click(on_browse)
+                            .child("Browse"),
                     )
                     .child(
                         div()
@@ -595,18 +600,14 @@ impl SettingsPanel {
                             .child("Apply Slideshow"),
                     )
                     .child(if slideshow_active {
-                        materials::control(
-                            "toggle-slideshow-pause",
-                            tokens,
-                            crate::theme::ControlState::Resting,
-                        )
-                        .self_start()
-                        .on_click(on_toggle_pause)
-                        .child(if slideshow_paused {
-                            "Resume Slideshow"
-                        } else {
-                            "Pause Slideshow"
-                        })
+                        controls::ghost("toggle-slideshow-pause", tokens, ControlState::Resting)
+                            .self_start()
+                            .on_click(on_toggle_pause)
+                            .child(if slideshow_paused {
+                                "Resume Slideshow"
+                            } else {
+                                "Pause Slideshow"
+                            })
                     } else {
                         div()
                             .id("slideshow-pause-unavailable")
@@ -665,29 +666,25 @@ impl SettingsPanel {
                 "Reduced transparency",
                 self.appearance.reduced_transparency,
                 on_toggle_reduced_transparency,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "High contrast",
                 self.appearance.high_contrast,
                 on_toggle_high_contrast,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Power saver",
                 self.appearance.power_saver,
                 on_toggle_power_saver,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Reduced motion",
                 self.appearance.reduced_motion,
                 on_toggle_reduced_motion,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Use wallpaper accent",
@@ -696,8 +693,7 @@ impl SettingsPanel {
                     panel.appearance.wallpaper_accent = !panel.appearance.wallpaper_accent;
                     cx.notify();
                 }),
-                ink,
-                secondary,
+                tokens,
             ))
             .child(
                 div()
@@ -742,7 +738,7 @@ impl SettingsPanel {
         };
         let label = tuning.label();
         let step = |id: &'static str, text: &'static str, name: &'static str, up: bool| {
-            materials::control(id, tokens, ControlState::Resting)
+            controls::ghost(id, tokens, ControlState::Resting)
                 .aria_label(format!("{name} {label}"))
                 .child(text)
                 .on_click(cx.listener(move |panel, _, _, cx| {
@@ -779,15 +775,16 @@ impl SettingsPanel {
                     .child(step(down_id, "−", "Decrease", false))
                     .child(step(up_id, "+", "Increase", true))
                     .child(
-                        materials::control(
+                        controls::ghost(
                             auto_id,
                             tokens,
                             if knob == Knob::Auto {
-                                ControlState::Focused
+                                ControlState::Selected
                             } else {
                                 ControlState::Resting
                             },
                         )
+                        .aria_selected(knob == Knob::Auto)
                         .aria_label(format!("{label} follows the theme"))
                         .child("Auto")
                         .on_click(cx.listener(move |panel, _, _, cx| {
@@ -862,14 +859,15 @@ impl SettingsPanel {
             panel.shell_settings.bar_output = None;
             cx.notify();
         });
-        let mut output_buttons = div().flex().gap_2().child(choice_button(
-            "bar-output-auto",
-            "Automatic",
-            self.shell_settings.bar_output.is_none(),
-            on_auto_output,
-            ink,
-            tokens,
-        ));
+        let mut output_buttons = controls::segmented("bar-output", tokens)
+            .self_start()
+            .child(choice_button(
+                "bar-output-auto",
+                "Automatic",
+                self.shell_settings.bar_output.is_none(),
+                on_auto_output,
+                tokens,
+            ));
         for output in output_names {
             let selected = self.shell_settings.bar_output.as_deref() == Some(output.as_str());
             let output_for_click = output.clone();
@@ -883,7 +881,6 @@ impl SettingsPanel {
                 &output,
                 selected,
                 on_output,
-                ink,
                 tokens,
             ));
         }
@@ -937,10 +934,10 @@ impl SettingsPanel {
                             .child(name.clone()),
                     )
                     .child(
-                        materials::control(
+                        controls::ghost(
                             format!("remove-dock-pin-{id}"),
                             tokens,
-                            crate::theme::ControlState::Resting,
+                            ControlState::Resting,
                         )
                         .aria_label(format!("Remove {name} from dock"))
                         .child("Remove")
@@ -1006,16 +1003,14 @@ impl SettingsPanel {
                     .child("Shell"),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                controls::segmented("clock-format", tokens)
+                    .self_start()
                     .child(choice_button(
                         "clock-24",
                         "24-hour",
                         self.shell_settings.clock_format
                             == crate::services::shell_config::ClockFormat::TwentyFourHour,
                         on_clock_24,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -1024,21 +1019,18 @@ impl SettingsPanel {
                         self.shell_settings.clock_format
                             == crate::services::shell_config::ClockFormat::TwelveHour,
                         on_clock_12,
-                        ink,
                         tokens,
                     )),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                controls::segmented("date-display", tokens)
+                    .self_start()
                     .child(choice_button(
                         "date-short",
                         "Short date",
                         self.shell_settings.date_display
                             == crate::services::shell_config::DateDisplay::Short,
                         on_date_short,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -1047,7 +1039,6 @@ impl SettingsPanel {
                         self.shell_settings.date_display
                             == crate::services::shell_config::DateDisplay::Long,
                         on_date_long,
-                        ink,
                         tokens,
                     ))
                     .child(choice_button(
@@ -1056,7 +1047,6 @@ impl SettingsPanel {
                         self.shell_settings.date_display
                             == crate::services::shell_config::DateDisplay::Hidden,
                         on_date_hidden,
-                        ink,
                         tokens,
                     )),
             )
@@ -1106,72 +1096,62 @@ impl SettingsPanel {
                 "Keyboard layout",
                 self.shell_settings.show_keyboard_layout,
                 on_toggle_keyboard_layout,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Volume",
                 self.shell_settings.show_volume,
                 on_toggle_volume,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Brightness",
                 self.shell_settings.show_brightness,
                 on_toggle_brightness,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Battery in system menu",
                 self.shell_settings.show_battery,
                 on_toggle_battery,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Always show battery on bar",
                 self.shell_settings.always_show_battery_on_bar,
                 on_toggle_always_show_battery,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Media",
                 self.shell_settings.show_media,
                 on_toggle_media,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "System tray",
                 self.shell_settings.show_tray,
                 on_toggle_tray,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Dock",
                 self.shell_settings.show_dock,
                 on_toggle_dock,
-                ink,
-                secondary,
+                tokens,
             ))
             .when(!self.shell.read(cx).shell_config.shell.dock_pins.is_empty(), |page| page.child(dock_pins))
             .child(toggle_row(
                 "Show Apps button",
                 self.shell_settings.show_launcher,
                 on_toggle_launcher,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Clipboard history (in memory only)",
                 self.shell_settings.clipboard_history,
                 on_toggle_clipboard_history,
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Weather for Lima (wttr.in)",
@@ -1180,8 +1160,7 @@ impl SettingsPanel {
                     panel.shell_settings.show_weather = !panel.shell_settings.show_weather;
                     cx.notify();
                 }),
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Show Caps Lock and Num Lock",
@@ -1190,8 +1169,7 @@ impl SettingsPanel {
                     panel.shell_settings.show_lock_keys = !panel.shell_settings.show_lock_keys;
                     cx.notify();
                 }),
-                ink,
-                secondary,
+                tokens,
             ))
             .child(toggle_row(
                 "Reveal dock at the bottom edge",
@@ -1200,8 +1178,7 @@ impl SettingsPanel {
                     panel.shell_settings.dock_edge_reveal = !panel.shell_settings.dock_edge_reveal;
                     cx.notify();
                 }),
-                ink,
-                secondary,
+                tokens,
             ))
             .child(self.night_light_row(tokens, cx))
             .child(
@@ -1314,55 +1291,46 @@ impl Tuning {
 
 // endregion: --- Tuning
 
-/// Render one on/off setting row.
+/// One on/off setting: a toggle that flips it.
 fn toggle_row(
     label: &str,
     value: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
-    ink: gpui_kit::Rgba,
-    secondary: gpui_kit::Rgba,
+    tokens: &Tokens,
 ) -> impl IntoElement {
-    div()
-        .id(format!("toggle-{label}"))
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_2()
-        .py_1()
-        .rounded(px(4.0))
-        .bg(rgba(0x00000000))
-        .text_color(ink)
-        .text_size(px(12.0))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(label.to_owned())
-        .child(
-            div()
-                .text_color(secondary)
-                .text_size(px(12.0))
-                .child(if value { "On" } else { "Off" }),
-        )
+    controls::toggle(format!("toggle-{label}"), label.to_owned(), value, tokens).on_click(on_click)
 }
 
-/// Render one choice button.
+/// One choice of a segmented control.
 fn choice_button(
     id: &str,
     label: &str,
     selected: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
-    ink: gpui_kit::Rgba,
-    tokens: &crate::theme::Tokens,
+    tokens: &Tokens,
 ) -> impl IntoElement {
-    materials::control(
+    controls::segment(id.to_owned(), label.to_owned(), selected, tokens).on_click(on_click)
+}
+
+/// One Settings page's tab. The page shown draws the selection hug.
+fn page_tab(
+    id: &str,
+    label: &str,
+    selected: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    tokens: &Tokens,
+) -> impl IntoElement {
+    controls::ghost(
         id.to_owned(),
         tokens,
         if selected {
-            crate::theme::ControlState::Focused
+            ControlState::Selected
         } else {
-            crate::theme::ControlState::Resting
+            ControlState::Resting
         },
     )
-    .text_color(ink)
+    .role(Role::Tab)
+    .aria_selected(selected)
     .on_click(on_click)
     .child(label.to_owned())
 }

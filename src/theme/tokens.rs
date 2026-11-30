@@ -9,7 +9,7 @@
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::contrast::{Backdrop, Surface};
-use crate::theme::meniscus::{Fallbacks, Meniscus, Palette, Radii, Spacing};
+use crate::theme::meniscus::{Controls, Fallbacks, Meniscus, Palette, Radii, Spacing};
 use crate::theme::motion::Motion;
 use crate::theme::preferences::Preferences;
 
@@ -43,12 +43,23 @@ pub enum MaterialType {
 }
 
 /// Interaction state of a control.
+///
+/// Each state has its own signal (section 5.1: colour is never the only
+/// one). `Focused` is where the keyboard is and nothing else: it draws the
+/// focus ring. `Selected` is the chosen row or tab: it draws the selection
+/// hug. A control that is on is a toggle, and a failure is danger ink with
+/// an icon, so neither is a state here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum ControlState {
     #[default]
     Resting,
     Hovered,
+
+    /// Keyboard focus.
     Focused,
+
+    /// The chosen one of a set, such as a list's selected row.
+    Selected,
     Pressed,
     Disabled,
 }
@@ -64,10 +75,33 @@ pub struct MaterialToken {
     pub text: Color,
 }
 
-/// Focus token: ring color.
+/// Focus token: the accent in use, and the ring keyboard focus draws.
 #[derive(Clone, Copy, Debug)]
 pub struct FocusToken {
+    /// The accent in use, for an input's focused border.
     pub color: Color,
+
+    /// The ring's colour: the accent at the ring's opacity.
+    pub ring: Color,
+
+    /// The ring's width in px.
+    pub width: f32,
+
+    /// The gap between a control and its ring in px.
+    pub gap: f32,
+}
+
+/// The selection hug, resolved: what a selected row or tab draws.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectionToken {
+    /// The hug's fill, raised until `text` reads on it over frost.
+    pub fill: Color,
+
+    /// The hug's border, the accent at the token's opacity.
+    pub border: Color,
+
+    /// The label's ink, the accent ink. The label is bold.
+    pub text: Color,
 }
 
 /// The tint opacities the translucent materials are drawn at, after the
@@ -92,6 +126,7 @@ pub struct Tokens {
     pub droplet: MaterialToken,
     pub frost: MaterialToken,
     pub focus: FocusToken,
+    pub selection: SelectionToken,
     pub fallbacks: Fallbacks,
 
     /// The designed colours. Inks never change; materials rise to meet them.
@@ -118,6 +153,9 @@ pub struct Tokens {
     /// The radii, with the least concentric radius the user chose.
     pub radii: Radii,
     pub spacing: Spacing,
+
+    /// The sizes of the control shapes.
+    pub controls: Controls,
     pub motion: Motion,
     preferences: Preferences,
     meniscus: Meniscus,
@@ -141,16 +179,20 @@ pub struct Translucent {
 // region:    --- ControlState
 
 impl ControlState {
-    /// The states a control is drawn in with readable text. A disabled
-    /// control's text is muted on purpose, and WCAG exempts it.
+    /// The states a control is drawn in with its material's own text. A
+    /// disabled control's text is muted on purpose, and WCAG exempts it. A
+    /// selected control draws the hug and the accent ink instead, which
+    /// [`translucents`] checks on its own.
     pub const ENABLED: [Self; 4] = [Self::Resting, Self::Hovered, Self::Focused, Self::Pressed];
 
     /// A control's fill in this state, from its resting fill. Hovering
     /// lightens it with a trace of the accent, focus washes it with the
-    /// accent, pressing darkens it, and disabling fades it toward white.
+    /// accent, pressing darkens it, and disabling fades it toward white. A
+    /// selection keeps the resting fill here, because its fill is the hug in
+    /// [`Tokens::selection`], which does not depend on the material.
     pub fn fill(self, resting: Color, accent: Color) -> Color {
         match self {
-            Self::Resting => resting,
+            Self::Resting | Self::Selected => resting,
             Self::Hovered => resting.mix(Color::white(), 0.10).mix(accent, 0.04),
             Self::Focused => resting.mix(accent, 0.10),
             Self::Pressed => resting.mix(Color::black(), 0.10),
@@ -239,6 +281,7 @@ impl Tokens {
             fallback,
             mut radii,
             spacing,
+            controls,
             motion,
             ..
         } = meniscus;
@@ -255,10 +298,24 @@ impl Tokens {
         // becomes its solid fallback, still lifted by its tint if its inks
         // need it. Power saving keeps the tint and only drops the blur.
         let solid = preferences.reduced_transparency || preferences.high_contrast;
-        let [ambient, utility, frost_material] = translucents(&meniscus, preferences);
+        let [ambient, utility, frost_material, mut hug] = translucents(&meniscus, preferences);
         let (ambient_fill, glass_opacity) = ambient.resolve(solid, backdrop, accent);
         let (utility_fill, _) = utility.resolve(solid, backdrop, accent);
         let (frost_fill, frost_opacity) = frost_material.resolve(solid, backdrop, accent);
+        // A selection hug is drawn on frost, so the frost over the backdrop
+        // is what shows through it. Its tint rises until the accent ink in
+        // use reads, and it turns solid with the frost under it.
+        hug.inks = vec![accent_ink];
+        let on_frost = Backdrop {
+            darkest: frost_fill.over(backdrop.darkest),
+            lightest: frost_fill.over(backdrop.lightest),
+        };
+        let (hug_fill, _) = hug.resolve(false, on_frost, accent);
+        let hug_fill = if solid {
+            hug_fill.over(frost_fill)
+        } else {
+            hug_fill
+        };
         // A see-through pane carries no text of its own, so the contrast rule
         // leaves its tint alone, but it never takes more tint than frost. It
         // turns solid with frost.
@@ -311,7 +368,17 @@ impl Tokens {
                 border_width: 1.,
                 text: colors.ink,
             },
-            focus: FocusToken { color: accent },
+            focus: FocusToken {
+                color: accent,
+                ring: accent.with_opacity(controls.focus.opacity),
+                width: controls.focus.width,
+                gap: controls.focus.gap,
+            },
+            selection: SelectionToken {
+                fill: hug_fill,
+                border: accent.with_opacity(controls.selection.border),
+                text: accent_ink,
+            },
             fallbacks: fallback,
             colors,
             accent,
@@ -324,6 +391,7 @@ impl Tokens {
             },
             radii,
             spacing,
+            controls,
             motion,
             preferences,
             meniscus,
@@ -344,14 +412,15 @@ impl Default for Tokens {
 
 // region:    --- Translucent
 
-/// The translucent materials, ambient glass, utility glass, and frost, with
-/// their floors under `preferences`.
-pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Translucent; 3] {
+/// The translucent materials, ambient glass, utility glass, frost, and the
+/// selection hug, with their floors under `preferences`.
+pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Translucent; 4] {
     let Meniscus {
         colors,
         glass,
         frost,
         fallback,
+        controls,
         ..
     } = *meniscus;
     let glass_floor = preferences.glass_opacity.unwrap_or(glass.opacity);
@@ -381,6 +450,15 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             // The OSD pill writes a failure on frost in danger ink.
             inks: vec![colors.ink, colors.ink_2, colors.danger],
             states: &[ControlState::Resting],
+        },
+        // A selected label is bold accent ink on the hug.
+        Translucent {
+            key: "controls.selection.tint",
+            tint: controls.selection.tint,
+            fallback: fallback.frost,
+            floor: controls.selection.opacity,
+            inks: vec![colors.accent_ink],
+            states: &[ControlState::Selected],
         },
     ]
 }
@@ -811,6 +889,99 @@ mod tests {
 
         // -- Check
         assert!(tokens.paper.text.contrast_ratio(tokens.paper.background) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_default_selection_is_the_hug_and_its_ink_reads_on_frost() -> Result<()> {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        // Section 6.3, study 5: white 82%, an accent border at 38%, and the
+        // accent ink.
+        let SelectionToken { fill, border, text } = tokens.selection;
+        assert_eq!(fill, Color::white().with_opacity(Opacity::from_percent(82)));
+        assert_eq!(
+            border,
+            tokens.accent.with_opacity(Opacity::from_percent(38))
+        );
+        assert_eq!(text, tokens.accent_ink);
+        for behind in [Color::black(), Color::white()] {
+            let shown = fill.over(tokens.frost.background.over(behind));
+            assert!(text.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_set_wallpaper_accent_keeps_the_selection_ink_readable() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut tokens = Tokens::default();
+
+        // -- Exec & Check
+        for accent in [
+            Color::from_rgb(250, 240, 20),
+            Color::from_rgb(200, 100, 50),
+            Color::from_rgb(20, 20, 30),
+        ] {
+            tokens.set_wallpaper_accent(Some(accent));
+            let SelectionToken { fill, border, text } = tokens.selection;
+            assert_eq!(text, tokens.accent_ink);
+            assert_eq!(
+                Color {
+                    alpha: 255,
+                    ..border
+                },
+                accent
+            );
+            for behind in [Color::black(), Color::white()] {
+                let shown = fill.over(tokens.frost.background.over(behind));
+                assert!(text.contrast_ratio(shown) >= MIN_TEXT_CONTRAST, "{accent}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_set_preferences_solid_frost_draws_a_solid_selection() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut tokens = Tokens::default();
+        assert!(tokens.selection.fill.alpha < 255);
+
+        // -- Exec
+        tokens.set_preferences(Preferences {
+            reduced_transparency: true,
+            ..Preferences::default()
+        });
+
+        // -- Check
+        assert_eq!(tokens.selection.fill.alpha, 255);
+        assert_ne!(tokens.selection.fill, tokens.frost.background);
+        assert!(tokens.selection.text.contrast_ratio(tokens.selection.fill) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_default_focus_ring_is_the_accent_at_60_with_a_gap() -> Result<()> {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        // Section 8: a 2 px accent ring at 60% with a 3 px gap.
+        let FocusToken {
+            color,
+            ring,
+            width,
+            gap,
+        } = tokens.focus;
+        assert_eq!(color, tokens.accent);
+        assert_eq!(ring, tokens.accent.with_opacity(Opacity::from_percent(60)));
+        assert_eq!((width, gap), (2., 3.));
 
         Ok(())
     }
