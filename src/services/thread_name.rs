@@ -23,6 +23,7 @@ thread_names! {
     CLIPBOARD = "rshell-clipboard";
     COMMAND_SOCKET = "rshell-command-socket";
     DEFAULT_APPS = "rshell-default-apps";
+    FILE_CHOOSER = "rshell-file-chooser";
     HYPRLAND_COMMANDS = "rshell-hypr-commands";
     HYPRLAND_EVENTS = "rshell-hypr-events";
     HYPRLAND_SURFACES = "rshell-hypr-surfaces";

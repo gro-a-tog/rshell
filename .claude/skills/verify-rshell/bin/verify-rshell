@@ -286,6 +286,7 @@ cmd_launch() {
     record RSV_RENDER_NODE "$render_node"
     ln -s "$bin" "$run_dir/scratch/bin/rshell"
     ln -s "$skill_dir/bin/sni-fixture" "$run_dir/scratch/bin/sni-fixture"
+    ln -s "$skill_dir/bin/portal-fixture" "$run_dir/scratch/bin/portal-fixture"
     write_configs
 
     base_env

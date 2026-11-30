@@ -19,6 +19,7 @@ use crate::services::app_launcher::{LauncherCommand, LauncherResult};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::default_apps::Category;
 use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
+use crate::services::file_chooser;
 use crate::services::hyprland::{Blur, OutputSurfaces, SurfaceLayout};
 use crate::services::output_router::Area;
 use crate::services::shell_config::{ClockFormat, ConfigResult, Knob};
@@ -2013,6 +2014,154 @@ fn test_app_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
             assert!(!row.enabled, "{row:?}");
             assert!(row.choices.is_empty(), "{row:?}");
         }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_browse_sends_one_request_and_the_chosen_folder_fills_the_field(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-browse");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        let portal = file_chooser::fake::FakeBackend::default().with_reply(
+            file_chooser::RESPONSE_CHOSEN,
+            &["file:///srv/wall%20papers"],
+        );
+        let worker = connect_folder_chooser(&mut menu, &panel, portal.clone());
+        let folder = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| panel.read(cx).slideshow_folder(cx))
+        };
+        assert_eq!(folder(&mut menu), "");
+        scroll_to_control(&mut menu, "browse-slideshow")?;
+
+        // -- Exec
+        // The chooser is open after the first click, so the second one asks
+        // for no second chooser.
+        click_control(&mut menu, "browse-slideshow")?;
+        click_control(&mut menu, "browse-slideshow")?;
+        worker.answer_requests()?;
+        menu.run_until_parked();
+
+        // -- Check
+        assert_eq!(portal.titles(), ["Select slideshow folder"]);
+        assert_eq!(folder(&mut menu), "/srv/wall papers");
+        assert_eq!(sync_osd(&mut menu, &shell)?, None);
+
+        // -- Exec & Check
+        // A cancelled chooser keeps the folder, and Browse asks again.
+        let portal = portal.with_reply(file_chooser::RESPONSE_CANCELLED, &[]);
+        click_control(&mut menu, "browse-slideshow")?;
+        worker.answer_requests()?;
+        menu.run_until_parked();
+        assert_eq!(portal.titles().len(), 2);
+        assert_eq!(folder(&mut menu), "/srv/wall papers");
+        assert_eq!(sync_osd(&mut menu, &shell)?, None);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_browse_without_a_portal_tells_the_person_to_type_the_path(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-browse-failed");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        let portal =
+            file_chooser::fake::FakeBackend::default().with_failure(file_chooser::fake::NO_PORTAL);
+        let worker = connect_folder_chooser(&mut menu, &panel, portal.clone());
+        scroll_to_control(&mut menu, "browse-slideshow")?;
+
+        // -- Exec
+        click_control(&mut menu, "browse-slideshow")?;
+        worker.answer_requests()?;
+        menu.run_until_parked();
+        let pill = sync_osd(&mut menu, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Check
+        let drawn = osd::drawn(pill, &mut menu)?;
+        assert_eq!(
+            drawn.text,
+            "Couldn't open the folder chooser, so type the path instead"
+        );
+        assert!(drawn.failure, "a failure is drawn in the danger tone");
+        // The raw error is in Diagnostics, once, and nothing else changed.
+        let failures = menu.read(|cx| shell.read(cx).diagnostics_report().failures);
+        let raw: Vec<_> = failures
+            .iter()
+            .filter(|failure| failure.message.to_string() == file_chooser::fake::NO_PORTAL)
+            .collect();
+        assert_eq!(raw.len(), 1, "{failures:?}");
+        assert_eq!(raw[0].action, "Choose a folder");
+        menu.read(|cx| {
+            assert_eq!(panel.read(cx).slideshow_folder(cx), "");
+            assert!(shell.read(cx).settings_entity.is_some());
+            assert!(shell.read(cx).system_menu_window.is_some());
+        });
+
+        // -- Exec & Check
+        // Browse still asks the next time it is clicked.
+        click_control(&mut menu, "browse-slideshow")?;
+        worker.answer_requests()?;
+        assert_eq!(portal.titles().len(), 2);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_browse_offline_shell_starts_no_worker_and_shows_the_sentence(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-browse-offline");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        scroll_to_control(&mut menu, "browse-slideshow")?;
+
+        // -- Exec
+        // No worker is connected, so only the panel itself could reach a
+        // session bus.
+        click_control(&mut menu, "browse-slideshow")?;
+        let pill = sync_osd(&mut menu, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Check
+        assert_eq!(
+            osd::drawn(pill, &mut menu)?.text,
+            "Couldn't open the folder chooser, so type the path instead"
+        );
+        let failures = menu.read(|cx| shell.read(cx).diagnostics_report().failures);
+        assert!(
+            failures.iter().any(|failure| {
+                failure.message.to_string() == "The folder chooser is unavailable offline"
+            }),
+            "{failures:?}"
+        );
+        assert_eq!(menu.read(|cx| panel.read(cx).slideshow_folder(cx)), "");
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -4066,6 +4215,36 @@ fn default_app_row(rows: &[Row], category: Category) -> Result<&Row> {
         .iter()
         .find(|row| row.category == category)
         .ok_or("Should list the category")?)
+}
+
+/// Turns the wheel over the middle of the window until the control drawn
+/// with this id is there, or the page ends.
+fn scroll_to_control(cx: &mut gpui_kit::VisualTestContext, id: &'static str) -> Result<()> {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(id)
+        .ok_or_else(|| format!("Should draw the control {id}"))?;
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let middle = gpui_kit::point(viewport.width / 2., viewport.height / 2.);
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: middle,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), middle.y - bounds.center().y)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    Ok(())
+}
+
+/// Gives Settings a hand-run folder chooser on `portal` in place of the
+/// desktop portal's worker.
+fn connect_folder_chooser(
+    cx: &mut TestAppContext,
+    panel: &Entity<super::settings::SettingsPanel>,
+    portal: file_chooser::fake::FakeBackend,
+) -> file_chooser::fake::ManualWorker {
+    let (worker, channels) = file_chooser::fake::ManualWorker::new(portal);
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.connect_folder_chooser(channels, cx)));
+    worker
 }
 
 /// A frost panel window with nothing inside.

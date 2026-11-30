@@ -3,11 +3,12 @@
 use gpui_kit::{
     Context, Entity, Focusable, IntoElement, Render, Role, Window, div, prelude::*, px,
 };
-use log::warn;
+use log::{error, warn};
 
 use super::ShellApp;
 use super::default_apps_page::DefaultAppsPage;
 use super::mishap::Mishap;
+use crate::services::file_chooser::{self, Choice};
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
 use crate::theme::{ControlState, Tokens, controls, materials};
@@ -61,6 +62,13 @@ pub(super) struct SettingsPanel {
     /// is in Diagnostics and the log.
     night_light_mishap: Option<Mishap>,
     pending_browse_path: Option<String>,
+
+    /// The folder chooser's queue. `None` until Browse first asks for a
+    /// folder, and after the worker stops.
+    folder_chooser: Option<std::sync::mpsc::SyncSender<file_chooser::Request>>,
+
+    /// Whether the chooser is open. Browse opens no second one over it.
+    choosing_folder: bool,
     pending_bar_output: Option<String>,
 
     /// The Default Apps page, which owns its own state and worker.
@@ -156,6 +164,8 @@ impl SettingsPanel {
             night_light_pending: None,
             night_light_mishap,
             pending_browse_path: None,
+            folder_chooser: None,
+            choosing_folder: false,
             pending_bar_output: None,
             default_apps,
             scroll: gpui_kit::ScrollHandle::new(),
@@ -484,6 +494,105 @@ fn report_night_light(
     mishap
 }
 
+// region:    --- Browse
+
+impl SettingsPanel {
+    /// Ask the desktop portal for the slideshow folder, on the chooser's
+    /// worker. GPUI's own prompt would make the panel the chooser's parent,
+    /// which no layer surface can be.
+    fn browse_slideshow_folder(&mut self, cx: &mut Context<Self>) {
+        if self.choosing_folder {
+            return;
+        }
+        if self.folder_chooser.is_none() {
+            if self.shell.read(cx).offline_mode {
+                let offline = crate::Error::custom("The folder chooser is unavailable offline");
+                return self.fail_browse(offline, cx);
+            }
+            match file_chooser::watch() {
+                Ok(worker) => self.connect_folder_chooser(worker, cx),
+                Err(error) => {
+                    error!("could not start the folder chooser worker: {error}");
+                    return self.fail_browse(crate::Error::from(error), cx);
+                }
+            }
+        }
+        let request = file_chooser::Request {
+            title: "Select slideshow folder".to_owned(),
+        };
+        let sent = self
+            .folder_chooser
+            .as_ref()
+            .is_some_and(|chooser| chooser.try_send(request).is_ok());
+        if sent {
+            self.choosing_folder = true;
+        } else {
+            self.folder_chooser = None;
+            self.fail_browse(crate::Error::custom("The folder chooser stopped"), cx);
+        }
+    }
+
+    /// Use `worker` for every folder request, and apply its answers as they
+    /// arrive.
+    pub(super) fn connect_folder_chooser(
+        &mut self,
+        (requests, answers): (
+            std::sync::mpsc::SyncSender<file_chooser::Request>,
+            async_channel::Receiver<file_chooser::Answer>,
+        ),
+        cx: &mut Context<Self>,
+    ) {
+        self.folder_chooser = Some(requests);
+        cx.spawn(async move |panel, cx| {
+            while let Ok(answer) = answers.recv().await {
+                let applied = panel.update(cx, |panel, cx| panel.apply_folder_choice(answer, cx));
+                if applied.is_err() {
+                    return;
+                }
+            }
+            let _ = panel.update(cx, |panel, _| {
+                panel.folder_chooser = None;
+                panel.choosing_folder = false;
+            });
+        })
+        .detach();
+    }
+
+    /// Fill the slideshow folder field with the chosen folder. A cancelled
+    /// chooser changes nothing.
+    fn apply_folder_choice(&mut self, answer: file_chooser::Answer, cx: &mut Context<Self>) {
+        self.choosing_folder = false;
+        match answer {
+            Ok(Choice::Folder(path)) => {
+                self.pending_browse_path = Some(path.to_string_lossy().into_owned());
+                cx.notify();
+            }
+            Ok(Choice::Cancelled) => {}
+            Err(failure) => self.fail_browse(failure, cx),
+        }
+    }
+
+    /// The text in the slideshow folder field.
+    #[cfg(test)]
+    pub(super) fn slideshow_folder(&self, cx: &gpui_kit::App) -> String {
+        self.slideshow_folder_state.read(cx).value().to_string()
+    }
+
+    /// Tell the person to type the path, and pass the raw error on to
+    /// Diagnostics and the log.
+    fn fail_browse(&mut self, detail: impl Into<crate::Failure>, cx: &mut Context<Self>) {
+        let detail = detail.into();
+        self.shell.update(cx, |shell, cx| {
+            shell
+                .osd
+                .fail(Mishap::ChooseFolder, detail, &mut shell.failure_history);
+            cx.notify();
+        });
+    }
+}
+
+// endregion: --- Browse
+
 impl SettingsPanel {
     /// The Wallpaper page. It owns the wallpaper path, folder, and interval.
     fn wallpaper_page(
@@ -494,27 +603,7 @@ impl SettingsPanel {
     ) -> impl IntoElement {
         let (_, ink, secondary) = materials::frost_palette(tokens);
 
-        let on_browse = {
-            cx.listener(move |_, _, _, cx| {
-                let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Select slideshow folder".into()),
-                });
-                cx.spawn(async move |weak, cx| {
-                    if let Ok(Ok(Some(paths))) = rx.await
-                        && let Some(path) = paths.first()
-                    {
-                        let _ = weak.update(cx, |panel, cx| {
-                            panel.pending_browse_path = Some(path.to_string_lossy().to_string());
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            })
-        };
+        let on_browse = cx.listener(|panel, _, _, cx| panel.browse_slideshow_folder(cx));
 
         let on_apply_static = {
             let shell = self.shell.clone();

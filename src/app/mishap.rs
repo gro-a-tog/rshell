@@ -29,6 +29,10 @@ pub(crate) enum Mishap {
 
     /// Night Light cannot run in this session.
     NightLightUnavailable,
+
+    /// The folder chooser could not ask for a folder, so its sentence names
+    /// the way that is left: the path field beside Browse.
+    ChooseFolder,
     Settings,
     DockFavorites,
     KeyboardLayout,
@@ -65,6 +69,7 @@ impl Mishap {
             Self::NightLightUnavailable => {
                 "Night Light needs Gammastep installed as a systemd user service"
             }
+            Self::ChooseFolder => "Couldn't open the folder chooser, so type the path instead",
             Self::Settings => "Couldn't apply the settings",
             Self::DockFavorites => "Couldn't save the dock favorites",
             Self::KeyboardLayout => "Couldn't switch the keyboard layout",
@@ -92,6 +97,7 @@ impl Mishap {
             Self::NightLight { on: true } => "Turn on Night Light",
             Self::NightLight { on: false } => "Turn off Night Light",
             Self::NightLightUnavailable => "Read Night Light status",
+            Self::ChooseFolder => "Choose a folder",
             Self::Settings => "Apply shell settings",
             Self::DockFavorites => "Save dock favorites",
             Self::KeyboardLayout => "Switch keyboard layout",
@@ -142,6 +148,7 @@ mod tests {
             Mishap::NightLight { on: true },
             Mishap::NightLight { on: false },
             Mishap::NightLightUnavailable,
+            Mishap::ChooseFolder,
             Mishap::Settings,
             Mishap::DockFavorites,
             Mishap::KeyboardLayout,
