@@ -56,11 +56,20 @@ fn system_font(alias: &str) -> Option<String> {
     (output.status.success() && !family.is_empty()).then_some(family)
 }
 
-fn load_emoji_fallback(text_system: &gpui_kit::TextSystem, installed: &[String]) -> bool {
-    if installed.iter().any(|family| family == "Noto Color Emoji") {
+/// Whether the emoji fallback family can be used: it is installed, or
+/// `font_file` holds it and was loaded.
+fn load_emoji_fallback(
+    text_system: &gpui_kit::TextSystem,
+    installed: &[String],
+    font_file: Option<&std::path::Path>,
+) -> bool {
+    if installed
+        .iter()
+        .any(|family| family == theme::materials::EMOJI_FONT_FAMILY)
+    {
         return true;
     }
-    let Some(path) = std::env::var_os("RSHELL_EMOJI_FONT") else {
+    let Some(path) = font_file else {
         return false;
     };
     let result = std::fs::read(path)
@@ -307,7 +316,12 @@ fn main() {
                             let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
                             let mono_font = system_font("monospace");
                             let installed = text_system.all_font_names();
-                            let emoji = load_emoji_fallback(&text_system, &installed);
+                            let font_file = std::env::var_os("RSHELL_EMOJI_FONT");
+                            let emoji = load_emoji_fallback(
+                                &text_system,
+                                &installed,
+                                font_file.as_deref().map(std::path::Path::new),
+                            );
                             (ui_font, mono_font, installed, emoji, chrono::Local::now())
                         })
                         .await;

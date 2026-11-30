@@ -995,6 +995,48 @@ fn test_app_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
     });
 }
 
+#[gpui_kit::test]
+fn test_app_ui_font_lists_emoji_fallback_once_font_is_available(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let fallbacks = |cx: &mut TestAppContext| cx.update(|cx| materials::ui_font(cx).fallbacks);
+        assert_eq!(fallbacks(cx), None);
+
+        // -- Exec
+        cx.update(|cx| cx.set_global(materials::EmojiFallback));
+
+        // -- Check
+        let listed = fallbacks(cx).ok_or("Should list a font fallback")?;
+        assert_eq!(listed.fallback_list(), ["Noto Color Emoji"]);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        let text_system = cx.update(|cx| std::sync::Arc::clone(cx.text_system()));
+        let installed = ["Noto Color Emoji".to_owned()];
+        let missing = scenario_path("no-emoji-font");
+
+        // -- Exec & Check
+        assert!(crate::load_emoji_fallback(&text_system, &installed, None));
+        assert!(!crate::load_emoji_fallback(&text_system, &[], None));
+        assert!(!crate::load_emoji_fallback(
+            &text_system,
+            &[],
+            Some(&missing)
+        ));
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.
