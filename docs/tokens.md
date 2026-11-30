@@ -25,6 +25,7 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | Duration | whole milliseconds, 1 to 10000 | `260` |
 | Curve | `[x1, y1, x2, y2]` of a CSS `cubic-bezier`, with both x values from 0 to 1 | `[0.33, 1.0, 0.68, 1.0]` |
 | Spring | `{ omega = ..., damping = ... }`, with omega 0 or more and damping above 0 | `{ omega = 13.0, damping = 5.5 }` |
+| Switch | `true` or `false` | `false` |
 
 ### Keys
 
@@ -40,7 +41,7 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[radii]` | `chip`, `button`, `field`, `group`, `container`, `minimum` |
 | `[spacing]` | `scale` (eight growing steps), `panel_padding` |
 | `[motion]` | `micro`, `small`, `medium`, `large`, `hero`, `reduced`, `ease_in_out`, `ease_out`, `overshoot`, `overshoot_soft`, `press_spring`, `tooltip_delay`, `popover = { open, close, seed, trigger_spring, page_blob_opacity, page_fade_end }`, `drag = { slide, settle, spring }`, `dock = { reveal_delay, hide_delay, enter_timeout }`, `marquee = { pause, speed }` |
-| `[contrast]` | `darkest`, `lightest`: the range of colours that can show through translucent surfaces |
+| `[contrast]` | `darkest`, `lightest`: the range of colours assumed behind a translucent surface where rshell cannot know them. `measure_wallpaper`: a switch, on unless set to `false`, that checks a surface with only the wallpaper behind it against the wallpaper's colours instead |
 
 A `shadow` is `{ key = { sigma, y, color }, contact = { sigma, y, color } }`, and the pressed droplet's `shadow` is one `{ sigma, y, color }` layer.
 
@@ -61,6 +62,8 @@ container = 16
 # surfaces need less tint for their text to read.
 [contrast]
 darkest = "#303030"
+# The default. false checks every surface against darkest and lightest.
+measure_wallpaper = true
 
 [motion]
 medium = 240
@@ -69,11 +72,36 @@ popover = { open = 400 }
 
 ## How contrast raises the tint
 
-Text keeps its designed colour: `#4B5052` and `#6E7274` on glass, `#2E3436` and `#656769` on frost. Each translucent surface starts at its opacity floor and rises one percent at a time until every ink on it reaches 4.5:1 over the darkest and the lightest backdrop. Controls are checked resting, hovered, focused, and pressed. With the built-in tokens over a black backdrop, glass rises from 52% to 99% and frost from 54% to 93%.
+Text keeps its designed colour: `#4B5052` and `#6E7274` on glass, `#2E3436` and `#656769` on frost. Each translucent surface starts at its opacity floor and rises one percent at a time until every ink on it reaches 4.5:1 over the darkest and the lightest colour that can be behind it. Controls are checked resting, hovered, focused, and pressed. With the built-in tokens and the assumed backdrop of black to white, glass rises from 52% to 99% and frost from 54% to 93%. Over wallpaper that rshell has measured, the tint can stop lower, as the next section describes.
 
 With reduced transparency or high contrast on, each surface is its solid fallback instead. If an ink does not read on that fill, the surface's tint is laid over it until the ink reads. Solid glass `#ECEEF2` gets this treatment, because `#6E7274` reads on it at only 4.18:1.
 
 The pane of workspace miniatures shown while you drag a window keeps thinner frost, `frost.see_through_opacity` (20%), so the window you drag shows through it. Its labels and window titles sit on frost raised like any other, and the pane turns solid with frost.
+
+## Which backdrop a surface is checked against
+
+rshell draws the wallpaper itself. Where it can prove that only the wallpaper is behind a surface, it checks the surface against the wallpaper's colours there, and the tint rises only as far as they need. Everywhere else, and for every surface when `measure_wallpaper` is `false`, it assumes `darkest` to `lightest`.
+
+The proof holds while no window on a visible workspace and no drawn layer surface below the surface touches its rectangle, grown by the reach of the compositor's blur. The blur mixes in pixels from that far away, so a window beside the bar counts too.
+
+- The reach is `3·(size+1)·(2^passes − 1) + 2·2^passes` px, from Hyprland's `decoration:blur:size` and `decoration:blur:passes`. That is 31 px at Hyprland's defaults (size 8, one pass) and 0 with blur off.
+- With `decoration:blur:xray` on, the blur mixes in only the wallpaper, so only what lies under the surface's own rectangle counts. Turn it on to keep the bar translucent while tiled windows sit right below it.
+- The wallpaper's colours are the least and the greatest red, green, and blue of every pixel in the grown rectangle, widened by the blur's `contrast`, `brightness`, `vibrancy`, and `noise`. Nothing is averaged, so one dark pixel counts in full.
+
+rshell also assumes `darkest` to `lightest` when it cannot know what is behind a surface: the compositor has not reported the surface yet, rshell's wallpaper surface does not cover the output or another program's wallpaper is mapped there, `decoration:blur:variant` is not 0 or a blur option cannot be read, the wallpaper image does not cover the area (the letterbox of Fit, a small Center image, no wallpaper), or a wallpaper pixel there is not opaque.
+
+rshell reads where the compositor has settled its windows every 250 ms and after every compositor event, and fades between the two backdrops over `motion.medium`, or over `motion.reduced` under reduced motion. The tint can lag while the compositor animates a window across a surface, or for up to 250 ms plus the fade after a window moves.
+
+Glass thins only over light wallpaper, because `#6E7274` reads at only about 4.65:1 on the opaque glass tint. Frost's inks have more room. With Hyprland's default blur, the bar and a panel measure:
+
+| Wallpaper behind the surface | Glass | Frost |
+|---|---|---|
+| Dark, `#060A18` to `#181D2C` | 99% | 93% |
+| Mid tone, teal `#1F6F8B` | 98% | 90% |
+| Pale, `#F2F1EB` to `#FFFFFA` | 85% | 54%, its floor |
+| White | 52%, its floor | 54%, its floor |
+
+The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
 
 ## `shell.json` appearance settings
 
@@ -83,7 +111,7 @@ The pane of workspace miniatures shown while you drag a window keeps thinner fro
 | `frost_opacity` | `"auto"` or a whole percent from 0 to 100 | `"auto"` |
 | `min_corner_radius` | `"auto"` or whole px from 0 to 14 | `"auto"` |
 
-`"auto"` follows the token: `glass.opacity`, `frost.popover_opacity`, or `radii.minimum`. The opacity settings are minimums. Contrast raises them as far as the text needs and never lowers them, so a low setting can have no visible effect. `min_corner_radius` is the smallest radius a corner inside a panel takes. Panels keep 16 px of padding, so their contents take this minimum.
+`"auto"` follows the token: `glass.opacity`, `frost.popover_opacity`, or `radii.minimum`. The opacity settings are minimums. Contrast raises them as far as the text needs and never lowers them, so a low setting can have no visible effect. Settings > Appearance shows the result under each one: the opacity the bar is drawn at on its output, and the opacity the Settings panel itself is drawn at. `min_corner_radius` is the smallest radius a corner inside a panel takes. Panels keep 16 px of padding, so their contents take this minimum.
 
 ```json
 {
