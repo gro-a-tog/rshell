@@ -9,4 +9,5 @@ disallowed-methods = [
     { path = "std::io::stderr", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
     { path = "std::io::stdout", reason = "log runtime diagnostics with log::error!, warn!, info! or debug!" },
     { path = "std::thread::spawn", reason = "it panics when the OS refuses a thread: name the thread with std::thread::Builder and return the io::Error from std::thread::Builder::spawn" },
+    { path = "std::thread::Scope::spawn", reason = "it panics when the OS refuses a thread: name the thread with std::thread::Builder and return the io::Error from std::thread::Builder::spawn_scoped" },
 ]
