@@ -10,6 +10,7 @@ use zbus::interface;
 use zbus::zvariant::Value;
 
 use crate::Result;
+use crate::services::bus_name::{self, Claim};
 use crate::services::tray_dock_state::TrayItemIdentity;
 
 /// Bus name prefix used by StatusNotifierItem services.
@@ -255,7 +256,9 @@ fn read_pixmap(properties: &HashMap<String, OwnedValue>, key: &str) -> Option<(u
 pub struct StatusNotifier {
     conn: Connection,
     registry: Registry,
-    owns_service: bool,
+
+    /// The bus name the watcher service asked for.
+    bus_name: String,
 }
 
 impl StatusNotifier {
@@ -263,6 +266,10 @@ impl StatusNotifier {
     ///
     /// The shell passes [`WATCHER_BUS_NAME`]. Session-bus tests pass a name of
     /// their own, so tests that run in parallel never compete for one name.
+    ///
+    /// When another program owns `bus_name`, the watcher waits for it: see
+    /// [`Self::claim`]. It serves [`WATCHER_PATH`] from the start, so
+    /// applications that register when the name changes owner reach it.
     pub fn register(bus_name: &str) -> zbus::Result<Self> {
         let conn = zbus::blocking::connection::Builder::session()?
             .method_timeout(std::time::Duration::from_millis(750))
@@ -272,11 +279,11 @@ impl StatusNotifier {
             registry: registry.clone(),
         };
         conn.object_server().at(WATCHER_PATH, interface)?;
-        let owns_service = crate::services::bus_name::claim(&conn, bus_name).is_ok();
+        bus_name::claim(&conn, bus_name)?;
         let notifier = Self {
             conn,
             registry,
-            owns_service,
+            bus_name: bus_name.to_owned(),
         };
         notifier.scan_items();
         Ok(notifier)
@@ -340,9 +347,9 @@ impl StatusNotifier {
             .collect()
     }
 
-    /// Whether the watcher service owns its bus name.
-    pub fn owns_service(&self) -> bool {
-        self.owns_service
+    /// Whether the watcher service owns its bus name, or still waits for it.
+    pub fn claim(&self) -> zbus::Result<Claim> {
+        bus_name::claim(&self.conn, &self.bus_name)
     }
 
     pub fn menu(&self, identity: &TrayItemIdentity, parent: i32) -> Result<Vec<MenuItem>> {
@@ -695,7 +702,7 @@ mod dbus_tests {
         let watcher = StatusNotifier::register(&watcher_name)?;
 
         // -- Check
-        assert!(watcher.owns_service(), "watcher should own its bus name");
+        assert_eq!(watcher.claim()?, Claim::Owned);
 
         // The item registered after the watcher started, so scan again.
         watcher.scan_items();
@@ -764,29 +771,118 @@ mod dbus_tests {
         let watcher_name = unique_watcher_name("second_watcher");
         let first = StatusNotifier::register(&watcher_name)?;
         let client = zbus::blocking::Connection::session()?;
-        let bus = zbus::blocking::Proxy::new(
-            &client,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )?;
-        let owner = || bus.call::<_, _, String>("GetNameOwner", &(watcher_name.as_str(),));
+        let owner = || name_owner(&client, &watcher_name);
         let first_owner = owner()?;
 
         // -- Exec
         // A second shell starts beside the first, as a test mode does, and
         // then exits.
         let second = StatusNotifier::register(&watcher_name)?;
-        let second_owns = second.owns_service();
-        let owner_beside_second = owner();
+        let second_claim = second.claim()?;
+        let owner_beside_second = owner()?;
         drop(second);
-        let owner_after_second = owner();
+        let owner_after_second = owner()?;
 
         // -- Check
-        assert!(first.owns_service());
-        assert_eq!(owner_beside_second?, first_owner);
-        assert_eq!(owner_after_second?, first_owner);
-        assert!(!second_owns, "Should refuse the name to the second watcher");
+        assert_eq!(
+            second_claim,
+            Claim::Waiting,
+            "Should make the second watcher wait for the name"
+        );
+        assert_eq!(first.claim()?, Claim::Owned);
+        assert_eq!(owner_beside_second, first_owner);
+        assert_eq!(owner_after_second, first_owner);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_register_waiting_watcher_takes_the_name_when_the_owner_exits()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let watcher_name = unique_watcher_name("waiting_watcher");
+        let first = StatusNotifier::register(&watcher_name)?;
+        let first_owner = first
+            .conn
+            .unique_name()
+            .ok_or("Should have a unique name on the bus")?
+            .to_string();
+        // The new shell starts while the old one still owns the name.
+        let worker = TrayWorker::spawn_with(watcher_name.clone())?;
+        let beside_first = worker.result_rx.recv_timeout(Duration::from_secs(5))?;
+        let client = zbus::blocking::Connection::session()?;
+        let owner_beside_first = name_owner(&client, &watcher_name)?;
+
+        // -- Exec
+        // The old shell exits.
+        drop(first);
+        let after_first = loop {
+            match worker.result_rx.recv_timeout(Duration::from_secs(2))? {
+                TrayResult::Items(_) => {}
+                result => break result,
+            }
+        };
+
+        // -- Check
+        assert!(
+            matches!(beside_first, TrayResult::Watcher(Claim::Waiting)),
+            "Should wait for the name: {beside_first:?}"
+        );
+        assert_eq!(owner_beside_first, first_owner);
+        assert!(
+            matches!(after_first, TrayResult::Watcher(Claim::Owned)),
+            "Should own the name: {after_first:?}"
+        );
+        assert_ne!(name_owner(&client, &watcher_name)?, first_owner);
+
+        // It now acts as the watcher: an app that registers with the name
+        // reaches it and is shown.
+        let app = zbus::blocking::connection::Builder::session()?
+            .serve_at(
+                ITEM_PATH,
+                FixtureItem {
+                    id: "after".to_owned(),
+                    category: "ApplicationStatus".to_owned(),
+                    title: "After Tray".to_owned(),
+                    status: "Active".to_owned(),
+                    icon_name: String::new(),
+                    activate_calls: Arc::new(AtomicUsize::new(0)),
+                },
+            )?
+            .build()?;
+        register_by_path(&app, &watcher_name)?;
+        wait_until_shown(&worker, &unique_identity(&app)?)?;
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_status_notifier_register_takes_the_name_from_an_owner_that_allows_it()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let watcher_name = unique_watcher_name("replaceable_owner");
+        let replaceable = zbus::blocking::Connection::session()?;
+        replaceable.request_name_with_flags(
+            watcher_name.as_str(),
+            zbus::fdo::RequestNameFlags::AllowReplacement | zbus::fdo::RequestNameFlags::DoNotQueue,
+        )?;
+        let client = zbus::blocking::Connection::session()?;
+        let replaceable_owner = name_owner(&client, &watcher_name)?;
+
+        // -- Exec
+        let watcher = StatusNotifier::register(&watcher_name)?;
+        let owner_beside_watcher = name_owner(&client, &watcher_name)?;
+
+        // -- Check
+        let watcher_owner = watcher
+            .conn
+            .unique_name()
+            .ok_or("Should have a unique name on the bus")?;
+        assert_eq!(watcher.claim()?, Claim::Owned);
+        assert_ne!(owner_beside_watcher, replaceable_owner);
+        assert_eq!(owner_beside_watcher, watcher_owner.as_str());
 
         Ok(())
     }
@@ -800,7 +896,7 @@ mod dbus_tests {
         let worker = TrayWorker::spawn_with(watcher_name.clone())?;
         assert!(matches!(
             worker.result_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(TrayResult::Registered { owns_service: true })
+            Ok(TrayResult::Watcher(Claim::Owned))
         ));
         let item_name = format!("org.kde.StatusNotifierItem-{}-2", std::process::id());
         let activate_calls = Arc::new(AtomicUsize::new(0));
@@ -882,7 +978,7 @@ mod dbus_tests {
         let worker = TrayWorker::spawn_with(watcher_name.clone())?;
         assert!(matches!(
             worker.result_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(TrayResult::Registered { owns_service: true })
+            Ok(TrayResult::Watcher(Claim::Owned))
         ));
 
         let slow_app = ScanHold::start(&worker, &watcher_name)?;
@@ -942,7 +1038,7 @@ mod dbus_tests {
         let worker = TrayWorker::spawn_with(watcher_name.clone())?;
         assert!(matches!(
             worker.result_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(TrayResult::Registered { owns_service: true })
+            Ok(TrayResult::Watcher(Claim::Owned))
         ));
         let slow_app = ScanHold::start(&worker, &watcher_name)?;
 
@@ -1125,6 +1221,17 @@ mod dbus_tests {
                 Err(error) => return Err(format!("Should show {identity:?}: {error}").into()),
             }
         }
+    }
+
+    /// The unique name of the connection that owns `watcher_name`.
+    fn name_owner(client: &zbus::blocking::Connection, watcher_name: &str) -> Result<String> {
+        let bus = zbus::blocking::Proxy::new(
+            client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        Ok(bus.call("GetNameOwner", &(watcher_name,))?)
     }
 
     /// A watcher bus name that no other test or process on the bus uses.

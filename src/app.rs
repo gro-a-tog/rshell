@@ -676,9 +676,11 @@ impl ShellApp {
                             coord,
                         ) {
                             Ok(server) => {
-                                *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                    crate::services::diagnostics::RuntimeStatus::Ready;
-                                if let Err(error) = server.run_scheduler(rx) {
+                                let scheduled = server.run_scheduler(rx, |claim| {
+                                    *status.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        claim.into();
+                                });
+                                if let Err(error) = scheduled {
                                     error!("notification scheduler failed: {error}");
                                 }
                             }
@@ -837,19 +839,9 @@ impl ShellApp {
                     if let Some(worker) = &shell.tray_worker {
                         while let Ok(result) = worker.result_rx.try_recv() {
                             match result {
-                                crate::services::tray_worker::TrayResult::Registered {
-                                    owns_service,
-                                } => {
-                                    shell.tray_status = if owns_service {
-                                        crate::services::diagnostics::RuntimeStatus::Ready
-                                    } else {
-                                        crate::services::diagnostics::RuntimeStatus::Unavailable(
-                                            crate::Error::custom(
-                                                "another StatusNotifierWatcher owns the bus name",
-                                            )
-                                            .into(),
-                                        )
-                                    };
+                                crate::services::tray_worker::TrayResult::Watcher(claim) => {
+                                    shell.tray_status = claim.into();
+                                    cx.notify();
                                 }
                                 crate::services::tray_worker::TrayResult::RegistrationFailed(error) => {
                                     shell.tray_status = crate::services::diagnostics::RuntimeStatus::Unavailable(error);
@@ -2316,44 +2308,15 @@ impl ShellApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let notification_feature = match notification_status {
-            crate::services::diagnostics::RuntimeStatus::Pending => FeatureReport::new(
-                "Notifications",
-                Availability::Pending,
-                format!("Starting; {tracked} tracked, {unread} unread"),
-            ),
-            crate::services::diagnostics::RuntimeStatus::Ready => FeatureReport::new(
-                "Notifications",
-                Availability::Ready,
-                format!("{tracked} tracked, {unread} unread"),
-            ),
-            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => FeatureReport::new(
-                "Notifications",
-                Availability::Unavailable,
-                reason.to_string(),
-            ),
-        };
+        let notification_feature =
+            FeatureReport::from_notification_status(&notification_status, tracked, unread);
         features.push(
             failed_to_start(Worker::Notifications, "Notifications").unwrap_or(notification_feature),
         );
 
         if self.shell_config.shell.show_tray {
             let visible_trays = self.tray_dock.trays().filter(|entry| entry.visible).count();
-            let tray_feature = match &self.tray_status {
-                crate::services::diagnostics::RuntimeStatus::Pending => FeatureReport::new(
-                    "System tray",
-                    Availability::Pending,
-                    "Registering the StatusNotifierWatcher",
-                ),
-                crate::services::diagnostics::RuntimeStatus::Ready => FeatureReport::new(
-                    "System tray",
-                    Availability::Ready,
-                    format!("{visible_trays} visible items"),
-                ),
-                crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
-                    FeatureReport::new("System tray", Availability::Unavailable, reason.to_string())
-                }
-            };
+            let tray_feature = FeatureReport::from_tray_status(&self.tray_status, visible_trays);
             features.push(failed_to_start(Worker::Tray, "System tray").unwrap_or(tray_feature));
         } else {
             features.push(FeatureReport::new(
