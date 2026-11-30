@@ -327,7 +327,7 @@ impl Render for ClipboardHistoryView {
                     row.hover(move |style| style.bg(hover_background))
                 })
                 .on_click(on_copy)
-                .child(preview.clone());
+                .child(div().min_w(px(0.)).truncate().child(preview.clone()));
             list = list.child(controls::focus_ring(row, tokens.inset_radius(), &tokens));
         }
 
@@ -350,7 +350,11 @@ impl Render for ClipboardHistoryView {
                 div()
                     .text_color(secondary)
                     .text_size(px(11.0))
-                    .child(format!("{} entries • {}", entries.len(), status.label())),
+                    .child(format!(
+                        "{} • {}",
+                        entry_count(entries.len()),
+                        status.label()
+                    )),
             )
             .child(
                 div().text_color(secondary).text_size(px(11.0)).child(
@@ -378,6 +382,19 @@ impl Render for ClipboardHistoryView {
     }
 }
 
+// region:    --- Support
+
+/// How many entries the history holds, in words: "1 entry", "3 entries".
+pub(in crate::ui) fn entry_count(count: usize) -> String {
+    if count == 1 {
+        "1 entry".to_owned()
+    } else {
+        format!("{count} entries")
+    }
+}
+
+// endregion: --- Support
+
 // region:    --- Tests
 
 #[cfg(test)]
@@ -385,6 +402,16 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_ui_clipboard_entry_count_one_entry_is_singular() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(entry_count(0), "0 entries");
+        assert_eq!(entry_count(1), "1 entry");
+        assert_eq!(entry_count(2), "2 entries");
+
+        Ok(())
+    }
 
     #[test]
     fn test_ui_clipboard_clipboard_key_from_key_normalizes() -> Result<()> {
