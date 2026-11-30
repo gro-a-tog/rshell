@@ -21,8 +21,8 @@ use toml::{Table, Value};
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::meniscus::{
     Caustic, Contrast, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass,
-    Glint, Gradient, Meniscus, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight, Shadow,
-    ShadowLayer, Sheen, Spacing,
+    Glint, Gradient, Meniscus, Osd, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight,
+    Shadow, ShadowLayer, Sheen, Spacing,
 };
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
@@ -136,6 +136,7 @@ impl Override for Meniscus {
             "paper" => self.paper.apply(key, value),
             "frost" => self.frost.apply(key, value),
             "dark_frost" => self.dark_frost.apply(key, value),
+            "osd" => self.osd.apply(key, value),
             "droplet" => self.droplet.apply(key, value),
             "fallback" => self.fallback.apply(key, value),
             "radii" => self.radii.apply(key, value),
@@ -486,6 +487,23 @@ impl Override for Radii {
                 "group" => &mut self.group,
                 "container" => &mut self.container,
                 "minimum" => &mut self.minimum,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            };
+            *slot = length(key, value)?;
+            Ok(())
+        })
+    }
+}
+
+impl Override for Osd {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            let slot = match name {
+                "height" => &mut self.height,
+                "gap" => &mut self.gap,
+                "padding" => &mut self.padding,
+                "icon_gap" => &mut self.icon_gap,
+                "max_width" => &mut self.max_width,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             };
             *slot = length(key, value)?;
@@ -975,6 +993,11 @@ fn validate_scales(tokens: &Meniscus) -> Result<()> {
             rule: "the steps must grow",
         });
     }
+    // A pill is at least as wide as it is tall, or its ends would overlap.
+    ordered([
+        ("osd.height", tokens.osd.height),
+        ("osd.max_width", tokens.osd.max_width),
+    ])?;
     // A see-through pane is thinner than any frost surface.
     ordered([
         (
@@ -1256,6 +1279,26 @@ mod tests {
         assert_eq!(tokens.colors.ink, built_in.colors.ink);
         assert_eq!(tokens.paper, built_in.paper);
         assert_eq!(tokens.spacing, built_in.spacing);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_osd_overrides_the_pill_and_keeps_it_a_pill() -> Result<()> {
+        // -- Exec
+        let tokens = parse("[osd]\nheight = 32\ngap = 6")?;
+
+        // -- Check
+        assert_eq!(tokens.osd.height, 32.);
+        assert_eq!(tokens.osd.gap, 6.);
+        assert_eq!(tokens.osd.padding, Meniscus::default().osd.padding);
+        // A pill narrower than it is tall is not a pill.
+        let Err(Error::OutOfOrder { lesser, greater }) =
+            parse("[osd]\nheight = 64\nmax_width = 48")
+        else {
+            return Err("a pill taller than it is wide should be rejected".into());
+        };
+        assert_eq!((lesser, greater), ("osd.height", "osd.max_width"));
 
         Ok(())
     }

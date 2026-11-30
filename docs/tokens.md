@@ -36,6 +36,7 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[paper]` | `edge`, `shadow` |
 | `[frost]` | `tint`, `menu_opacity`, `popover_opacity`, `see_through_opacity`, `rim = { light, dark }`, `shadow` |
 | `[dark_frost]` | `tint`, `opacity`, `rim = { light, dark }` |
+| `[osd]` | `height`, `gap`, `padding`, `icon_gap`, `max_width`: the OSD pill under the bar. Its radius is half its height, and `max_width` is at least `height` |
 | `[droplet]` | `body`, `underlay`, `gradient = { top, bottom }`, `hover_gradient = { top, bottom }`, `wash`, `tone_wash`, `hover_wash_scale`, `sheen = { inset, opacity, hover }`, `glint = { x, y, opacity, rotation, hover_scale }`, `caustic = { offset, width, opacity }`, `rim_light = { width, top, bottom, hairline }`, `refraction = { inset, opacity }`, `shadow`, `pressed = { width, height, wash_scale, glint_x, glint_y, shadow }`, `disabled`, `sizes = { large, medium, small, pill_min_width }`, `label = { size, icon, gap, spinner, spinner_stroke }` |
 | `[fallback]` | `glass`, `utility`, `frost`, `edge`: the solid fills for reduced transparency and high contrast |
 | `[radii]` | `chip`, `button`, `field`, `group`, `container`, `minimum` |

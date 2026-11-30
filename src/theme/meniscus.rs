@@ -27,6 +27,7 @@ pub struct Meniscus {
     pub paper: Paper,
     pub frost: Frost,
     pub dark_frost: DarkFrost,
+    pub osd: Osd,
     pub droplet: Droplet,
     pub fallback: Fallbacks,
     pub radii: Radii,
@@ -193,6 +194,29 @@ pub struct DarkFrost {
 
     /// Rim: white 18% plus black 35%.
     pub rim: Rim,
+}
+
+/// The on-screen display, a single-line frost pill under the bar. Its corner
+/// radius is half its height (§3), and its material is frost. §7.1
+/// *(new, rshell)*
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Osd {
+    /// The pill's height, 40.
+    pub height: f32,
+
+    /// The space between the bar and the pill, 8, a spacing step. The
+    /// notification card hangs as far under the bar.
+    pub gap: f32,
+
+    /// The padding at each end of the pill, 18, a spacing step.
+    pub padding: f32,
+
+    /// The space between the icon and the text, 8, a spacing step.
+    pub icon_gap: f32,
+
+    /// The widest the pill grows before its text ends in an ellipsis, 480.
+    pub max_width: f32,
 }
 
 /// The droplet, the one main action. §4
@@ -560,6 +584,18 @@ impl Default for DarkFrost {
                 light: white(18),
                 dark: black(35),
             },
+        }
+    }
+}
+
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            height: 40.,
+            gap: 8.,
+            padding: 18.,
+            icon_gap: 8.,
+            max_width: 480.,
         }
     }
 }
