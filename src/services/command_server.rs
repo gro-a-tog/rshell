@@ -16,9 +16,11 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 pub type DispatchRequest = (String, std::sync::mpsc::Sender<String>);
@@ -200,16 +202,63 @@ fn lock_for_bind(path: &Path) -> io::Result<Option<OwnedFd>> {
     }
 }
 
+/// The file of a bound socket: its path, and the device and inode that tell
+/// whether the path still leads to that socket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SocketFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl SocketFile {
+    /// The file at `path`, which a socket was just bound to.
+    fn new(path: PathBuf) -> io::Result<Self> {
+        let meta = std::fs::symlink_metadata(&path)?;
+        Ok(Self {
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    /// Removes the file, unless a different file has replaced it at its path.
+    fn remove(&self) {
+        if let Ok(meta) = std::fs::symlink_metadata(&self.path)
+            && meta.dev() == self.dev
+            && meta.ino() == self.ino
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The socket file of the server that [`CommandServer::bind_when_free`]
+/// bound, while that server lives. [`remove_served_socket`] reads it.
+static SERVED: Mutex<Option<SocketFile>> = Mutex::new(None);
+
+fn served() -> MutexGuard<'static, Option<SocketFile>> {
+    SERVED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes the socket file of the server that
+/// [`CommandServer::bind_when_free`] bound, if that server still lives.
+///
+/// A server removes its socket file when it is dropped. This is for an exit
+/// that drops nothing: rshell ends at once when it loses its display. The
+/// next shell replaces a stale socket file at once, so a file that cannot be
+/// removed is left without a report. A shell that only waits for the socket
+/// bound none, and removes none.
+pub fn remove_served_socket() {
+    if let Some(socket) = served().take() {
+        socket.remove();
+    }
+}
+
 /// A command server that listens on a Unix socket.
 pub struct CommandServer {
     listener: UnixListener,
-    socket_path: PathBuf,
-
-    #[cfg(unix)]
-    socket_dev: u64,
-
-    #[cfg(unix)]
-    socket_ino: u64,
+    socket: SocketFile,
 }
 
 impl CommandServer {
@@ -234,10 +283,20 @@ impl CommandServer {
     /// and made again.
     pub fn bind_when_free(shutdown: &Receiver<()>) -> crate::Result<Option<Self>> {
         let path = socket_path();
-        retry_bind(
+        let server = retry_bind(
             || Self::try_bind_at(path.clone()),
             |timeout| shutdown_requested(shutdown, timeout),
-        )
+        )?;
+        if let Some(server) = &server {
+            server.record_served();
+        }
+        Ok(server)
+    }
+
+    /// Records this server's socket file for [`remove_served_socket`], until
+    /// the server is dropped.
+    fn record_served(&self) {
+        *served() = Some(self.socket.clone());
     }
 
     /// Binds a server at `path`. Fails with `AddrInUse` when another server
@@ -278,7 +337,6 @@ impl CommandServer {
                         "runtime directory has overly permissive permissions",
                     ));
                 }
-                use std::os::unix::fs::MetadataExt;
                 if meta.uid() != uid {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -303,19 +361,9 @@ impl CommandServer {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         listener.set_nonblocking(true)?;
-        #[cfg(unix)]
-        let (dev, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            let meta = std::fs::symlink_metadata(&path)?;
-            (meta.dev(), meta.ino())
-        };
         Ok(Some(Self {
             listener,
-            socket_path: path,
-            #[cfg(unix)]
-            socket_dev: dev,
-            #[cfg(unix)]
-            socket_ino: ino,
+            socket: SocketFile::new(path)?,
         }))
     }
 
@@ -600,20 +648,10 @@ impl AcceptRetry {
 
 impl Drop for CommandServer {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = std::fs::symlink_metadata(&self.socket_path)
-                && meta.dev() == self.socket_dev
-                && meta.ino() == self.socket_ino
-            {
-                let _ = std::fs::remove_file(&self.socket_path);
-            }
-            // Otherwise, a different file replaced it; leave it alone.
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = cleanup_socket(&self.socket_path);
+        self.socket.remove();
+        let mut served = served();
+        if served.as_ref() == Some(&self.socket) {
+            *served = None;
         }
     }
 }
@@ -641,7 +679,7 @@ mod tests {
     use super::*;
     use crate::services::test_log;
     use std::collections::VecDeque;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Barrier};
@@ -1376,6 +1414,42 @@ mod tests {
     }
 
     #[test]
+    fn test_services_command_server_remove_served_socket_removes_only_the_served_socket()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // Only this test touches the record of the served socket.
+        let dir = private_dir("served")?;
+        let sock = dir.join("rshell.sock");
+
+        // -- Exec
+        // The shell serves a socket and exits without dropping the server.
+        let server = CommandServer::bind_at(sock.clone())?;
+        server.record_served();
+        remove_served_socket();
+        let removed = !sock.exists();
+        let forgotten = served().is_none();
+        drop(server);
+        // A server that was dropped is forgotten, so the socket that another
+        // server bound at the same path afterwards stays.
+        let first = CommandServer::bind_at(sock.clone())?;
+        first.record_served();
+        drop(first);
+        let other = CommandServer::bind_at(sock.clone())?;
+        remove_served_socket();
+        let kept = sock.exists();
+
+        // -- Check
+        assert!(removed, "Should remove the served socket's file");
+        assert!(forgotten, "Should forget the socket it removed");
+        assert!(kept, "Should leave another server's socket alone");
+
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_services_command_server_lock_for_bind_one_holder_at_a_time() -> Result<()> {
         // -- Setup & Fixtures
         let dir = private_dir("lock")?;
@@ -1568,7 +1642,7 @@ mod tests {
         }
         if let Ok(at_path) = std::fs::symlink_metadata(path) {
             outcome.path_leads_to_a_bound_socket = servers.iter().any(|server| {
-                (server.socket_dev, server.socket_ino) == (at_path.dev(), at_path.ino())
+                (server.socket.dev, server.socket.ino) == (at_path.dev(), at_path.ino())
             });
         }
         Ok(outcome)
