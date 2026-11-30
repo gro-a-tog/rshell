@@ -7,6 +7,8 @@ use crate::theme::{CubicBezier, DragMotion};
 use gpui_kit::RenderImage;
 use std::{sync::Arc, time::Instant};
 
+/// The layer-shell namespace of the workspace drag pane.
+const NAMESPACE: &str = "rshell-workspace-drag";
 const PANE_HEIGHT_RATIO: f32 = 0.20;
 const CARD_ASPECT_RATIO: f32 = 1.6;
 const GAP: f32 = 10.;
@@ -154,7 +156,7 @@ impl ShellApp {
             focus: false,
             window_background: WindowBackgroundAppearance::Transparent,
             kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                namespace: "rshell-workspace-drag".to_owned(),
+                namespace: NAMESPACE.to_owned(),
                 layer: layer_shell::Layer::Overlay,
                 anchor: layer_shell::Anchor::TOP,
                 exclusive_zone: Some(px(-1.)),
@@ -619,7 +621,7 @@ struct DragStrip {
 impl Render for DragStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
-        let tokens = shell.tokens();
+        let tokens = &shell.surface_tokens(NAMESPACE, None, window);
         let state = shell.state();
         let (tint, ink, secondary) = materials::frost_palette(tokens);
         let progress = if tokens.preferences().reduced_motion {

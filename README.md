@@ -76,6 +76,8 @@ dbus-run-session -- cargo test --locked --offline -- --ignored
 
 `~/.config/rshell/tokens.toml` overrides any Meniscus token, and the `appearance` section of `shell.json` holds the glass and frost opacity floors and the smallest corner radius. [docs/tokens.md](docs/tokens.md) lists every key.
 
+Glass and frost are only as opaque as their text needs to read at 4.5:1. Where only the wallpaper is behind the bar or a panel, rshell checks the text against the wallpaper's colors there, so the surface is thinner over a light wallpaper until a window moves under it or within the reach of Hyprland's blur. Turn on Hyprland's `decoration:blur:xray` to keep the bar translucent while tiled windows sit right below it, and to let the panels that open under the bar thin too. `measure_wallpaper = false` under `[contrast]` in `tokens.toml` turns the measuring off.
+
 ## Optional integrations
 
 - **Night Light** requires the `gammastep.service` systemd user unit. If the unit is missing, rshell still runs and the toggle shows **Unavailable**. Configure the schedule and color temperature outside rshell. The toggle starts or stops the service for the current session. Home Manager can start it again at the next login.

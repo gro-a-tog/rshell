@@ -5,6 +5,8 @@ use crate::theme::DockMotion;
 use gpui_kit::assets::IconName;
 use std::time::Instant;
 
+/// The layer-shell namespace of the dock.
+const NAMESPACE: &str = "rshell-dock";
 const TILE_WIDTH: u32 = 44;
 const DOCK_HEIGHT: f32 = 60.;
 const DOCK_BOTTOM: f32 = 12.;
@@ -119,7 +121,7 @@ impl ShellApp {
                 namespace: if surface == Surface::Edge {
                     "rshell-dock-edge"
                 } else {
-                    "rshell-dock"
+                    NAMESPACE
                 }
                 .to_owned(),
                 layer: layer_shell::Layer::Top,
@@ -213,7 +215,7 @@ impl Render for Dock {
         let shell = self.shell.read(cx);
         let edge_reveal = shell.shell_config.shell.dock_edge_reveal;
         let bottom = if edge_reveal { 0. } else { DOCK_BOTTOM };
-        let tokens = shell.tokens().clone();
+        let tokens = shell.surface_tokens(NAMESPACE, None, window);
         materials::set_frost_backdrop(window, &tokens);
         let show_launcher = shell.shell_config.shell.show_launcher;
         let entries: Vec<_> = shell

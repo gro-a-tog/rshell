@@ -42,6 +42,57 @@ impl OutputRoute {
     }
 }
 
+/// A rectangle on an output, in logical px from the output's top-left corner.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Area {
+    pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Whether the two rectangles share at least one pixel.
+    pub const fn intersects(&self, other: &Area) -> bool {
+        self.width > 0
+            && self.height > 0
+            && other.width > 0
+            && other.height > 0
+            && self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+
+    /// This rectangle with `margin` px added on every side.
+    pub const fn grown(self, margin: i32) -> Area {
+        Area::new(
+            self.x - margin,
+            self.y - margin,
+            self.width + 2 * margin,
+            self.height + 2 * margin,
+        )
+    }
+
+    /// The part of this rectangle on an output of `size` px, or `None` when
+    /// no part of it is.
+    pub fn clipped(self, size: [i32; 2]) -> Option<Area> {
+        let (left, top) = (self.x.max(0), self.y.max(0));
+        let right = (self.x + self.width).min(size[0]);
+        let bottom = (self.y + self.height).min(size[1]);
+        (right > left && bottom > top).then(|| Area::new(left, top, right - left, bottom - top))
+    }
+}
+
 /// Selects the output that should carry an output-bound surface.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OutputRouter {
@@ -143,6 +194,33 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_services_output_router_area_intersects_needs_a_shared_pixel() -> Result<()> {
+        // -- Setup & Fixtures
+        let bar = Area::new(0, 0, 1280, 36);
+
+        // -- Exec & Check
+        assert!(bar.intersects(&Area::new(100, 20, 300, 200)));
+        // A window that starts on the row below the bar only touches it.
+        assert!(!bar.intersects(&Area::new(0, 36, 1280, 684)));
+        assert!(!bar.intersects(&Area::new(100, 10, 0, 10)));
+        assert!(bar.grown(8).intersects(&Area::new(0, 36, 1280, 684)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_output_router_area_clipped_keeps_the_part_on_the_output() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            Area::new(0, 0, 1280, 36).grown(20).clipped([1280, 720]),
+            Some(Area::new(0, 0, 1280, 56))
+        );
+        assert_eq!(Area::new(1300, 0, 50, 50).clipped([1280, 720]), None);
+
+        Ok(())
+    }
 
     #[test]
     fn test_services_output_router_select_stays_on_current_output_until_removed_or_overridden()

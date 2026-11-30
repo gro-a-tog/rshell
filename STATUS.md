@@ -20,6 +20,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 | Top bar and outputs | `IMPLEMENTED_OFFLINE` | The layer-shell bar, preferred output, logical width, hotplug fallback, wallpaper-surface reconciliation, and compositor reconnect cleanup have focused coverage. | Confirm placement, focus behavior, and hotplug on the owner desktop. |
 | Settings | `IMPLEMENTED_OFFLINE` | Wallpaper, Appearance, Shell, and Default Apps pages are separate. Config updates are validated, saved atomically, applied to runtime state, and reflected in the panel. Default Apps reads and changes the user's application defaults on its own worker. | Apply each page in the owner session and confirm the visible result. Change one default app and open a matching file. |
 | Wallpaper | `IMPLEMENTED_OFFLINE` | Static and slideshow modes support fit, deterministic shuffle, interval, pause, resume, and persistence. Failed updates preserve the last valid image. | Confirm image placement and slideshow transitions on real outputs. |
+| Glass and frost contrast | `IMPLEMENTED_OFFLINE` | Glass and frost tints rise until their text reads at 4.5:1. A surface with only the wallpaper behind it is checked against the wallpaper's colors there, and every other surface against the assumed range of black to white. The fit geometry, the measurement, the blur reach, xray, the fade, and the `measure_wallpaper` token have focused coverage. | Confirm that the bar and panels thin over the owner's wallpaper and thicken while a window is under them. |
 | Launcher and dock | `IMPLEMENTED_OFFLINE` | The launcher discovers XDG entries, parses `Exec`, handles terminal launches, ranks search results, and refreshes when desktop files change. The dock groups running windows and keeps saved favorites available for relaunch. | Confirm launcher presentation, live catalog refresh, dock favorites, and activation on the owner desktop. |
 | Tray | `IMPLEMENTED_OFFLINE` | The StatusNotifier watcher registers, discovers items, maps them to tray entries, and runs the tray worker with bounded actions. | Confirm real tray items, menus, and activation in the owner session. |
 | Notifications | `IMPLEMENTED_OFFLINE` | The private D-Bus server owns one notification name, keeps bounded history and unread state, and supports dismissal. The history window survives close and reopen. | Confirm incoming notifications, unread presentation, and dismissal in the owner session. |
@@ -35,6 +36,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 ## Desktop parity settings
 
 - Enable **Use wallpaper accent** in Appearance. rshell uses a color from the current wallpaper and applies matching borders with Hyprland's Lua configuration. Disabling the option restores the previous borders if rshell still owns them.
+- Glass and frost are only as opaque as their text needs. Where only the wallpaper is behind the bar, a panel, or another shell surface, rshell checks the text against the wallpaper's colors there, so the surface is thinner over a light wallpaper. A window under the surface, or within the reach of Hyprland's blur around it, returns the surface to the tint that reads over any backdrop. rshell notices the window within a quarter of a second and fades the tint. With `decoration:blur:xray` on, only a window under the surface itself counts. Without it, a panel that opens right under the bar keeps the tint that reads over any backdrop, because the bar is within the blur's reach. Appearance reports the result under each opacity setting, such as "The bar is drawn at 85%, raised as far as its text needs to read at 4.5:1 over what is behind it." `measure_wallpaper = false` under `[contrast]` in `tokens.toml` turns measuring off. [docs/tokens.md](docs/tokens.md) has the rule and its limits.
 - Enable **Weather for Lima** in Shell. rshell requests the current temperature and conditions from wttr.in every 15 minutes.
 - **Show Caps Lock and Num Lock** uses the Linux keyboard LED states. It shows each label while its LED is on.
 - **Reveal dock at the bottom edge** reveals the dock after a short dwell on the center of the bottom edge of an eligible output.
@@ -53,6 +55,7 @@ The shell is implemented in small, independently verified slices. Offline checks
 |---|---|
 | Font discovery, local clock sampling, shell and wallpaper configuration reads, float-workspace marker checks | Background executor. The UI uses the results after they return. |
 | Wallpaper scan, decode, accent extraction, pixel conversion, and settings writes | Background workers. Outputs share a prepared image. Writes run in order and report completion for the matching Settings request. |
+| Surface layout polling and wallpaper backdrop measurement | Surface worker and background executor. The worker asks Hyprland where windows and layer surfaces are every 250 ms and after every compositor event, in one batched request. Each wallpaper region is measured once, and again when the wallpaper, the slideshow frame, the fit, the output geometry, or the surface rectangle changes. |
 | Tray discovery, icon lookup, and pixmap preparation | Tray worker. The UI registers entries and hands prepared pixmaps to GPUI. |
 | Capture and pixel conversion for Overview, workspace drag, and capture tests | Capture workers and the background executor. The UI publishes finished images. |
 | Hyprland IPC, device and sensor reads, systemd and D-Bus calls, desktop entry discovery, and command socket I/O | Existing workers. The UI queues commands and applies results in order. |
@@ -77,6 +80,7 @@ The application scenarios in `src/app/scenario_tests.rs` cover:
 - Settings open, close, Apply, and persistence
 - Settings and Diagnostics reopening after an external close
 - Brightness availability and errors for individual outputs in Diagnostics
+- The bar's tint over a light and a dark wallpaper, under a window, beside a window with and without xray blur, after a slideshow advance, and with measuring off
 - Local CLI ping and Settings dispatch
 - Notification history across window close and reopen
 - Shell-owned child-window open and close

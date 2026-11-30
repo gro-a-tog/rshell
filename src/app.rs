@@ -39,6 +39,7 @@ use crate::services::state_sync::{
 };
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
+mod backdrop;
 pub(crate) mod bar_tooltip;
 mod default_apps_page;
 mod dock;
@@ -52,6 +53,15 @@ use settings::SettingsPanel;
 
 /// Namespace of the bar's layer-shell surface.
 const BAR_NAMESPACE: &str = "rshell-bar";
+
+/// The layer-shell namespace of the launcher.
+const LAUNCHER_NAMESPACE: &str = "rshell-launcher";
+
+/// The layer-shell namespace of the standalone clipboard history.
+const CLIPBOARD_NAMESPACE: &str = "rshell-clipboard";
+
+/// The layer-shell namespace of the overview.
+const OVERVIEW_NAMESPACE: &str = "rshell-overview";
 
 /// Environment variable that names the preferred Hyprland output.
 const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
@@ -308,6 +318,9 @@ pub struct ShellApp {
 
     /// The currently displayed wallpaper image.
     background_image: Option<crate::services::wallpaper_runtime::DecodedWallpaper>,
+
+    /// What is behind each shell surface, for the contrast rule.
+    backdrops: backdrop::Backdrops,
     wallpaper_border_queued: bool,
     bar_open_pending: bool,
     output_router: OutputRouter,
@@ -1287,6 +1300,7 @@ impl ShellApp {
             bar_target: None,
             background_surfaces: std::collections::BTreeMap::new(),
             background_image: None,
+            backdrops: Default::default(),
             wallpaper_border_queued: false,
             bar_open_pending: false,
             output_router: OutputRouter::default(),
@@ -1298,8 +1312,91 @@ impl ShellApp {
         }
     }
 
+    /// The tokens before any surface's backdrop is known.
+    #[cfg(test)]
     pub fn tokens(&self) -> &Tokens {
         &self.tokens
+    }
+
+    /// The tokens the layer surface `namespace` draws with, and whether they
+    /// are still changing.
+    ///
+    /// Every translucent surface takes its tokens here, so one rule decides
+    /// what each is checked against. While only the wallpaper is behind the
+    /// surface, its tints rise only as far as the wallpaper there needs.
+    /// Otherwise, and until the compositor has reported the surface, they
+    /// rise for the assumed worst case. `output` names the surface's output
+    /// when the caller knows it.
+    pub fn backdrop_tokens(&self, namespace: &str, output: Option<&str>) -> (Tokens, bool) {
+        match self.backdrops.backdrop(namespace, output, &self.tokens) {
+            Some((backdrop, moving)) => (self.tokens.over(backdrop), moving),
+            None => {
+                self.session.refresh_surfaces();
+                (self.tokens.clone(), false)
+            }
+        }
+    }
+
+    /// [`ShellApp::backdrop_tokens`] for a surface that is being drawn in
+    /// `window`: it asks for another frame while the tokens are changing.
+    pub fn surface_tokens(
+        &self,
+        namespace: &str,
+        output: Option<&str>,
+        window: &mut Window,
+    ) -> Tokens {
+        let (tokens, moving) = self.backdrop_tokens(namespace, output);
+        if moving {
+            window.request_animation_frame();
+        }
+        tokens
+    }
+
+    /// The tokens the bar draws with on its output.
+    pub fn bar_tokens(&self, window: &mut Window) -> Tokens {
+        self.surface_tokens(BAR_NAMESPACE, self.bar_output(), window)
+    }
+
+    /// The tokens the bar is moving to, for reporting what it draws.
+    pub fn bar_backdrop_tokens(&self) -> Tokens {
+        self.backdrop_tokens(BAR_NAMESPACE, self.bar_output()).0
+    }
+
+    /// The name of the output that carries the bar, when it is known.
+    fn bar_output(&self) -> Option<&str> {
+        self.bar_target.as_ref()?.monitor_name.as_deref()
+    }
+
+    /// Finish a change to the backdrops: measure the wallpaper regions they
+    /// asked for on the background executor, and draw every surface again if
+    /// a backdrop `changed`.
+    fn backdrops_updated(&mut self, changed: bool, cx: &mut Context<Self>) {
+        for (generation, wallpaper, region) in self.backdrops.take_queued() {
+            let measuring = cx
+                .background_executor()
+                .spawn(async move { (generation, region, wallpaper.backdrop(region)) });
+            cx.spawn(async move |weak, cx| {
+                let measured = measuring.await;
+                let _ = weak.update(cx, |shell, cx| {
+                    let changed = shell.backdrops.set_measured(measured, &shell.tokens);
+                    shell.backdrops_updated(changed, cx);
+                });
+            })
+            .detach();
+        }
+        if changed {
+            cx.notify();
+            cx.refresh_windows();
+        }
+    }
+
+    /// Tell the backdrops which wallpaper is shown and how it is fitted.
+    fn sync_backdrop_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let fit = self.wallpaper_runtime.settings().fit;
+        let changed =
+            self.backdrops
+                .set_wallpaper(self.background_image.as_ref(), fit, &self.tokens);
+        self.backdrops_updated(changed, cx);
     }
 
     /// The confirmed compositor state.
@@ -1675,7 +1772,7 @@ impl ShellApp {
         };
         let motion = self.overlay_motion(
             &mut options,
-            "rshell-clipboard",
+            CLIPBOARD_NAMESPACE,
             self.bar_target.as_ref().map(|target| target.display_id),
             true,
             anchor,
@@ -1690,7 +1787,9 @@ impl ShellApp {
             "clipboard history",
             options,
             move |window, cx| {
-                let page = cx.new(|cx| ClipboardHistoryView::new(shell_entity.clone(), window, cx));
+                let page = cx.new(|cx| {
+                    ClipboardHistoryView::new(shell_entity.clone(), CLIPBOARD_NAMESPACE, window, cx)
+                });
                 *captured_for_open.borrow_mut() = Some(page.clone());
                 cx.new(|_| ClipboardHistoryWindow::new(shell_entity, motion, page))
             },
@@ -2550,7 +2649,7 @@ impl ShellApp {
         let motion = if let Some(anchor) = anchor {
             self.overlay_motion(
                 &mut options,
-                "rshell-launcher",
+                LAUNCHER_NAMESPACE,
                 display_id,
                 false,
                 Some(anchor),
@@ -2561,7 +2660,7 @@ impl ShellApp {
                 .into_iter()
                 .find(|display| Some(display.id()) == display_id)
         {
-            self.configure_frost_overlay(&mut options, "rshell-launcher", display_id, false);
+            self.configure_frost_overlay(&mut options, LAUNCHER_NAMESPACE, display_id, false);
             emerge::Emerge::centered(
                 &mut options,
                 &*display,
@@ -2573,7 +2672,6 @@ impl ShellApp {
         let captured: Rc<RefCell<Option<Entity<LauncherView>>>> = Rc::new(RefCell::new(None));
         let captured_for_open = captured.clone();
         let captured_for_result = captured.clone();
-        let tokens_snapshot = self.tokens().clone();
         let failure_reply = reply.clone();
         defer_window_open(
             cx,
@@ -2581,15 +2679,8 @@ impl ShellApp {
             "launcher",
             options,
             move |window, cx| {
-                let entity = cx.new(|cx| {
-                    LauncherView::new(
-                        shell_entity.clone(),
-                        window,
-                        cx,
-                        tokens_snapshot.clone(),
-                        motion,
-                    )
-                });
+                let entity =
+                    cx.new(|cx| LauncherView::new(shell_entity.clone(), window, cx, motion));
                 *captured_for_open.borrow_mut() = Some(entity.clone());
                 entity
             },
@@ -2759,6 +2850,7 @@ impl ShellApp {
             crate::services::wallpaper_runtime::ApplyResult::Success { wallpaper, .. } => {
                 let previous = self.background_image.replace(wallpaper);
                 self.sync_wallpaper_accent();
+                self.sync_backdrop_wallpaper(cx);
                 self.reconcile_background_surfaces(cx);
                 if let Some(previous) = previous {
                     cx.drop_image(previous.render_image, None);
@@ -2865,7 +2957,7 @@ impl ShellApp {
         // Overview draws a solid surface. Skip the compositor blur surface and
         // the opening morph so the workspace controls are ready immediately.
         let motion = self
-            .centered_overlay_motion(&mut options, "rshell-overview", display_id, cx)
+            .centered_overlay_motion(&mut options, OVERVIEW_NAMESPACE, display_id, cx)
             .without_blur();
         options.window_background = WindowBackgroundAppearance::Transparent;
 
@@ -3111,6 +3203,8 @@ impl ShellApp {
                 if !self.availability.is_runtime_session(session) {
                     return;
                 }
+                // Most events move a window or a layer surface.
+                self.session.refresh_surfaces();
 
                 match &event {
                     crate::services::hyprland::Event::WorkspaceDragStarted { address } => {
@@ -3307,6 +3401,10 @@ impl ShellApp {
                         .record("Apply wallpaper border", reason);
                     cx.notify();
                 }
+            }
+            SessionUpdate::SurfaceLayout { layout } => {
+                let changed = self.backdrops.set_layout(layout, &self.tokens);
+                self.backdrops_updated(changed, cx);
             }
             SessionUpdate::MonitorSnapshot { session, monitors } => {
                 if !self.availability.is_runtime_session(session) {
@@ -3920,7 +4018,10 @@ impl OverviewPanel {
 
 impl Render for OverviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
+        let tokens = self
+            .shell
+            .read(cx)
+            .surface_tokens(OVERVIEW_NAMESPACE, None, window);
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let content = div()
             .size_full()
@@ -4214,8 +4315,11 @@ impl DiagnosticsView {
 }
 
 impl Render for DiagnosticsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self
+            .shell
+            .read(cx)
+            .surface_tokens(system_menu::NAMESPACE, None, window);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
         let elasticity = self.shell.read(cx).drag_elasticity;
         let elasticity_button = |id, text, delta: i8| {
@@ -4499,7 +4603,10 @@ impl emerge::EmergeView for ClipboardHistoryWindow {
 
 impl Render for ClipboardHistoryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
+        let tokens = self
+            .shell
+            .read(cx)
+            .surface_tokens(CLIPBOARD_NAMESPACE, None, window);
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (_, ink, _) = materials::frost_palette(&tokens);
         let content = emerge::frost_surface(&tokens, cx)
@@ -4533,6 +4640,9 @@ impl Render for ClipboardHistoryWindow {
 /// Escape reaches whichever of the two holds the page.
 pub struct ClipboardHistoryView {
     shell: Entity<ShellApp>,
+
+    /// The namespace of the frost surface that shows the page.
+    namespace: &'static str,
     selected_index: usize,
     focus_handle: FocusHandle,
 
@@ -4562,7 +4672,13 @@ impl ClipboardKey {
 }
 
 impl ClipboardHistoryView {
-    fn new(shell: Entity<ShellApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Build the page for the frost surface `namespace` that shows it.
+    fn new(
+        shell: Entity<ShellApp>,
+        namespace: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let weak_view = cx.weak_entity();
@@ -4583,6 +4699,7 @@ impl ClipboardHistoryView {
         });
         Self {
             shell,
+            namespace,
             selected_index: 0,
             focus_handle,
             _key_subscription: key_subscription,
@@ -4627,7 +4744,7 @@ impl Focusable for ClipboardHistoryView {
 }
 
 impl Render for ClipboardHistoryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (tokens, entries, status, enabled) = {
             let shell = self.shell.read(cx);
             let entries: Vec<String> = shell
@@ -4636,7 +4753,7 @@ impl Render for ClipboardHistoryView {
                 .map(|entry| entry.preview(120))
                 .collect();
             (
-                shell.tokens().clone(),
+                shell.surface_tokens(self.namespace, None, window),
                 entries,
                 shell.clipboard_status().clone(),
                 shell.clipboard_history_enabled(),
@@ -4766,7 +4883,6 @@ impl Render for ClipboardHistoryView {
 /// the selected entry, and Escape closes the window.
 pub struct LauncherView {
     shell: Entity<ShellApp>,
-    tokens: crate::theme::Tokens,
     motion: emerge::Emerge,
     search: Entity<gpui_kit::component::input::InputState>,
     query: String,
@@ -4819,7 +4935,6 @@ impl LauncherView {
         shell: Entity<ShellApp>,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
-        tokens: crate::theme::Tokens,
         motion: emerge::Emerge,
     ) -> Self {
         let search = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
@@ -4859,7 +4974,6 @@ impl LauncherView {
 
         Self {
             shell,
-            tokens,
             motion,
             search,
             query: String::new(),
@@ -4934,7 +5048,10 @@ impl gpui_kit::Render for LauncherView {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
-        let tokens = self.tokens.clone();
+        let tokens = self
+            .shell
+            .read(cx)
+            .surface_tokens(LAUNCHER_NAMESPACE, None, window);
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (tint, ink, secondary) = materials::frost_palette(&tokens);
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);

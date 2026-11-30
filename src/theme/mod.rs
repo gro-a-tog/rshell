@@ -4,7 +4,7 @@
 //!   and `motion` its durations, curves, and springs.
 //! - `manifest` reads `tokens.toml`, which overrides any of those tokens.
 //! - `contrast` finds the opacity a translucent material needs for its text
-//!   to read over the worst backdrop.
+//!   to read over the worst backdrop, assumed or measured from the wallpaper.
 //! - `tokens` resolves the set under the user's preferences into the values
 //!   views draw with.
 //! - `materials` turns resolved tokens into GPUI styles and elements.
@@ -27,6 +27,7 @@ pub mod materials;
 #[cfg(test)]
 pub use color::MIN_TEXT_CONTRAST;
 pub use color::{Color, Opacity};
+pub use contrast::{Backdrop, BlurTone};
 pub use meniscus::Meniscus;
 pub use motion::{CubicBezier, DockMotion, DragMotion};
 pub use preferences::Preferences;

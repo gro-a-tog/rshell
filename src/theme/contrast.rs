@@ -5,10 +5,18 @@
 //! does not, the surface's tint opacity rises until it does. rshell keeps the
 //! designed inks and only ever raises the tint.
 //!
-//! A translucent fill's composited colour moves steadily from one end of the
-//! backdrop range to the other, so the worst backdrop is always one of the
-//! two ends. Checking the darkest and the lightest backdrop covers every
-//! backdrop in between.
+//! A [`Backdrop`] bounds every colour behind a surface channel by channel:
+//! each of its red, green, and blue lies between `darkest`'s and
+//! `lightest`'s. A translucent fill drawn over a colour gets lighter when
+//! any channel of that colour does, so the fill over any colour in the range
+//! is no darker than over `darkest` and no lighter than over `lightest`. An
+//! ink's contrast is lowest at one of those two ends, so checking both
+//! covers every colour in between.
+//!
+//! The range is black to white where rshell cannot know what is behind a
+//! surface. Where only the wallpaper is behind it, the range is measured from
+//! the wallpaper's own pixels, and [`Backdrop::through`] widens it by what
+//! the compositor's blur does to them.
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::tokens::ControlState;
@@ -18,14 +26,35 @@ use crate::theme::tokens::ControlState;
 ///
 /// rshell cannot see what a window behind a popover shows, so the default
 /// range is the widest one, black to white.
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Backdrop {
-    /// The darkest colour behind a surface, `#000000`.
+    /// The least red, green, and blue behind a surface, `#000000`.
     pub darkest: Color,
 
-    /// The lightest colour behind a surface, `#FFFFFF`.
+    /// The greatest red, green, and blue behind a surface, `#FFFFFF`.
     pub lightest: Color,
+}
+
+/// What the compositor's blur does to the colours behind a surface besides
+/// averaging them. *(new, rshell)*
+///
+/// Hyprland's dual Kawase blur runs each colour through a contrast curve,
+/// boosts its saturation, adds noise, and scales its brightness. Averaging
+/// keeps a colour inside the range of the pixels it mixes, and these four do
+/// not, so a measured range is widened by them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlurTone {
+    /// The exponent of the contrast curve, `decoration:blur:contrast`.
+    pub contrast: f32,
+
+    /// The brightness factor, `decoration:blur:brightness`.
+    pub brightness: f32,
+
+    /// The most saturation the blur adds, `decoration:blur:vibrancy`.
+    pub vibrancy: f32,
+
+    /// The peak-to-peak noise the blur adds, `decoration:blur:noise`.
+    pub noise: f32,
 }
 
 /// A translucent material and the text drawn on it.
@@ -57,12 +86,114 @@ impl Backdrop {
     }
 }
 
+impl Backdrop {
+    /// The smallest range that holds every colour of `self` and of `other`.
+    pub fn union(self, other: Backdrop) -> Backdrop {
+        let each = |a: Color, b: Color, pick: fn(u8, u8) -> u8| {
+            Color::from_rgb(
+                pick(a.red, b.red),
+                pick(a.green, b.green),
+                pick(a.blue, b.blue),
+            )
+        };
+        Backdrop {
+            darkest: each(self.darkest, other.darkest, u8::min),
+            lightest: each(self.lightest, other.lightest, u8::max),
+        }
+    }
+
+    /// This range moved toward `target` by `amount`, from 0 (unchanged) to 1
+    /// (`target`), for animating between two backdrops.
+    pub fn mix(self, target: Backdrop, amount: f32) -> Backdrop {
+        Backdrop {
+            darkest: self.darkest.mix(target.darkest, amount),
+            lightest: self.lightest.mix(target.lightest, amount),
+        }
+    }
+
+    /// The range of colours the compositor can show behind a surface when
+    /// this range is behind it: the colours themselves, and what its blur
+    /// makes of them. `None` when `tone` describes no usable blur.
+    ///
+    /// The blur's steps bound each channel on its own. The contrast curve
+    /// rises with its input, so the ends of the range stay its ends.
+    /// Averaging stays inside the range. Noise moves a channel by half its
+    /// peak-to-peak amount. Brightness above 1 scales the colour before the
+    /// blur and below 1 after it.
+    ///
+    /// The saturation boost keeps a colour's hue and HSL lightness `l` and
+    /// adds at most `vibrancy` to its saturation, which moves a channel by
+    /// at most `vibrancy / 2 · (1 − |2l − 1|)`: half the vibrancy for a
+    /// mid-tone, and almost nothing near black or white. Every colour the
+    /// blur handles lies within half the vibrancy of the range, which bounds
+    /// its lightness and so the boost.
+    pub fn through(self, tone: BlurTone) -> Option<Backdrop> {
+        let BlurTone {
+            contrast,
+            brightness,
+            vibrancy,
+            noise,
+        } = tone;
+        let usable = |value: f32| value.is_finite() && value >= 0.;
+        if contrast == 0.
+            || [contrast, brightness, vibrancy, noise]
+                .into_iter()
+                .any(|value| !usable(value))
+        {
+            return None;
+        }
+        let curved = |color: Color| {
+            [color.red, color.green, color.blue].map(|channel| {
+                (gain(f32::from(channel) / 255., contrast) * brightness.max(1.)).clamp(0., 1.)
+            })
+        };
+        let (low, high) = (curved(self.darkest), curved(self.lightest));
+        // HSL lightness is the mean of a colour's least and greatest channel.
+        let lightness = |[red, green, blue]: [f32; 3]| {
+            (red.max(green).max(blue) + red.min(green).min(blue)) / 2.
+        };
+        let (darkest, lightest) = (
+            lightness(low) - vibrancy / 2.,
+            lightness(high) + vibrancy / 2.,
+        );
+        let room = |lightness: f32| (1. - (2. * lightness - 1.).abs()).clamp(0., 1.);
+        let boost = if darkest <= 0.5 && lightest >= 0.5 {
+            1.
+        } else {
+            room(darkest).max(room(lightest))
+        };
+        let spread = vibrancy / 2. * boost + noise / 2.;
+        let shown = |channel: f32, toward: f32| {
+            (channel + toward * spread).clamp(0., 1.) * brightness.min(1.) * 255.
+        };
+        let [red, green, blue] = low.map(|channel| shown(channel, -1.).floor() as u8);
+        let darkest = Color::from_rgb(red, green, blue);
+        let [red, green, blue] = high.map(|channel| shown(channel, 1.).ceil() as u8);
+        let blurred = Backdrop {
+            darkest,
+            lightest: Color::from_rgb(red, green, blue),
+        };
+        Some(self.union(blurred))
+    }
+}
+
 impl Default for Backdrop {
     fn default() -> Self {
         Self {
             darkest: Color::black(),
             lightest: Color::white(),
         }
+    }
+}
+
+/// Hyprland's contrast curve for one channel, `gain` in its blur shader:
+/// below one half `0.5·(2x)^k`, mirrored above it.
+fn gain(value: f32, exponent: f32) -> f32 {
+    let value = value.clamp(0., 1.);
+    if value < 0.5 {
+        0.5 * (2. * value).powf(exponent)
+    } else {
+        1. - 0.5 * (2. * (1. - value)).powf(exponent)
     }
 }
 
@@ -107,6 +238,153 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_theme_contrast_backdrop_through_plain_blur_keeps_the_range() -> Result<()> {
+        // -- Setup & Fixtures
+        let teal = Backdrop::solid(Color::from_rgb(0x1F, 0x6F, 0x8B));
+        let plain = BlurTone {
+            contrast: 1.,
+            brightness: 1.,
+            vibrancy: 0.,
+            noise: 0.,
+        };
+
+        // -- Exec & Check
+        assert_eq!(teal.through(plain), Some(teal));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_contrast_backdrop_through_widens_by_each_step_of_the_blur() -> Result<()> {
+        // -- Setup & Fixtures
+        let grey = Backdrop::solid(Color::from_rgb(64, 64, 64));
+        let tone = |contrast, brightness, vibrancy, noise| BlurTone {
+            contrast,
+            brightness,
+            vibrancy,
+            noise,
+        };
+        let through = |tone| grey.through(tone).ok_or("Should bound the blur");
+
+        // -- Exec
+        let dimmed = through(tone(1., 0.5, 0., 0.))?;
+        let vibrant = through(tone(1., 1., 0.2, 0.))?;
+        let noisy = through(tone(1., 1., 0., 0.02))?;
+        let curved = through(tone(0.8916, 1., 0., 0.))?;
+
+        // -- Check
+        // The colours themselves stay in the range, since rshell cannot see
+        // whether the compositor blurs a surface at all.
+        assert_eq!(dimmed.darkest, Color::from_rgb(32, 32, 32));
+        assert_eq!(dimmed.lightest, grey.lightest);
+        // A dark grey of lightness 0.25 may reach 0.35 within the blur,
+        // where the boost moves a channel by 0.1 · 0.70 either way.
+        assert_eq!(vibrant.darkest, Color::from_rgb(46, 46, 46));
+        assert_eq!(vibrant.lightest, Color::from_rgb(82, 82, 82));
+        // Near white there is almost no room for more saturation.
+        let pale = Backdrop::solid(Color::from_rgb(250, 250, 250));
+        let pale = pale
+            .through(tone(1., 1., 0.2, 0.))
+            .ok_or("Should bound the blur")?;
+        assert_eq!(pale.darkest, Color::from_rgb(243, 243, 243));
+        assert_eq!(pale.lightest, Color::white());
+        // A mid-tone takes the whole boost.
+        let middle = Backdrop::solid(Color::from_rgb(128, 128, 128));
+        let middle = middle
+            .through(tone(1., 1., 0.2, 0.))
+            .ok_or("Should bound the blur")?;
+        assert_eq!(middle.darkest, Color::from_rgb(102, 102, 102));
+        assert_eq!(noisy.darkest, Color::from_rgb(61, 61, 61));
+        assert_eq!(noisy.lightest, Color::from_rgb(67, 67, 67));
+        // A contrast below 1 lifts dark colours and leaves the dark end.
+        assert_eq!(curved.darkest, grey.darkest);
+        assert!(curved.lightest.red > 64);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_contrast_backdrop_through_unusable_blur_is_none() -> Result<()> {
+        // -- Setup & Fixtures
+        let tone = BlurTone {
+            contrast: f32::NAN,
+            brightness: 1.,
+            vibrancy: 0.,
+            noise: 0.,
+        };
+
+        // -- Exec & Check
+        assert_eq!(Backdrop::default().through(tone), None);
+        assert_eq!(
+            Backdrop::default().through(BlurTone {
+                contrast: 1.,
+                brightness: -1.,
+                ..tone
+            }),
+            None
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_contrast_backdrop_union_and_mix_work_channel_by_channel() -> Result<()> {
+        // -- Setup & Fixtures
+        let warm = Backdrop {
+            darkest: Color::from_rgb(200, 100, 20),
+            lightest: Color::from_rgb(240, 180, 60),
+        };
+        let cool = Backdrop {
+            darkest: Color::from_rgb(20, 120, 180),
+            lightest: Color::from_rgb(60, 160, 250),
+        };
+
+        // -- Exec
+        let both = warm.union(cool);
+        let halfway = Backdrop::default().mix(warm, 0.5);
+
+        // -- Check
+        assert_eq!(both.darkest, Color::from_rgb(20, 100, 20));
+        assert_eq!(both.lightest, Color::from_rgb(240, 180, 250));
+        assert_eq!(halfway.darkest, Color::from_rgb(100, 50, 10));
+        assert_eq!(Backdrop::default().mix(warm, 1.), warm);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_contrast_readable_opacity_reads_over_every_colour_in_the_range() -> Result<()> {
+        // -- Setup & Fixtures
+        // Colours inside the range that are neither of its ends.
+        let range = Backdrop {
+            darkest: Color::from_rgb(40, 90, 20),
+            lightest: Color::from_rgb(210, 160, 250),
+        };
+        let inside = [
+            Color::from_rgb(40, 160, 250),
+            Color::from_rgb(210, 90, 20),
+            Color::from_rgb(120, 120, 120),
+            Color::from_rgb(40, 90, 250),
+        ];
+        let glass = surface(&GLASS_INKS, &[ControlState::Resting]);
+
+        // -- Exec
+        let opacity = glass
+            .readable_opacity(Opacity::from_percent(0), range)
+            .ok_or("Should find a readable opacity")?;
+
+        // -- Check
+        for behind in inside {
+            let shown = glass.tint.with_opacity(opacity).over(behind);
+            for ink in GLASS_INKS {
+                assert!(ink.contrast_ratio(shown) >= MIN_TEXT_CONTRAST, "{behind}");
+            }
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn test_theme_contrast_readable_opacity_raises_glass_until_both_glass_inks_read() -> Result<()>

@@ -18,6 +18,8 @@ use crate::domain::{Notification, NotificationId};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
 use crate::services::default_apps::Category;
 use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
+use crate::services::hyprland::{Blur, OutputSurfaces, SurfaceLayout};
+use crate::services::output_router::Area;
 use crate::services::shell_config::{ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
 
@@ -1261,6 +1263,268 @@ fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
 ///
 /// `#[gpui_kit::test]` calls the test function as a statement and drops its
 /// return value, so a scenario cannot return `Result` to the test harness.
+#[gpui_kit::test]
+fn test_app_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark_one(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-light-dark");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity);
+        report_surfaces(cx, &shell, &[], Blur::Off);
+
+        // -- Exec
+        show_wallpaper(cx, &shell, &image_path, DARK_WALLPAPER)?;
+        let over_dark = settled_bar_tokens(cx, &shell)?;
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+        let over_light = settled_bar_tokens(cx, &shell)?;
+
+        // -- Check
+        assert!(over_light.opacity.glass < over_dark.opacity.glass);
+        assert!(over_light.opacity.frost < over_dark.opacity.frost);
+        assert!(over_dark.opacity.glass <= assumed.glass);
+        // The tint rose only as far as each wallpaper needs, and the
+        // designed inks still read over it.
+        for (tokens, wallpaper) in [(&over_dark, DARK_WALLPAPER), (&over_light, LIGHT_WALLPAPER)] {
+            let [red, green, blue] = wallpaper;
+            let behind = crate::theme::Color::from_rgb(red, green, blue);
+            let shown = tokens.ambient.background.over(behind);
+            for ink in [tokens.colors.ink_glass, tokens.colors.ink_glass_2] {
+                assert_eq!(ink.alpha, 255);
+                assert!(ink.contrast_ratio(shown) >= crate::theme::MIN_TEXT_CONTRAST);
+            }
+        }
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_until_it_leaves(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-window");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity.glass);
+        report_surfaces(cx, &shell, &[], Blur::Off);
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+        let alone = settled_bar_tokens(cx, &shell)?.opacity.glass;
+        assert!(alone < assumed);
+
+        // -- Exec & Check
+        // A floating window is dragged up until it lies under the bar.
+        report_surfaces(cx, &shell, &[Area::new(100, 20, 300, 200)], Blur::Off);
+        let (_, moving) = cx.read(|cx| shell.read(cx).backdrop_tokens(BAR_NAMESPACE, None));
+        assert!(moving, "the tint should fade to the worst case, not jump");
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        // It is dragged back down, and the bar thins again.
+        report_surfaces(cx, &shell, &[Area::new(100, 36, 300, 200)], Blur::Off);
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, alone);
+        // Without rshell's wallpaper surface on the output, something else
+        // is the wallpaper there.
+        let bare = SurfaceLayout {
+            outputs: vec![OutputSurfaces {
+                name: "TEST-1".to_owned(),
+                size: [1280, 720],
+                windows: Vec::new(),
+                layers: vec![(BAR_NAMESPACE.to_owned(), Area::new(0, 0, 1280, 36))],
+            }],
+            blur: Blur::Off,
+        };
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.handle_update(SessionUpdate::SurfaceLayout { layout: Some(bare) }, cx);
+            });
+        });
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        report_surfaces(cx, &shell, &[], Blur::Off);
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, alone);
+        // When the compositor stops answering, nothing is proven any more.
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.handle_update(SessionUpdate::SurfaceLayout { layout: None }, cx);
+            });
+        });
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_is_xray(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-reach");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity.glass);
+        let blur = |xray| Blur::Kawase {
+            reach: 31,
+            xray,
+            tone: crate::theme::BlurTone {
+                contrast: 1.,
+                brightness: 1.,
+                vibrancy: 0.,
+                noise: 0.,
+            },
+        };
+        // A tiled window that starts on the row below the bar.
+        let tiled = [Area::new(0, 36, 1280, 684)];
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+
+        // -- Exec & Check
+        // The live blur mixes the window into what is behind the bar.
+        report_surfaces(cx, &shell, &tiled, blur(false));
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        // An xray blur mixes in only the wallpaper.
+        report_surfaces(cx, &shell, &tiled, blur(true));
+        let xray = settled_bar_tokens(cx, &shell)?.opacity.glass;
+        assert!(xray < assumed);
+        // A window farther away than the blur reaches does not count.
+        report_surfaces(cx, &shell, &[Area::new(0, 80, 1280, 640)], blur(false));
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, xray);
+        // A blur whose colours cannot be bounded proves nothing.
+        report_surfaces(cx, &shell, &[], Blur::Unknown);
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-slideshow");
+        let shell = create_shell(cx, &config_path)?;
+        let folder = config_path.with_extension("slides");
+        std::fs::create_dir_all(&folder)?;
+        let solid = |[red, green, blue]: [u8; 3]| {
+            image::RgbImage::from_pixel(64, 36, image::Rgb([red, green, blue]))
+        };
+        solid(LIGHT_WALLPAPER).save(folder.join("a.png"))?;
+        solid(DARK_WALLPAPER).save(folder.join("b.png"))?;
+        report_surfaces(cx, &shell, &[], Blur::Off);
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.apply_wallpaper_slideshow(folder.to_string_lossy().into_owned(), 30)
+            })
+        })?;
+        let first = wait_for_wallpaper_result(cx, &shell)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(first, cx)));
+        let over_first = settled_bar_tokens(cx, &shell)?.opacity.glass;
+
+        // -- Exec
+        let advanced = cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                // Make the interval due without waiting in the test.
+                shell.wallpaper_runtime.slideshow_interval = Some(0);
+                shell.wallpaper_runtime.advance_slideshow()
+            })
+        });
+        advanced.ok_or("Should advance the slideshow")?;
+        let second = wait_for_wallpaper_result(cx, &shell)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(second, cx)));
+        let over_second = settled_bar_tokens(cx, &shell)?.opacity.glass;
+
+        // -- Check
+        // The first frame is light and the second dark, so the bar thickens.
+        assert!(over_second > over_first, "{over_first} then {over_second}");
+        let _ = std::fs::remove_dir_all(&folder);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::services::wallpaper::WallpaperFit;
+        use crate::theme::{Meniscus, Preferences};
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-solid");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity.glass);
+        report_surfaces(cx, &shell, &[], Blur::Off);
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+        assert!(settled_bar_tokens(cx, &shell)?.opacity.glass < assumed);
+        let set_tokens = |cx: &mut TestAppContext, tokens: Tokens| {
+            cx.update(|cx| shell.update(cx, |shell, _| shell.tokens = tokens));
+            // The next report works the backdrops out under the new tokens.
+            report_surfaces(cx, &shell, &[Area::new(0, 400, 10, 10)], Blur::Off);
+            report_surfaces(cx, &shell, &[], Blur::Off);
+        };
+
+        // -- Exec & Check
+        // Reduced transparency and high contrast stay solid over a light
+        // wallpaper.
+        for preferences in [
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        ] {
+            set_tokens(cx, Tokens::new(Meniscus::default(), preferences));
+            let tokens = settled_bar_tokens(cx, &shell)?;
+            assert_eq!(tokens.ambient.background.alpha, 255, "{preferences:?}");
+            assert_eq!(tokens.frost.background.alpha, 255, "{preferences:?}");
+        }
+        // `measure_wallpaper = false` in tokens.toml turns measuring off.
+        let mut meniscus = Meniscus::default();
+        meniscus.contrast.measure_wallpaper = false;
+        set_tokens(cx, Tokens::new(meniscus, Preferences::default()));
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        // A wallpaper that leaves part of the bar uncovered proves nothing
+        // about that part: a square image fitted inside a wide output.
+        set_tokens(cx, Tokens::default());
+        assert!(settled_bar_tokens(cx, &shell)?.opacity.glass < assumed);
+        image::RgbImage::from_pixel(36, 36, image::Rgb(LIGHT_WALLPAPER)).save(&image_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.apply_wallpaper_static_user_with(
+                    image_path.to_string_lossy().into_owned(),
+                    WallpaperFit::Fit,
+                )
+            })
+        });
+        let fitted = wait_for_wallpaper_result(cx, &shell)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(fitted, cx)));
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");
@@ -1380,6 +1644,82 @@ fn wait_for_wallpaper_result(
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
             None => return Err("the wallpaper worker did not return a result".into()),
         }
+    }
+}
+
+/// A wallpaper of one dark colour.
+const DARK_WALLPAPER: [u8; 3] = [0x10, 0x14, 0x18];
+
+/// A wallpaper of one light colour.
+const LIGHT_WALLPAPER: [u8; 3] = [0xF4, 0xF4, 0xF0];
+
+/// Shows a wallpaper of one `colour`, saved at `path`.
+fn show_wallpaper(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    path: &Path,
+    colour: [u8; 3],
+) -> Result<()> {
+    image::RgbImage::from_pixel(64, 36, image::Rgb(colour)).save(path)?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| {
+            shell.apply_wallpaper_static(path.to_string_lossy().into_owned())
+        })
+    });
+    let result = wait_for_wallpaper_result(cx, shell)?;
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(result, cx)));
+    Ok(())
+}
+
+/// Gives the shell the compositor's report of one 1280x720 output that
+/// shows the wallpaper, the bar, and `windows`, blurred with `blur`.
+fn report_surfaces(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    windows: &[Area],
+    blur: Blur,
+) {
+    let layout = SurfaceLayout {
+        outputs: vec![OutputSurfaces {
+            name: "TEST-1".to_owned(),
+            size: [1280, 720],
+            windows: windows.to_vec(),
+            layers: vec![
+                (
+                    backdrop::WALLPAPER_NAMESPACE.to_owned(),
+                    Area::new(0, 0, 1280, 720),
+                ),
+                (BAR_NAMESPACE.to_owned(), Area::new(0, 0, 1280, 36)),
+            ],
+        }],
+        blur,
+    };
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.handle_update(
+                SessionUpdate::SurfaceLayout {
+                    layout: Some(layout),
+                },
+                cx,
+            );
+        });
+    });
+}
+
+/// The tokens the bar draws with once the wallpaper is measured and the
+/// fade to them has ended.
+fn settled_bar_tokens(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<Tokens> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let (tokens, moving) = cx.read(|cx| shell.read(cx).backdrop_tokens(BAR_NAMESPACE, None));
+        if !moving {
+            return Ok(tokens);
+        }
+        if Instant::now() > deadline {
+            return Err("the bar's backdrop did not settle".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

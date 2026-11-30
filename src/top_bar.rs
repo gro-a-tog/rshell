@@ -54,7 +54,7 @@ pub fn render(
     window: &mut Window,
     cx: &mut Context<ShellApp>,
 ) -> impl IntoElement {
-    let tokens = shell.tokens().clone();
+    let tokens = shell.bar_tokens(window);
     let settings = shell.shell_config().shell.clone();
     let chips = workspace_chips(shell);
     let (title, app_name) = focused_window(shell);
@@ -94,7 +94,7 @@ pub fn render(
             .children(
                 settings
                     .show_launcher
-                    .then(|| render_launcher_button(shell, cx)),
+                    .then(|| render_launcher_button(shell, &tokens, cx)),
             )
             .child(render_status(
                 status,
@@ -105,8 +105,8 @@ pub fn render(
                 window,
                 cx,
             ))
-            .child(system_menu::render_sensor_trigger(shell, cx))
-            .child(system_menu::render_trigger(shell, cx)),
+            .child(system_menu::render_sensor_trigger(shell, &tokens, cx))
+            .child(system_menu::render_trigger(shell, &tokens, cx)),
     )
 }
 
@@ -270,20 +270,21 @@ fn render_title(
 }
 
 /// Render the application launcher button.
-fn render_launcher_button(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
+fn render_launcher_button(
+    shell: &ShellApp,
+    tokens: &Tokens,
+    cx: &mut Context<ShellApp>,
+) -> impl IntoElement {
     emerge::bar_trigger(
         "launcher-button-fade",
-        materials::control("launcher-button", shell.tokens(), ControlState::Resting)
+        materials::control("launcher-button", tokens, ControlState::Resting)
             .aria_label("Apps")
             .when(!shell.launcher_visible(), |button| {
                 crate::app::bar_tooltip::attach(button, "apps", "Apps".into(), cx)
             })
-            .child(icon(
-                IconName::Grid2x2,
-                materials::bar_inks(shell.tokens()).0,
-            )),
+            .child(icon(IconName::Grid2x2, materials::bar_inks(tokens).0)),
         shell.launcher_visible(),
-        shell.tokens(),
+        tokens,
         cx,
         |shell, bounds, window, cx| {
             shell.toggle_launcher(

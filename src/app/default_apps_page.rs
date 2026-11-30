@@ -253,8 +253,11 @@ impl DefaultAppsPage {
 }
 
 impl Render for DefaultAppsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = self.shell.read(cx).tokens().clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens =
+            self.shell
+                .read(cx)
+                .surface_tokens(super::system_menu::NAMESPACE, None, window);
         let (_, _, secondary) = materials::frost_palette(&tokens);
         let caption = |text: String| div().text_size(px(12.)).text_color(secondary).child(text);
         let mut page = div()

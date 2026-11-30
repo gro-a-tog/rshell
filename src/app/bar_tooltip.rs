@@ -3,6 +3,9 @@
 use super::*;
 use gpui_kit::{Div, Pixels, Stateful};
 
+/// The layer-shell namespace of a bar tooltip.
+const NAMESPACE: &str = "rshell-tooltip";
+
 #[derive(Default)]
 pub(super) struct BarTooltip {
     target: Option<&'static str>,
@@ -71,7 +74,6 @@ impl ShellApp {
                 {
                     return;
                 }
-                let tokens = state.tokens.clone();
                 let w = px(24. + label.chars().count() as f32 * 7.)
                     .clamp(px(56.), width.min(px(360.)).max(px(56.)));
                 let left = (x - w / 2.).clamp(px(0.), (width - w).max(px(0.)));
@@ -86,7 +88,7 @@ impl ShellApp {
                     display_id: Some(display_id),
                     window_background: WindowBackgroundAppearance::Transparent,
                     kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                        namespace: "rshell-tooltip".into(),
+                        namespace: NAMESPACE.into(),
                         layer: layer_shell::Layer::Overlay,
                         anchor: layer_shell::Anchor::TOP | layer_shell::Anchor::LEFT,
                         exclusive_zone: Some(px(-1.)),
@@ -99,10 +101,9 @@ impl ShellApp {
                 if let Ok(handle) = cx.open_window(options, |window, cx| {
                     window.set_input_region(Some(&[]));
                     cx.new(|_| Tooltip {
-                        tokens: tokens.clone(),
+                        place: Place::Layer(shell.clone()),
                         label,
                         width: w,
-                        layer: true,
                     })
                 }) {
                     shell.update(cx, |shell, _| {
@@ -116,23 +117,36 @@ impl ShellApp {
 }
 
 struct Tooltip {
-    tokens: Tokens,
+    place: Place,
     label: String,
     width: Pixels,
-    layer: bool,
+}
+
+/// Where a tooltip is drawn, which decides the tokens it draws with.
+enum Place {
+    /// On its own layer surface, with the tokens the shell has for it now.
+    Layer(Entity<ShellApp>),
+
+    /// Inside a frost panel, with that panel's tokens.
+    Panel(Box<Tokens>),
 }
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.layer {
-            let size = window.viewport_size();
-            if size.width <= self.width && size.height <= px(30.) {
-                materials::set_frost_backdrop(window, &self.tokens);
-            } else {
-                window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+        let tokens = match &self.place {
+            Place::Layer(shell) => {
+                let tokens = shell.read(cx).surface_tokens(NAMESPACE, None, window);
+                let size = window.viewport_size();
+                if size.width <= self.width && size.height <= px(30.) {
+                    materials::set_frost_backdrop(window, &tokens);
+                } else {
+                    window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+                }
+                tokens
             }
-        }
-        let (tint, ink, _) = materials::frost_palette(&self.tokens);
+            Place::Panel(tokens) => (**tokens).clone(),
+        };
+        let (tint, ink, _) = materials::frost_palette(&tokens);
         div()
             .w(self.width)
             .h(px(30.))
@@ -144,9 +158,9 @@ impl Render for Tooltip {
             .bg(tint)
             .text_color(ink)
             .text_size(px(13.))
-            .rounded(px(materials::radius(MaterialType::Frost, &self.tokens)))
+            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
             .border_1()
-            .border_color(materials::bar_edge(&self.tokens))
+            .border_color(materials::bar_edge(&tokens))
             .child(div().min_w(px(0.)).truncate().child(self.label.clone()))
     }
 }
@@ -155,10 +169,9 @@ impl Render for Tooltip {
 pub(super) fn inline(label: String, tokens: &Tokens, cx: &mut App) -> gpui_kit::AnyView {
     let width = px((24. + label.chars().count() as f32 * 7.).clamp(56., 280.));
     cx.new(|_| Tooltip {
-        tokens: tokens.clone(),
+        place: Place::Panel(Box::new(tokens.clone())),
         label,
         width,
-        layer: false,
     })
     .into()
 }
