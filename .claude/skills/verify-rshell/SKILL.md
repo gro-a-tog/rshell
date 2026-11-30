@@ -125,7 +125,7 @@ Stable handles:
 - Layer-shell namespaces, read from `hyprctl -j layers` and awaited with `wait-layer`:
   - Always mapped at baseline: `rshell-bar` (one, on the bar output) and `rshell.wallpaper` (one per output).
   - Mapped on demand: `rshell-launcher`, `rshell-system-menu` (Settings, the system menu, sensors, and notification history share it), `rshell-notification-toast`, `rshell-osd` (the feedback pill, for about two seconds), `rshell-dock`, `rshell-dock-edge`, `rshell-overview`, `rshell-clipboard`, `rshell-tooltip`, and `rshell-workspace-drag`.
-  - Mapped with every popup: `rshell-popup-backdrop`, plus `rshell-popup-blur` behind the launcher.
+  - Mapped with every popup: `rshell-popup-backdrop`, plus an `rshell-popup-blur` of the popup's size behind it. The notification toast has the blur layer without the backdrop.
 - Command socket replies: `pong`, `opened`, or `closed` with exit 0. A failure prints `rshell: ...` on stderr and exits 1.
 - D-Bus names on the private bus: `org.freedesktop.Notifications` (`GetServerInformation` returns `rshell`) and `org.kde.StatusNotifierWatcher`.
 - Files the shell saves: `$XDG_CONFIG_HOME/rshell/shell.json` and `wallpaper.json`, readable inside `run`. `$RSV_EVIDENCE` is the run's evidence directory there, so `V run -- sh -c 'cp "$XDG_CONFIG_HOME/rshell/shell.json" "$RSV_EVIDENCE/"'` keeps a copy.

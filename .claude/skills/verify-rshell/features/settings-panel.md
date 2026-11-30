@@ -26,7 +26,7 @@ Preconditions:
 - No `shell.json` exists: `V run -- sh -c 'ls "$XDG_CONFIG_HOME/rshell"'` prints only `wallpaper.json`.
 
 - **Open.** Run `V run -- rshell settings`. Exit code `0` and stdout `opened`.
-- **Surface mapped.** Run `V wait-layer rshell-system-menu`. It reports 1 layer surface, 384x400 at 884,44 on the 1280x720 output, next to an `rshell-popup-backdrop`.
+- **Surface mapped.** Run `V wait-layer rshell-system-menu`. It reports 1 layer surface, 428x464 at 852,24 on the 1280x720 output, next to an `rshell-popup-backdrop` and an `rshell-popup-blur`. The panel itself is 384x400 at 884,44. The rest of the surface is the room for its shadow.
 - **Current configuration shown.** Run `V shot settings-open --settle rshell-system-menu`. The screenshot shows the title `Settings`, the `Wallpaper`, `Appearance`, `Shell`, and `Default Apps` tabs with Wallpaper selected, `Fit` set to `Fill`, the `Static path` field holding the run's fixture path (`.../scratch/fixtures/wallpaper.png`), an `Apply Static` button, and the status `Ready`.
 - **Switch page.** Click the `Shell` tab. Run `V pointer click 1094 115`. It prints `clicked left at 1094,115` and `cursor at 1094,115`. The `Wallpaper` tab is at 937,115, `Appearance` at 1022,115, and `Default Apps` at 1168,115.
 - **Page changed.** Run `V pointer move 640 600`, then `V shot settings-shell --settle rshell-system-menu`. The screenshot shows the `Shell` tab selected, the heading `Shell`, the `24-hour` and `12-hour` buttons with `24-hour` selected, and the `Bar output` field. The Wallpaper page's `Fit:` row is gone.
