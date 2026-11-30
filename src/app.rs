@@ -4147,19 +4147,56 @@ impl Render for BackgroundSurface {
         let (Some(image), Some((width, height))) = (&self.render_image, self.image_size) else {
             return surface;
         };
-        let fitted = wallpaper_size(
-            self.fit,
-            viewport,
-            size(px(width as f32), px(height as f32)),
-        );
+        let image_size = size(px(width as f32), px(height as f32));
+        let fitted = wallpaper_size(self.fit, viewport, image_size);
+        let overscan = wallpaper_overscan(fitted, image_size);
+        // The clip has the fitted size. The image's own edges, which GPUI
+        // blends with the empty space beside them, fall outside it.
         surface.child(
-            img(gpui_kit::ImageSource::Render(image.clone()))
+            div()
                 .w(fitted.width)
                 .h(fitted.height)
                 .flex_none()
-                .object_fit(gpui_kit::ObjectFit::Fill),
+                .relative()
+                .overflow_hidden()
+                .child(
+                    img(gpui_kit::ImageSource::Render(image.clone()))
+                        .absolute()
+                        .left(-overscan.width / 2.)
+                        .top(-overscan.height / 2.)
+                        .w(fitted.width + overscan.width)
+                        .h(fitted.height + overscan.height)
+                        .object_fit(gpui_kit::ObjectFit::Fill),
+                ),
         )
     }
+}
+
+/// How much larger than `fitted` a wallpaper is drawn on each axis, in whole
+/// pixels that the two sides share evenly.
+///
+/// GPUI enlarges an image with a linear sampler and no padding around it, so
+/// the pixels within half an image pixel of the image's edge blend with the
+/// empty space beside it and turn partly transparent. On an axis that
+/// enlarges the image, each side gets that half image pixel, rounded up to a
+/// whole pixel, and one pixel more for an edge that falls between two
+/// pixels. An axis that draws the image at its own size or smaller gets
+/// none.
+fn wallpaper_overscan(
+    fitted: gpui_kit::Size<gpui_kit::Pixels>,
+    image: gpui_kit::Size<gpui_kit::Pixels>,
+) -> gpui_kit::Size<gpui_kit::Pixels> {
+    let axis = |fitted: gpui_kit::Pixels, image: gpui_kit::Pixels| {
+        if image <= px(0.) || fitted <= image {
+            return px(0.);
+        }
+        let image_pixel = fitted / image;
+        px(2. * ((image_pixel / 2.).ceil() + 1.))
+    };
+    size(
+        axis(fitted.width, image.width),
+        axis(fitted.height, image.height),
+    )
 }
 
 fn wallpaper_size(

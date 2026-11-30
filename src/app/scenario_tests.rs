@@ -526,6 +526,84 @@ fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn test_app_emerge_finish_popup_removes_the_retracted_menu_after_its_last_frame(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-close-after-frame");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        cx.run_until_parked();
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+
+        // -- Exec
+        draw_retracted_menu(cx, &shell, handle)?;
+
+        // -- Check
+        // GPUI updates a window once more after it has drawn it, so the frame
+        // that ends the close leaves the window in place.
+        assert_eq!(
+            cx.read(|cx| shell.read(cx).system_menu_window),
+            Some(handle)
+        );
+        assert!(cx.read(|cx| cx.windows().contains(&handle)));
+        // The removal runs once that frame is over.
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).system_menu_window), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&handle)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-reopen-before-removal");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        cx.run_until_parked();
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+        let menu = handle
+            .downcast::<super::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        draw_retracted_menu(cx, &shell, handle)?;
+
+        // -- Exec
+        // The bar's button toggles the menu before the pending removal runs.
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.retract_system_menu(true, cx)));
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(
+            cx.read(|cx| shell.read(cx).system_menu_window),
+            Some(handle)
+        );
+        assert!(cx.read(|cx| cx.windows().contains(&handle)));
+        assert!(!cx.read(|cx| menu.read(cx).map(|menu| menu.retracting()))?);
+        // The next close still removes it.
+        draw_retracted_menu(cx, &shell, handle)?;
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).system_menu_window), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&handle)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
@@ -992,6 +1070,82 @@ fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAp
     });
 }
 
+#[test]
+fn test_app_wallpaper_overscan_enlarged_image_gets_room_for_its_blended_edges() -> Result<()> {
+    use crate::services::wallpaper::WallpaperFit;
+
+    // -- Setup & Fixtures
+    let output = size(px(1280.), px(720.));
+    // The fixture of the verification harness.
+    let fixture = size(px(64.), px(64.));
+    let overscan =
+        |fit, output, image| wallpaper_overscan(wallpaper_size(fit, output, image), image);
+
+    // -- Exec & Check
+    // Fill draws an image pixel 20 px wide and 11.25 px tall. Half of that,
+    // rounded up, and one pixel more is 11 px and 7 px on each side.
+    assert_eq!(
+        overscan(WallpaperFit::Fill, output, fixture),
+        size(px(22.), px(14.))
+    );
+    // Fit and Cover enlarge both axes alike.
+    assert_eq!(
+        overscan(WallpaperFit::Fit, output, fixture),
+        size(px(14.), px(14.))
+    );
+    assert_eq!(
+        overscan(WallpaperFit::Cover, output, fixture),
+        size(px(22.), px(22.))
+    );
+    // A 1080p image on a 4K output is drawn 2 px for each of its pixels.
+    assert_eq!(
+        overscan(
+            WallpaperFit::Fill,
+            size(px(3840.), px(2160.)),
+            size(px(1920.), px(1080.))
+        ),
+        size(px(4.), px(4.))
+    );
+    // Only the axis that enlarges the image gets room.
+    assert_eq!(
+        overscan(WallpaperFit::Fill, output, size(px(1280.), px(360.))),
+        size(px(0.), px(4.))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_app_wallpaper_overscan_image_drawn_at_its_size_or_smaller_gets_none() -> Result<()> {
+    use crate::services::wallpaper::WallpaperFit;
+
+    // -- Setup & Fixtures
+    let output = size(px(1280.), px(720.));
+    let none = size(px(0.), px(0.));
+    let fits = [
+        WallpaperFit::Fill,
+        WallpaperFit::Fit,
+        WallpaperFit::Cover,
+        WallpaperFit::Center,
+    ];
+
+    // -- Exec & Check
+    for image in [output, size(px(2560.), px(1440.))] {
+        for fit in fits {
+            let fitted = wallpaper_size(fit, output, image);
+            assert_eq!(wallpaper_overscan(fitted, image), none, "{fit:?}");
+        }
+    }
+    // Center draws a small image at its own size.
+    let fixture = size(px(64.), px(64.));
+    let centered = wallpaper_size(WallpaperFit::Center, output, fixture);
+    assert_eq!(wallpaper_overscan(centered, fixture), none);
+    // An image without pixels has no edge to hide.
+    assert_eq!(wallpaper_overscan(output, none), none);
+
+    Ok(())
+}
+
 #[gpui_kit::test]
 fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wpctl_out_of_bar(
     cx: &mut TestAppContext,
@@ -1287,6 +1441,42 @@ fn test_app_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
         // -- Check
         assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), None);
         assert_eq!(bar_layout(cx, bar)?, layout_before);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-close-after-frame");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+        let slide = osd::drawn(pill, cx)?.duration;
+        let deadline = cx
+            .read(|cx| shell.read(cx).osd.deadline())
+            .ok_or("Should have a deadline")?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.sync_osd(deadline, cx)));
+        cx.run_until_parked();
+
+        // -- Exec
+        // The pill has slid away, and its window draws the frame that says so.
+        std::thread::sleep(slide + Duration::from_millis(40));
+        cx.update(|cx| pill.update(cx, |_, window, _| window.refresh()))?;
+
+        // -- Check
+        // GPUI updates a window once more after it has drawn it, so that
+        // frame leaves the surface in place.
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), Some(pill));
+        assert!(cx.read(|cx| cx.windows().contains(&pill)));
+        // The surface closes once that frame is over.
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&pill)));
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -3100,6 +3290,20 @@ fn remove_scenario_files(path: &Path) {
 
 /// What `wpctl` prints on stderr when no PipeWire server is running.
 const WPCTL_WITHOUT_PIPEWIRE: &str = "W 17:51:40.851884       mod.rt ../pipewire-1.6.9/src/modules/module-rt.c:975:rtkit_get_bus: Realtime scheduling disabled: insufficient realtime privileges\nCould not connect to PipeWire";
+
+/// Retracts the system menu, waits out its close animation, and draws the
+/// frame that ends it. Tasks that frame starts have not run on return.
+fn draw_retracted_menu(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    menu: AnyWindowHandle,
+) -> Result<()> {
+    let close = cx.read(|cx| shell.read(cx).tokens.motion.popover.close);
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.retract_system_menu(false, cx)));
+    std::thread::sleep(close + Duration::from_millis(40));
+    cx.update(|cx| menu.update(cx, |_, window, _| window.refresh()))?;
+    Ok(())
+}
 
 /// Opens the bar the way startup does, with the shell as its root view.
 fn open_bar(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<AnyWindowHandle> {

@@ -268,7 +268,10 @@ pub(super) struct Emerge {
     armed: bool,
     from: f32,
     target: f32,
-    close_ready: bool,
+
+    /// Set once the retraction has ended, until the panel is redirected. The
+    /// task that removes the panel reads it.
+    close_ready: Rc<Cell<bool>>,
 
     /// The viewport the input region was last set for, and that region.
     region: Option<(Size<Pixels>, Bounds<Pixels>)>,
@@ -424,7 +427,7 @@ impl Emerge {
             armed: false,
             from: 0.,
             target: 1.,
-            close_ready: false,
+            close_ready: Rc::default(),
             region: None,
             pressed_outside: Rc::default(),
             size_limit: None,
@@ -541,7 +544,7 @@ impl Emerge {
         self.from = self.progress(now, timing);
         self.target = target;
         self.started.set(Some(now));
-        self.close_ready = false;
+        self.close_ready.set(false);
     }
 
     fn progress(&self, now: Instant, timing: Timing) -> f32 {
@@ -569,8 +572,11 @@ impl Emerge {
     }
 
     pub fn take_finished_retraction(&mut self, timing: Timing) -> bool {
-        if self.target == 0. && !self.close_ready && self.progress(Instant::now(), timing) == 0. {
-            self.close_ready = true;
+        if self.target == 0.
+            && !self.close_ready.get()
+            && self.progress(Instant::now(), timing) == 0.
+        {
+            self.close_ready.set(true);
             true
         } else {
             false
@@ -587,7 +593,16 @@ impl Emerge {
         let handle = window.window_handle();
         if self.take_finished_retraction(Timing::new(tokens)) {
             let shell = shell.clone();
-            cx.defer(move |cx| shell.update(cx, |shell, cx| shell.dismiss_popup(handle, cx)));
+            let close_ready = self.close_ready.clone();
+            // GPUI updates the window once more after it has drawn this
+            // frame, so a task removes the window once the frame is over. A
+            // panel that was opened again by then stays.
+            cx.spawn(async move |_, cx| {
+                if close_ready.get() {
+                    shell.update(cx, |shell, cx| shell.dismiss_popup(handle, cx));
+                }
+            })
+            .detach();
         }
         // The compositor sends a press in the shadow's margin to whatever is
         // behind the surface, the popup backdrop. One that reaches the

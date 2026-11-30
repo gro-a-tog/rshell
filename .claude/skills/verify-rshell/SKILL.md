@@ -79,7 +79,7 @@ It prints `ok`, `warn`, or `FAIL` for each check and exits 1 on any `FAIL`:
 - `rshell ping` answers `pong`, and `rshell-bar` is mapped.
 - rshell owns `org.freedesktop.Notifications` on the private bus.
 - The nested Hyprland advertises `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`. Without them this is a warning, and `pointer`, `key`, and `type` fail.
-- `logs/rshell.log` has no panic.
+- `logs/rshell.log` has no panic. The same line counts the log's ERROR lines, rshell's own (`ERROR rshell::...]`) and GPUI's (`ERROR]`). A count above 0 is not a `FAIL`; read those lines before you trust the run.
 
 ## Drive
 
