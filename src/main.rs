@@ -168,10 +168,10 @@ fn main() {
                 gpui_kit::init(cx);
                 // Meniscus uses light materials, including the GPUI text editors.
                 gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
-                let open_mode = move |cx: &mut gpui_kit::App, clock| match mode {
+                let open_mode = move |cx: &mut gpui_kit::App, clock, tokens: Option<theme::Tokens>| match mode {
                     RunMode::Greeter => {
                         if let Some(config) = greeter
-                            && let Err(error) = greeter::open(config, clock, cx)
+                            && let Err(error) = greeter::open(config, clock, tokens.unwrap_or_default(), cx)
                         {
                             error!("greeter: {error}");
                             greeter_failed.set(true);
@@ -280,12 +280,14 @@ fn main() {
                 };
                 let text_system = Arc::clone(cx.text_system());
                 cx.spawn(async move |cx| {
-                    let (ui_font, mono_font, installed, clock) = cx
+                    let (ui_font, mono_font, installed, clock, tokens) = cx
                         .background_executor()
                         .spawn(async move {
                             let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
                             let mono_font = system_font("monospace");
-                            (ui_font, mono_font, text_system.all_font_names(), chrono::Local::now())
+                            // The greeter has no shell to take its tokens from.
+                            let tokens = (mode == RunMode::Greeter).then(greeter::load_tokens);
+                            (ui_font, mono_font, text_system.all_font_names(), chrono::Local::now(), tokens)
                         })
                         .await;
                     cx.update(move |cx| {
@@ -297,7 +299,7 @@ fn main() {
                                 theme.mono_font_family = font.into();
                             }
                         });
-                        open_mode(cx, clock);
+                        open_mode(cx, clock, tokens);
                     });
                 }).detach();
             }

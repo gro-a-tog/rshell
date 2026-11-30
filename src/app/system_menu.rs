@@ -320,7 +320,7 @@ impl ShellApp {
         if !emerge::retract::<SystemMenu>(
             self.system_menu_window,
             toggle,
-            self.tokens.preferences.reduced_motion,
+            emerge::Timing::new(&self.tokens),
             cx,
         ) {
             self.close_system_menu(cx);

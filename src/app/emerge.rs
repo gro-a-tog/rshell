@@ -13,12 +13,34 @@ use std::{
 };
 
 use crate::services::popup_blur::{Mask as BlurMask, Placement as BlurPlacement, PopupBlur};
-use crate::theme::{MaterialType, Tokens, materials};
+use crate::theme::{CubicBezier, MaterialType, Tokens, materials};
 
-const OPEN_MS: f32 = 370.;
-const CLOSE_MS: f32 = 360.;
-const REDUCED_MS: f32 = 120.;
-const SEED: f32 = 24.;
+/// How long an emerge takes, from the motion tokens and the reduced-motion
+/// preference.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    open: Duration,
+    close: Duration,
+    close_ease: CubicBezier,
+
+    /// The crossfade that replaces the emerge under reduced motion.
+    reduced: Option<Duration>,
+}
+
+impl Timing {
+    pub(crate) fn new(tokens: &Tokens) -> Self {
+        let motion = tokens.motion;
+        Self {
+            open: motion.popover.open,
+            close: motion.popover.close,
+            close_ease: motion.ease_in_out,
+            reduced: tokens
+                .preferences()
+                .reduced_motion
+                .then_some(motion.reduced),
+        }
+    }
+}
 
 pub(super) fn frost_surface(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
     let (tint, ink, _) = materials::frost_palette(tokens);
@@ -56,8 +78,9 @@ pub(crate) fn bar_trigger(
     let (fill, edge, _) =
         materials::resolve_style(ControlState::Focused, MaterialType::Utility, tokens);
     let edge = edge.unwrap_or(fill);
-    let reduced = tokens.preferences.reduced_motion;
-    let (rest_fill, rest_edge) = if tokens.preferences.high_contrast {
+    let reduced = tokens.preferences().reduced_motion;
+    let spring = tokens.motion.popover.trigger_spring;
+    let (rest_fill, rest_edge) = if tokens.preferences().high_contrast {
         let (fill, edge, _) =
             materials::resolve_style(ControlState::Resting, MaterialType::Utility, tokens);
         (fill, edge.unwrap_or(fill))
@@ -81,9 +104,13 @@ pub(crate) fn bar_trigger(
             control
                 .with_spring(
                     id,
-                    SpringAnimation::new(SpringConfig::new(1600.0, 80.0, 1.0))
-                        .to(target)
-                        .from(0.0),
+                    SpringAnimation::new(SpringConfig::new(
+                        spring.stiffness(),
+                        spring.damping_coefficient(),
+                        1.0,
+                    ))
+                    .to(target)
+                    .from(0.0),
                     colors,
                 )
                 .into_any_element()
@@ -178,7 +205,7 @@ pub(super) trait EmergeView: Render {
 pub(super) fn retract<V: EmergeView + 'static>(
     window: Option<AnyWindowHandle>,
     toggle: bool,
-    reduced: bool,
+    timing: Timing,
     cx: &mut gpui_kit::App,
 ) -> bool {
     window
@@ -187,9 +214,9 @@ pub(super) fn retract<V: EmergeView + 'static>(
             window
                 .update(cx, |view, _, cx| {
                     if toggle {
-                        view.motion().toggle_retraction(reduced);
+                        view.motion().toggle_retraction(timing);
                     } else {
-                        view.motion().retract(reduced);
+                        view.motion().retract(timing);
                     }
                     cx.notify();
                 })
@@ -370,44 +397,38 @@ impl Emerge {
             )
     }
 
-    pub fn retract(&mut self, reduced: bool) {
-        self.redirect(0., reduced, Instant::now());
+    pub fn retract(&mut self, timing: Timing) {
+        self.redirect(0., timing, Instant::now());
     }
 
-    pub fn toggle_retraction(&mut self, reduced: bool) {
-        self.redirect(1. - self.target, reduced, Instant::now());
+    pub fn toggle_retraction(&mut self, timing: Timing) {
+        self.redirect(1. - self.target, timing, Instant::now());
     }
 
-    fn redirect(&mut self, target: f32, reduced: bool, now: Instant) {
+    fn redirect(&mut self, target: f32, timing: Timing, now: Instant) {
         if self.target == target {
             return;
         }
-        self.from = self.progress(now, reduced);
+        self.from = self.progress(now, timing);
         self.target = target;
         self.started.set(Some(now));
         self.close_ready = false;
     }
 
-    fn progress(&self, now: Instant, reduced: bool) -> f32 {
+    fn progress(&self, now: Instant, timing: Timing) -> f32 {
         let Some(start) = self.started.get() else {
             return self.from;
         };
         let distance = (self.target - self.from).abs();
-        let millis = if reduced {
-            REDUCED_MS
-        } else if self.target > 0. {
-            OPEN_MS
-        } else {
-            CLOSE_MS
+        let full = match timing.reduced {
+            Some(crossfade) => crossfade,
+            None if self.target > 0. => timing.open,
+            None => timing.close,
         };
-        let duration = Duration::from_secs_f32((millis * distance / 1000.).max(0.001));
+        let duration = full.mul_f32(distance).max(Duration::from_millis(1));
         let u = (now.duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
-        let u = if self.target == 0. && !reduced {
-            if u < 0.5 {
-                4. * u.powi(3)
-            } else {
-                1. - (-2. * u + 2.).powi(3) / 2.
-            }
+        let u = if self.target == 0. && timing.reduced.is_none() {
+            timing.close_ease.ease(u)
         } else {
             u
         };
@@ -418,8 +439,8 @@ impl Emerge {
         }
     }
 
-    pub fn take_finished_retraction(&mut self, reduced: bool) -> bool {
-        if self.target == 0. && !self.close_ready && self.progress(Instant::now(), reduced) == 0. {
+    pub fn take_finished_retraction(&mut self, timing: Timing) -> bool {
+        if self.target == 0. && !self.close_ready && self.progress(Instant::now(), timing) == 0. {
             self.close_ready = true;
             true
         } else {
@@ -434,7 +455,7 @@ impl Emerge {
         tokens: &Tokens,
         cx: &mut Context<V>,
     ) {
-        if self.take_finished_retraction(tokens.preferences.reduced_motion) {
+        if self.take_finished_retraction(Timing::new(tokens)) {
             let handle = window.window_handle();
             let shell = shell.clone();
             cx.defer(move |cx| shell.update(cx, |shell, cx| shell.dismiss_popup(handle, cx)));
@@ -449,7 +470,7 @@ impl Emerge {
     ) -> AnyElement {
         let viewport = window.viewport_size();
         let size = self.panel_size(viewport);
-        let progress = self.frame(window, tokens.preferences.reduced_motion);
+        let progress = self.frame(window, Timing::new(tokens));
         let has_gutter = self.top_inset > px(0.);
         let content_top = if self.opens_up {
             px(0.)
@@ -562,14 +583,15 @@ impl Emerge {
         size: Size<Pixels>,
         content: impl IntoElement,
     ) -> Div {
-        let progress = self.frame(window, tokens.preferences.reduced_motion);
+        let progress = self.frame(window, Timing::new(tokens));
         let outline = self.frame_outline(size, tokens, progress);
+        let popover = tokens.motion.popover;
         let (mut tint, _, _) = materials::resolve_style(
             crate::theme::ControlState::Focused,
             MaterialType::Utility,
             tokens,
         );
-        tint.a *= 0.35 * (1. - progress);
+        tint.a *= f32::from(popover.page_blob_opacity.percent()) / 100. * (1. - progress);
         div()
             .size_full()
             .relative()
@@ -578,7 +600,11 @@ impl Emerge {
             .child(
                 div()
                     .size_full()
-                    .opacity(page_opacity(progress, tokens.preferences.reduced_motion))
+                    .opacity(page_opacity(
+                        progress,
+                        popover.page_fade_end,
+                        tokens.preferences().reduced_motion,
+                    ))
                     .child(content),
             )
     }
@@ -597,7 +623,7 @@ impl Emerge {
         size(panel.width, (panel.height - self.top_inset).max(px(0.)))
     }
 
-    fn frame(&mut self, window: &mut Window, reduced: bool) -> f32 {
+    fn frame(&mut self, window: &mut Window, timing: Timing) -> f32 {
         if !self.armed && self.from != self.target {
             self.armed = true;
             let started = self.started.clone();
@@ -608,7 +634,7 @@ impl Emerge {
                 window.refresh();
             });
         }
-        let progress = self.progress(Instant::now(), reduced);
+        let progress = self.progress(Instant::now(), timing);
         if progress != self.target {
             window.request_animation_frame();
         }
@@ -623,7 +649,7 @@ impl Emerge {
     ) -> Option<Vec<Point<Pixels>>> {
         let from_bar = self.top_inset > px(0.);
         if progress == 1.
-            || tokens.preferences.reduced_motion
+            || tokens.preferences().reduced_motion
             || size.width <= px(0.)
             || size.height <= self.top_inset
         {
@@ -632,30 +658,31 @@ impl Emerge {
         let wide = f32::from(size.width);
         let tall = f32::from(size.height);
         let panel_top = f32::from(self.top_inset);
+        let seed = tokens.motion.popover.seed;
         let origin = self.origin.unwrap_or(point(size.width / 2., px(8.)));
         let (x, y) = if from_bar {
             (f32::from(origin.x), f32::from(origin.y))
         } else {
             (
-                f32::from(origin.x).clamp(SEED / 2., (wide - SEED / 2.).max(SEED / 2.)),
+                f32::from(origin.x).clamp(seed / 2., (wide - seed / 2.).max(seed / 2.)),
                 f32::from(origin.y).clamp(4., tall.max(4.)),
             )
         };
         let expansion = phase(progress, 0.12, 1.);
         let growth = smooth(expansion);
-        let width = lerp(SEED.min(wide), wide, growth);
+        let width = lerp(seed.min(wide), wide, growth);
         let left = (lerp(x, wide / 2., growth) - width / 2.).clamp(0., (wide - width).max(0.));
-        let seed_top = seed_top(y, from_bar, progress);
+        let seed_top = seed_top(y, seed, from_bar, progress);
         let top = lerp(seed_top, panel_top, growth).min(tall);
-        let height = lerp(SEED.min(tall), tall - panel_top, growth).min(tall - top);
+        let height = lerp(seed.min(tall), tall - panel_top, growth).min(tall - top);
         let radius = lerp(
-            SEED / 2.,
+            seed / 2.,
             materials::radius(MaterialType::Frost, tokens),
             growth,
         );
         let neck_strength =
-            smooth(phase(top - y, 0., SEED / 2.)) * (1. - smooth(phase(progress, 0.46, 0.80)));
-        let neck = (!tokens.preferences.power_saver && neck_strength > 0.).then_some((
+            smooth(phase(top - y, 0., seed / 2.)) * (1. - smooth(phase(progress, 0.46, 0.80)));
+        let neck = (!tokens.preferences().power_saver && neck_strength > 0.).then_some((
             x,
             y,
             neck_strength,
@@ -832,13 +859,14 @@ fn neck_center(x: f32, left: f32, width: f32, inset: f32) -> f32 {
     left + (x - left).clamp(inset, width - inset)
 }
 
-/// Reduced motion replaces a page's emerge with a crossfade that lasts the
-/// whole reduced duration.
-fn page_opacity(progress: f32, reduced: bool) -> f32 {
+/// A page's content fades in until the emerge reaches `fade_end`. Reduced
+/// motion replaces the emerge with a crossfade that lasts the whole reduced
+/// duration.
+fn page_opacity(progress: f32, fade_end: f32, reduced: bool) -> f32 {
     if reduced {
         progress
     } else {
-        phase(progress, 0., 0.85)
+        phase(progress, 0., fade_end)
     }
 }
 
@@ -846,10 +874,10 @@ fn phase(progress: f32, start: f32, end: f32) -> f32 {
     ((progress - start) / (end - start)).clamp(0., 1.)
 }
 
-fn seed_top(anchor: f32, at_surface_edge: bool, progress: f32) -> f32 {
+fn seed_top(anchor: f32, seed: f32, at_surface_edge: bool, progress: f32) -> f32 {
     // An anchored surface ends at the button edge. Tuck the entire seed
     // behind that edge so retraction ends inside the button.
-    let depth = if at_surface_edge { SEED } else { SEED / 2. };
+    let depth = if at_surface_edge { seed } else { seed / 2. };
     lerp(
         anchor - depth,
         anchor + 14.,
@@ -941,12 +969,15 @@ mod tests {
 
     #[test]
     fn test_app_emerge_seed_top_retracts_past_button_edge() -> Result<()> {
+        // -- Setup & Fixtures
+        let seed = Tokens::default().motion.popover.seed;
+
         // -- Exec & Check
         // Both opening directions use these coordinates before mirroring.
-        assert_eq!(seed_top(0., true, 0.) + SEED, 0.);
-        assert!(seed_top(0., true, 0.07) + SEED > 0.);
-        assert_eq!(seed_top(0., true, 0.22), 14.);
-        assert_eq!(seed_top(32., false, 0.) + SEED / 2., 32.);
+        assert_eq!(seed_top(0., seed, true, 0.) + seed, 0.);
+        assert!(seed_top(0., seed, true, 0.07) + seed > 0.);
+        assert_eq!(seed_top(0., seed, true, 0.22), 14.);
+        assert_eq!(seed_top(32., seed, false, 0.) + seed / 2., 32.);
 
         Ok(())
     }
@@ -982,11 +1013,15 @@ mod tests {
 
     #[test]
     fn test_app_emerge_page_opacity_reduced_motion_fades_for_the_whole_duration() -> Result<()> {
+        // -- Setup & Fixtures
+        let fade_end = Tokens::default().motion.popover.page_fade_end;
+
         // -- Exec & Check
-        assert_eq!(page_opacity(0.5, true), 0.5);
-        assert!(page_opacity(0.9, true) < 1.);
-        assert_eq!(page_opacity(1., true), 1.);
-        assert_eq!(page_opacity(0.85, false), 1.);
+        assert_eq!(page_opacity(0.5, fade_end, true), 0.5);
+        assert!(page_opacity(0.9, fade_end, true) < 1.);
+        assert_eq!(page_opacity(1., fade_end, true), 1.);
+        assert_eq!(page_opacity(fade_end, fade_end, false), 1.);
+        assert!(page_opacity(fade_end / 2., fade_end, false) < 1.);
 
         Ok(())
     }
@@ -995,18 +1030,19 @@ mod tests {
     fn test_app_emerge_redirect_keeps_current_progress_when_reversed() -> Result<()> {
         // -- Setup & Fixtures
         let mut motion = Emerge::new(None);
+        let timing = Timing::new(&Tokens::default());
         let start = Instant::now();
         motion.started.set(Some(start));
 
         // -- Exec & Check
         let close_at = start + Duration::from_millis(100);
-        let opening = motion.progress(close_at, false);
-        motion.redirect(0., false, close_at);
-        assert_eq!(motion.progress(close_at, false), opening);
+        let opening = motion.progress(close_at, timing);
+        motion.redirect(0., timing, close_at);
+        assert_eq!(motion.progress(close_at, timing), opening);
         let reopen_at = close_at + Duration::from_millis(20);
-        let closing = motion.progress(reopen_at, false);
-        motion.redirect(1., false, reopen_at);
-        assert_eq!(motion.progress(reopen_at, false), closing);
+        let closing = motion.progress(reopen_at, timing);
+        motion.redirect(1., timing, reopen_at);
+        assert_eq!(motion.progress(reopen_at, timing), closing);
 
         Ok(())
     }

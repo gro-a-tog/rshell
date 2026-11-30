@@ -10,10 +10,12 @@ use gpui_kit::{
     px, size,
 };
 
+use log::warn;
+
 use crate::{
     Result,
     services::greetd::{self, Update},
-    theme::{Tokens, materials},
+    theme::{Meniscus, Tokens, manifest, materials},
 };
 
 #[derive(Clone)]
@@ -45,9 +47,23 @@ impl Config {
     }
 }
 
+/// Resolve the tokens the shell draws with: `tokens.toml` under the saved
+/// appearance preferences. This reads files, so call it off the UI thread.
+pub(crate) fn load_tokens() -> Tokens {
+    let preferences = crate::services::shell_config::load()
+        .appearance
+        .to_preferences();
+    let meniscus = manifest::load().unwrap_or_else(|error| {
+        warn!("{error}; using the built-in tokens");
+        Meniscus::default()
+    });
+    Tokens::new(meniscus, preferences)
+}
+
 pub(crate) fn open(
     config: Config,
     clock: chrono::DateTime<chrono::Local>,
+    tokens: Tokens,
     cx: &mut App,
 ) -> Result<()> {
     let bounds = Bounds::centered(None, size(px(560.), px(440.)), cx);
@@ -80,6 +96,7 @@ pub(crate) fn open(
                 let mut view = Greeter {
                     config,
                     clock,
+                    tokens,
                     answer: None,
                     prompt: None,
                     input: None,
@@ -98,6 +115,7 @@ pub(crate) fn open(
 struct Greeter {
     config: Config,
     clock: chrono::DateTime<chrono::Local>,
+    tokens: Tokens,
     answer: Option<async_channel::Sender<String>>,
     prompt: Option<(String, bool)>,
     input: Option<Entity<InputState>>,
@@ -169,7 +187,7 @@ impl Greeter {
 
 impl Render for Greeter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = Tokens::built_in();
+        let tokens = self.tokens.clone();
         let (_, ink, secondary) = materials::frost_palette(&tokens);
         let mut panel = div()
             .w(px(360.))

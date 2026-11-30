@@ -900,7 +900,7 @@ fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Tes
             let window = cx.open_window(options, |_, cx| {
                 cx.new(|_| EmptyPanel {
                     motion,
-                    tokens: Tokens::built_in(),
+                    tokens: Tokens::default(),
                 })
             })?;
             Ok(AnyWindowHandle::from(window))
