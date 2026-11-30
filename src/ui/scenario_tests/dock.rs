@@ -96,7 +96,7 @@ fn test_ui_dock_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(
         let (material, fill, ink) = dock::drawn(dock, cx)?;
         assert_eq!(material, MaterialType::Utility);
         assert_eq!(fill, materials::to_rgba(tokens.utility.background));
-        assert_eq!(ink, materials::to_rgba(tokens.colors.ink_glass));
+        assert_eq!(ink, materials::to_rgba(tokens.utility.text));
 
         // With edge reveal the dock waits behind a strip at the screen edge.
         cx.update(|cx| {

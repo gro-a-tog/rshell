@@ -6,6 +6,10 @@ use std::str::FromStr;
 /// Minimum WCAG contrast ratio for body text against its background.
 pub const MIN_TEXT_CONTRAST: f64 = 4.5;
 
+/// The least contrast a mark that carries meaning without text may have
+/// against what it is drawn on, such as the dock's running dot (WCAG 1.4.11).
+pub const MIN_MARK_CONTRAST: f64 = 3.;
+
 /// A colour in sRGB with straight (not premultiplied) alpha.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Color {

@@ -1474,6 +1474,8 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::theme::Backdrop;
+    use crate::theme::Tokens;
 
     #[test]
     fn test_theme_manifest_parse_contrast_measure_wallpaper_is_a_switch() -> Result<()> {
@@ -1997,18 +1999,21 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_manifest_parse_rejects_control_text_unreadable_when_pressed() -> Result<()> {
+    fn test_theme_manifest_parse_control_ink_unreadable_when_pressed_falls_back_to_the_darkest_ink()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let white = Backdrop::solid(Color::white());
+
         // -- Exec
         // #656769 reads on the resting utility tint, but not once a press
-        // darkens it, and no opacity can fix that.
-        let result = parse("[colors]\nink_glass = \"#656769\"");
+        // darkens it. The tokens stand, and control text takes `colors.ink`.
+        let meniscus = parse("[colors]\nink_glass = \"#656769\"")?;
+        let tokens = Tokens::new(meniscus, Preferences::default()).over(white);
+        let designed = Tokens::default().over(white);
 
         // -- Check
-        let Err(Error::Unreadable { tint, ratio }) = result else {
-            return Err("pressed control text should be unreadable".into());
-        };
-        assert_eq!(tint, "glass.utility_tint");
-        assert!(ratio < MIN_TEXT_CONTRAST);
+        assert_eq!(tokens.utility.text, meniscus.colors.ink);
+        assert_eq!(designed.utility.text, designed.colors.ink_glass);
 
         Ok(())
     }

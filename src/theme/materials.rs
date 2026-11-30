@@ -280,22 +280,21 @@ pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
 
-/// The primary and secondary inks on the bar's glass. The glass tint is
-/// raised until both read, so the inks are always the designed ones.
+/// The primary and secondary inks on the bar's glass. Each is its designed
+/// glass ink where that reads on the glass over what is behind it, and the
+/// darkest ink where it does not, so the glass can stay thin.
 pub fn bar_inks(tokens: &Tokens) -> (Rgba, Rgba) {
-    (
-        to_rgba(tokens.colors.ink_glass),
-        to_rgba(tokens.colors.ink_glass_2),
-    )
+    (to_rgba(tokens.text.glass), to_rgba(tokens.text.glass_2))
 }
 
-/// The frost tint and its primary and secondary inks. The frost tint is
-/// raised until both inks read.
+/// The frost tint and its primary and secondary inks. The tint is raised
+/// until the primary ink reads. The secondary ink is the designed one where
+/// that reads on the frost, and the primary ink where it does not.
 pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
     (
         to_rgba(tokens.frost.background),
         to_rgba(tokens.colors.ink),
-        to_rgba(tokens.colors.ink_2),
+        to_rgba(tokens.text.frost_2),
     )
 }
 
@@ -502,25 +501,33 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::theme::Backdrop;
     use crate::theme::Preferences;
     use crate::theme::color::MIN_TEXT_CONTRAST;
 
     #[test]
-    fn test_theme_materials_frost_palette_keeps_the_designed_inks_readable_over_black() -> Result<()>
-    {
+    fn test_theme_materials_frost_palette_secondary_ink_falls_back_where_it_would_not_read()
+    -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
+        let over_white = tokens.over(Backdrop::solid(Color::white()));
 
         // -- Exec
         let (tint, ink, secondary) = frost_palette(&tokens);
+        let (_, _, designed) = frost_palette(&over_white);
 
         // -- Check
-        assert!(tint.a < 1.);
+        // Over an unknown backdrop the frost stays thin and the secondary
+        // text takes the primary ink. Over white it keeps its own.
+        assert!(tint.a < 0.7);
         assert_eq!(to_color(ink), Color::from_rgb(0x2E, 0x34, 0x36));
-        assert_eq!(to_color(secondary), Color::from_rgb(0x65, 0x67, 0x69));
-        let shown = to_color(tint).over(Color::black());
-        for color in [ink, secondary] {
-            assert!(to_color(color).contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+        assert_eq!(to_color(secondary), Color::from_rgb(0x2E, 0x34, 0x36));
+        assert_eq!(to_color(designed), Color::from_rgb(0x65, 0x67, 0x69));
+        for behind in [Color::black(), Color::white()] {
+            let shown = to_color(tint).over(behind);
+            for color in [ink, secondary] {
+                assert!(to_color(color).contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+            }
         }
 
         Ok(())
@@ -789,19 +796,25 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_materials_bar_inks_are_the_designed_glass_inks_and_read_over_black() -> Result<()>
-    {
+    fn test_theme_materials_bar_inks_fall_back_to_the_darkest_ink_where_glass_ink_would_not_read()
+    -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
+        let over_white = tokens.over(Backdrop::solid(Color::white()));
         let tint = bar_background(&tokens);
-        assert!(tint.a < 1.0);
+        assert!(tint.a < 0.7);
 
         // -- Exec
         let (primary, secondary) = bar_inks(&tokens);
+        let designed = bar_inks(&over_white);
 
         // -- Check
-        assert_eq!(to_color(primary), Color::from_rgb(0x4B, 0x50, 0x52));
-        assert_eq!(to_color(secondary), Color::from_rgb(0x6E, 0x72, 0x74));
+        // Over an unknown backdrop the glass stays thin and its text takes
+        // the darkest ink. Over white it keeps the designed glass inks.
+        assert_eq!(to_color(primary), Color::from_rgb(0x2E, 0x34, 0x36));
+        assert_eq!(to_color(secondary), Color::from_rgb(0x2E, 0x34, 0x36));
+        assert_eq!(to_color(designed.0), Color::from_rgb(0x4B, 0x50, 0x52));
+        assert_eq!(to_color(designed.1), Color::from_rgb(0x6E, 0x72, 0x74));
         let shown = to_color(tint).over(Color::black());
         for ink in [primary, secondary] {
             assert!(to_color(ink).contrast_ratio(shown) >= MIN_TEXT_CONTRAST);

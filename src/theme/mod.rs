@@ -34,9 +34,9 @@ pub mod emoji_font;
 pub mod manifest;
 pub mod materials;
 
-#[cfg(test)]
-pub use color::MIN_TEXT_CONTRAST;
 pub use color::{Color, Opacity};
+#[cfg(test)]
+pub use color::{MIN_MARK_CONTRAST, MIN_TEXT_CONTRAST};
 pub use contrast::{Backdrop, BlurTone};
 pub use depth::{Card, Margin, Pointer};
 pub use meniscus::Meniscus;

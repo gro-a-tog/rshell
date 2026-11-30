@@ -396,7 +396,7 @@ impl Render for Dock {
                             .left(px(TILE_WIDTH as f32 / 2. - 2.))
                             .size(px(4.))
                             .rounded_full()
-                            .bg(materials::focus_color(&tokens)),
+                            .bg(materials::to_rgba(tokens.accent_mark)),
                     )
                 });
             dock = dock.child(match path {
@@ -502,19 +502,35 @@ mod tests {
     #[test]
     fn test_ui_dock_running_dot_stands_out_at_three_to_one_on_its_tile() -> Result<()> {
         // -- Setup & Fixtures
-        // The dot is drawn in the accent on a tile, a utility control, on
-        // the dock's utility glass, over a backdrop the shell cannot know.
-        let tokens = Tokens::default();
-        let glass = tokens.utility.background;
-        let dot = tokens.focus.color;
+        // The dot is drawn on a tile, a utility control, on the dock's
+        // utility glass. Over a backdrop the shell cannot know, the accent
+        // does not stand out on that thin glass, so the dot takes the
+        // darkest ink. Over white it keeps the accent.
+        let white = crate::theme::Backdrop::solid(crate::theme::Color::white());
+        let unknown = Tokens::default();
+        let over_white = unknown.over(white);
 
         // -- Exec & Check
-        for behind in [crate::theme::Color::black(), crate::theme::Color::white()] {
-            let dock = glass.over(behind);
-            for state in [ControlState::Resting, ControlState::Hovered] {
-                let tile = state.fill(glass, tokens.accent).over(dock);
-                let ratio = dot.contrast_ratio(tile);
-                assert!(ratio >= 3., "{state:?} over {behind:?}: {ratio:.2}");
+        assert_eq!(unknown.accent_mark, unknown.colors.ink);
+        assert_eq!(over_white.accent_mark, over_white.accent);
+        for (tokens, backdrop) in [
+            (
+                &unknown,
+                [crate::theme::Color::black(), crate::theme::Color::white()],
+            ),
+            (&over_white, [crate::theme::Color::white(); 2]),
+        ] {
+            let glass = tokens.utility.background;
+            for behind in backdrop {
+                let dock = glass.over(behind);
+                for state in [ControlState::Resting, ControlState::Hovered] {
+                    let tile = state.fill(glass, tokens.accent).over(dock);
+                    let ratio = tokens.accent_mark.contrast_ratio(tile);
+                    assert!(
+                        ratio >= crate::theme::MIN_MARK_CONTRAST,
+                        "{state:?} over {behind:?}: {ratio:.2}"
+                    );
+                }
             }
         }
 

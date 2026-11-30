@@ -413,12 +413,12 @@ fn test_ui_shell_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark
         assert!(over_light.opacity.frost < over_dark.opacity.frost);
         assert!(over_dark.opacity.glass <= assumed.glass);
         // The tint rose only as far as each wallpaper needs, and the
-        // designed inks still read over it.
+        // bar's text reads over it.
         for (tokens, wallpaper) in [(&over_dark, DARK_WALLPAPER), (&over_light, LIGHT_WALLPAPER)] {
             let [red, green, blue] = wallpaper;
             let behind = crate::theme::Color::from_rgb(red, green, blue);
             let shown = tokens.ambient.background.over(behind);
-            for ink in [tokens.colors.ink_glass, tokens.colors.ink_glass_2] {
+            for ink in [tokens.text.glass, tokens.text.glass_2] {
                 assert_eq!(ink.alpha, 255);
                 assert!(ink.contrast_ratio(shown) >= crate::theme::MIN_TEXT_CONTRAST);
             }
