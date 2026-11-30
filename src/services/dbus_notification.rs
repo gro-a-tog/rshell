@@ -3,9 +3,12 @@
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use log::info;
 use zbus::blocking::Connection;
 use zbus::interface;
 use zbus::object_server::SignalEmitter;
+
+use crate::services::bus_name::{self, Claim};
 
 /// Bus name of the notification service.
 pub const NOTIFICATION_BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -126,6 +129,10 @@ impl NotificationInterface {
 
 impl NotificationServer {
     /// Create a new notification server sharing an existing coordinator.
+    ///
+    /// The server asks for [`NOTIFICATION_BUS_NAME`] and serves from the
+    /// moment it owns the name. When another program owns the name, the
+    /// server waits for it: see [`Self::claim`].
     pub fn from_coordinator(
         coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
     ) -> zbus::Result<Self> {
@@ -134,8 +141,13 @@ impl NotificationServer {
             coordinator: coordinator.clone(),
         };
         conn.object_server().at(NOTIFICATION_PATH, interface)?;
-        crate::services::bus_name::claim(&conn, NOTIFICATION_BUS_NAME)?;
+        bus_name::claim(&conn, NOTIFICATION_BUS_NAME)?;
         Ok(Self { conn, coordinator })
+    }
+
+    /// Whether the server owns its bus name, or still waits for it.
+    pub fn claim(&self) -> zbus::Result<Claim> {
+        bus_name::claim(&self.conn, NOTIFICATION_BUS_NAME)
     }
 
     /// Access the coordinator (for testing).
@@ -183,8 +195,23 @@ impl NotificationServer {
     }
 
     /// Run the single expiry scheduler until shutdown is requested.
-    pub fn run_scheduler(self, shutdown: mpsc::Receiver<()>) -> zbus::Result<()> {
+    ///
+    /// `on_claim` hears how the claim on the bus name stands: once at the
+    /// start, and once more when a name the server waited for arrives.
+    pub fn run_scheduler(
+        self,
+        shutdown: mpsc::Receiver<()>,
+        mut on_claim: impl FnMut(Claim),
+    ) -> zbus::Result<()> {
         let server = self;
+        let mut claim = server.claim()?;
+        if claim == Claim::Waiting {
+            info!(
+                "another program owns {NOTIFICATION_BUS_NAME} and shows notifications; \
+                 rshell takes over when it exits"
+            );
+        }
+        on_claim(claim);
         loop {
             let now = Instant::now();
             let timeout = server
@@ -195,6 +222,11 @@ impl NotificationServer {
             match shutdown.recv_timeout(timeout) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if claim == Claim::Waiting && matches!(server.claim(), Ok(Claim::Owned)) {
+                        claim = Claim::Owned;
+                        info!("rshell now owns {NOTIFICATION_BUS_NAME} and shows notifications");
+                        on_claim(claim);
+                    }
                     server.expire_due(Instant::now());
                 }
             }
@@ -395,7 +427,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = mpsc::channel();
         let handle = std::thread::Builder::new().spawn(move || {
             let server = NotificationServer::from_coordinator(worker_coordinator)?;
-            server.run_scheduler(shutdown_rx)
+            server.run_scheduler(shutdown_rx, |_| ())
         })?;
 
         let client = Connection::session()?;
@@ -506,30 +538,107 @@ mod tests {
             .map_err(|err| err.to_string())?;
         let first = NotificationServer::from_coordinator(Arc::default())?;
         let client = Connection::session()?;
-        let bus = zbus::blocking::Proxy::new(
-            &client,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )?;
-        let owner = || bus.call::<_, _, String>("GetNameOwner", &(NOTIFICATION_BUS_NAME,));
+        let owner = || name_owner(&client);
         let first_owner = owner()?;
 
         // -- Exec
         // A second shell starts beside the first, as a test mode does, and
         // then exits.
-        let second = NotificationServer::from_coordinator(Arc::default());
-        let refused = matches!(second, Err(zbus::Error::NameTaken));
-        let owner_beside_second = owner();
+        let second = NotificationServer::from_coordinator(Arc::default())?;
+        let second_claim = second.claim()?;
+        let owner_beside_second = owner()?;
         drop(second);
-        let owner_after_second = owner();
+        let owner_after_second = owner()?;
 
         // -- Check
-        assert_eq!(owner_beside_second?, first_owner);
-        assert_eq!(owner_after_second?, first_owner);
-        assert!(refused, "Should refuse the name to the second server");
+        assert_eq!(
+            second_claim,
+            Claim::Waiting,
+            "Should make the second server wait for the name"
+        );
+        assert_eq!(first.claim()?, Claim::Owned);
+        assert_eq!(owner_beside_second, first_owner);
+        assert_eq!(owner_after_second, first_owner);
 
         drop(first);
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn test_services_dbus_notification_run_scheduler_waiting_server_takes_the_name_when_the_owner_exits()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let _guard = NOTIFICATION_TEST_LOCK
+            .lock()
+            .map_err(|err| err.to_string())?;
+        let first = NotificationServer::from_coordinator(Arc::default())?;
+        let coordinator = Arc::new(Mutex::new(NotificationCoordinator::default()));
+        // The new shell starts while the old one still owns the name.
+        let second = NotificationServer::from_coordinator(coordinator.clone())?;
+        let second_name = second
+            .conn
+            .unique_name()
+            .ok_or("Should have a unique name on the bus")?
+            .to_string();
+        let (claim_tx, claim_rx) = mpsc::channel();
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        let handle = std::thread::Builder::new().spawn(move || {
+            second.run_scheduler(shutdown_rx, move |claim| {
+                let _ = claim_tx.send(claim);
+            })
+        })?;
+        let claim_beside_first = claim_rx.recv_timeout(Duration::from_secs(2))?;
+        let client = Connection::session()?;
+
+        // -- Exec
+        // The old shell exits.
+        drop(first);
+        let claim_after_first = claim_rx.recv_timeout(Duration::from_secs(1))?;
+
+        // -- Check
+        assert_eq!(claim_beside_first, Claim::Waiting);
+        assert_eq!(claim_after_first, Claim::Owned);
+        assert_eq!(name_owner(&client)?, second_name);
+
+        // A notification sent to the name now reaches the second server.
+        let proxy = zbus::blocking::Proxy::new(
+            &client,
+            NOTIFICATION_BUS_NAME,
+            NOTIFICATION_PATH,
+            "org.freedesktop.Notifications",
+        )?;
+        let id: u32 = proxy.call(
+            "Notify",
+            &(
+                "app",
+                0u32,
+                "",
+                "Summary",
+                "Body",
+                Vec::<&str>::new(),
+                std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+                -1i32,
+            ),
+        )?;
+        assert!(
+            coordinator
+                .lock()
+                .map_err(|err| err.to_string())?
+                .state()
+                .tracked(&NotificationId::new("app", id))
+                .is_some(),
+            "Should track the notification in the second server"
+        );
+
+        // The name arrives once, so the scheduler reports nothing more.
+        assert!(claim_rx.try_recv().is_err());
+
+        shutdown_tx.send(())?;
+        handle
+            .join()
+            .map_err(|_| "Should join the notification worker")??;
 
         Ok(())
     }
@@ -548,24 +657,18 @@ mod tests {
             zbus::fdo::RequestNameFlags::AllowReplacement | zbus::fdo::RequestNameFlags::DoNotQueue,
         )?;
         let client = Connection::session()?;
-        let bus = zbus::blocking::Proxy::new(
-            &client,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )?;
-        let owner = || bus.call::<_, _, String>("GetNameOwner", &(NOTIFICATION_BUS_NAME,));
-        let replaceable_owner = owner()?;
+        let replaceable_owner = name_owner(&client)?;
 
         // -- Exec
         let server = NotificationServer::from_coordinator(Arc::default())?;
-        let owner_beside_server = owner()?;
+        let owner_beside_server = name_owner(&client)?;
 
         // -- Check
         let server_name = server
             .conn
             .unique_name()
             .ok_or("Should have a unique name on the bus")?;
+        assert_eq!(server.claim()?, Claim::Owned);
         assert_ne!(owner_beside_server, replaceable_owner);
         assert_eq!(owner_beside_server, server_name.as_str());
 
@@ -577,6 +680,17 @@ mod tests {
     // -- Test Support
 
     static NOTIFICATION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The unique name of the connection that owns [`NOTIFICATION_BUS_NAME`].
+    fn name_owner(client: &Connection) -> Result<String> {
+        let bus = zbus::blocking::Proxy::new(
+            client,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        Ok(bus.call("GetNameOwner", &(NOTIFICATION_BUS_NAME,))?)
+    }
 }
 
 // endregion: --- Tests

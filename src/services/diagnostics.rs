@@ -10,6 +10,7 @@ use log::error;
 
 use crate::Failure;
 use crate::domain::Action;
+use crate::services::bus_name::Claim;
 use crate::services::state_sync::ConnectionStatus;
 
 /// Maximum number of failed actions kept for the diagnostics view.
@@ -56,8 +57,21 @@ pub enum RuntimeStatus {
     /// The service started and is usable.
     Ready,
 
+    /// The service started, and waits for a bus name that another program
+    /// owns. It becomes usable when that program exits.
+    Waiting,
+
     /// The service could not start.
     Unavailable(Failure),
+}
+
+impl From<Claim> for RuntimeStatus {
+    fn from(claim: Claim) -> Self {
+        match claim {
+            Claim::Owned => Self::Ready,
+            Claim::Waiting => Self::Waiting,
+        }
+    }
 }
 
 /// A background worker the shell starts as it opens.
@@ -132,6 +146,44 @@ impl FeatureReport {
             availability,
             detail: detail.into(),
         }
+    }
+
+    /// The Notifications row, with how many notifications the server tracks
+    /// and how many of them are unread.
+    pub fn from_notification_status(status: &RuntimeStatus, tracked: usize, unread: u32) -> Self {
+        let (availability, detail) = match status {
+            RuntimeStatus::Pending => (
+                Availability::Pending,
+                format!("Starting; {tracked} tracked, {unread} unread"),
+            ),
+            RuntimeStatus::Ready => (
+                Availability::Ready,
+                format!("{tracked} tracked, {unread} unread"),
+            ),
+            RuntimeStatus::Waiting => (
+                Availability::Pending,
+                "Another program shows notifications; waiting for it to exit".to_owned(),
+            ),
+            RuntimeStatus::Unavailable(reason) => (Availability::Unavailable, reason.to_string()),
+        };
+        Self::new("Notifications", availability, detail)
+    }
+
+    /// The System tray row, with how many items the bar shows.
+    pub fn from_tray_status(status: &RuntimeStatus, visible: usize) -> Self {
+        let (availability, detail) = match status {
+            RuntimeStatus::Pending => (
+                Availability::Pending,
+                "Registering the StatusNotifierWatcher".to_owned(),
+            ),
+            RuntimeStatus::Ready => (Availability::Ready, format!("{visible} visible items")),
+            RuntimeStatus::Waiting => (
+                Availability::Pending,
+                "Another program hosts the tray; waiting for it to exit".to_owned(),
+            ),
+            RuntimeStatus::Unavailable(reason) => (Availability::Unavailable, reason.to_string()),
+        };
+        Self::new("System tray", availability, detail)
     }
 }
 
@@ -351,6 +403,98 @@ mod tests {
         );
         assert_eq!(history.start_failure(Worker::Battery), None);
         assert_eq!(history.entries().count(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_diagnostics_runtime_status_from_claim_waiting_is_not_a_failure() -> Result<()>
+    {
+        // -- Exec & Check
+        assert_eq!(RuntimeStatus::from(Claim::Owned), RuntimeStatus::Ready);
+        assert_eq!(RuntimeStatus::from(Claim::Waiting), RuntimeStatus::Waiting);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_diagnostics_from_notification_status_waiting_names_the_other_program()
+    -> Result<()> {
+        // -- Exec
+        let waiting = FeatureReport::from_notification_status(&RuntimeStatus::Waiting, 0, 0);
+        let ready = FeatureReport::from_notification_status(&RuntimeStatus::Ready, 3, 1);
+        let starting = FeatureReport::from_notification_status(&RuntimeStatus::Pending, 0, 0);
+        let failed = FeatureReport::from_notification_status(
+            &RuntimeStatus::Unavailable(Error::custom("no session bus").into()),
+            0,
+            0,
+        );
+
+        // -- Check
+        assert_eq!(
+            waiting,
+            FeatureReport::new(
+                "Notifications",
+                Availability::Pending,
+                "Another program shows notifications; waiting for it to exit",
+            )
+        );
+        assert_eq!(
+            ready,
+            FeatureReport::new("Notifications", Availability::Ready, "3 tracked, 1 unread")
+        );
+        assert_eq!(
+            starting,
+            FeatureReport::new(
+                "Notifications",
+                Availability::Pending,
+                "Starting; 0 tracked, 0 unread",
+            )
+        );
+        assert_eq!(
+            failed,
+            FeatureReport::new("Notifications", Availability::Unavailable, "no session bus")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_diagnostics_from_tray_status_waiting_names_the_other_program() -> Result<()> {
+        // -- Exec
+        let waiting = FeatureReport::from_tray_status(&RuntimeStatus::Waiting, 2);
+        let ready = FeatureReport::from_tray_status(&RuntimeStatus::Ready, 2);
+        let starting = FeatureReport::from_tray_status(&RuntimeStatus::Pending, 0);
+        let failed = FeatureReport::from_tray_status(
+            &RuntimeStatus::Unavailable(Error::custom("no session bus").into()),
+            0,
+        );
+
+        // -- Check
+        assert_eq!(
+            waiting,
+            FeatureReport::new(
+                "System tray",
+                Availability::Pending,
+                "Another program hosts the tray; waiting for it to exit",
+            )
+        );
+        assert_eq!(
+            ready,
+            FeatureReport::new("System tray", Availability::Ready, "2 visible items")
+        );
+        assert_eq!(
+            starting,
+            FeatureReport::new(
+                "System tray",
+                Availability::Pending,
+                "Registering the StatusNotifierWatcher",
+            )
+        );
+        assert_eq!(
+            failed,
+            FeatureReport::new("System tray", Availability::Unavailable, "no session bus")
+        );
 
         Ok(())
     }

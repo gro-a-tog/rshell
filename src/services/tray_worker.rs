@@ -10,6 +10,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use log::info;
+
+use crate::services::bus_name::Claim;
 use crate::services::status_notifier::{
     NotifierItem, StatusNotifier, WATCHER_BUS_NAME, to_tray_entry,
 };
@@ -32,10 +35,10 @@ pub enum TrayCommand {
 pub enum TrayResult {
     RegistrationFailed(crate::Failure),
 
-    /// The watcher registration result.
-    Registered {
-        owns_service: bool,
-    },
+    /// How the watcher's claim on its bus name stands: sent once after the
+    /// registration, and once more when a name the watcher waited for
+    /// arrives.
+    Watcher(Claim),
 
     /// The confirmed tray items after a scan.
     Items(Vec<TrayItem>),
@@ -90,8 +93,10 @@ impl TrayWorker {
         std::thread::Builder::new()
             .name(crate::services::thread_name::TRAY.into())
             .spawn(move || {
-                let notifier = match StatusNotifier::register(&watcher_bus_name) {
-                    Ok(notifier) => notifier,
+                let registered = StatusNotifier::register(&watcher_bus_name)
+                    .and_then(|notifier| Ok((notifier.claim()?, notifier)));
+                let (mut claim, notifier) = match registered {
+                    Ok(registered) => registered,
                     Err(error) => {
                         let _ = result_tx.send(TrayResult::RegistrationFailed(
                             crate::Error::from(error).into(),
@@ -99,9 +104,13 @@ impl TrayWorker {
                         return;
                     }
                 };
-                let _ = result_tx.send(TrayResult::Registered {
-                    owns_service: notifier.owns_service(),
-                });
+                if claim == Claim::Waiting {
+                    info!(
+                        "another program owns {watcher_bus_name} and hosts the tray; \
+                         rshell takes over when it exits"
+                    );
+                }
+                let _ = result_tx.send(TrayResult::Watcher(claim));
                 let mut previous = Vec::new();
                 loop {
                     match cmd_rx.recv_timeout(SCAN_INTERVAL) {
@@ -135,6 +144,13 @@ impl TrayWorker {
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    if claim == Claim::Waiting && matches!(notifier.claim(), Ok(Claim::Owned)) {
+                        claim = Claim::Owned;
+                        info!("rshell now owns {watcher_bus_name} and hosts the tray");
+                        if result_tx.send(TrayResult::Watcher(claim)).is_err() {
+                            break;
+                        }
                     }
                 }
             })?;
