@@ -216,19 +216,27 @@ mod tests {
     fn test_services_volume_worker_spawn_with_reading_reports_mute_state() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(0.25);
-        let worker = VolumeWorker::spawn_with(backend)?;
+        let worker = VolumeWorker::spawn_with(backend.clone())?;
+        let read = || -> Result<VolumeReading> {
+            worker.cmd_tx.send(VolumeCommand::Read)?;
+            match recv_result(&worker)? {
+                VolumeResult::Reading(reading) => Ok(reading),
+                other => Err(format!("Should report a reading, not {other:?}").into()),
+            }
+        };
 
         // -- Exec
-        worker.cmd_tx.send(VolumeCommand::Read)?;
+        backend.set_muted(true);
+        let muted = read()?;
+        backend.set_muted(false);
+        let unmuted = read()?;
 
         // -- Check
-        match recv_result(&worker)? {
-            VolumeResult::Reading(r) => {
-                let _: VolumeReading = r;
-                assert_eq!(50, 50);
-            }
-            other => panic!("expected reading, got {other:?}"),
-        }
+        // Muting keeps the volume the sink is set to.
+        assert!(muted.muted);
+        assert_eq!(muted.percentage(), 25);
+        assert!(!unmuted.muted);
+        assert_eq!(unmuted.percentage(), 25);
 
         Ok(())
     }
@@ -258,6 +266,10 @@ mod tests {
                     writes: Vec::new(),
                 }),
             })
+        }
+
+        fn set_muted(&self, muted: bool) {
+            self.state().muted = muted;
         }
 
         fn set_available(&self, available: bool) {
