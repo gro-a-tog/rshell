@@ -231,10 +231,12 @@ impl Backdrops {
 /// The wallpaper's colours behind the surfaces of `namespace` on `output`,
 /// when rshell can prove that nothing else is behind them.
 ///
-/// That holds while no window on a visible workspace and no drawn layer
-/// surface below the surface touches it, or the strip around it that the
-/// compositor's blur mixes in. With xray the blur mixes in only the
-/// wallpaper, so only what lies under the surface itself counts.
+/// That holds while rshell's wallpaper surface covers the output, and no
+/// window on a visible workspace and no drawn layer surface below the
+/// surface touches it, or the strip around it that the compositor's blur
+/// mixes in. Another program's wallpaper is such a layer surface. With xray
+/// the blur mixes in only the wallpaper, so only what lies under the surface
+/// itself counts.
 fn wallpaper_behind(
     output: &OutputSurfaces,
     namespace: &str,
@@ -246,6 +248,18 @@ fn wallpaper_behind(
         Blur::Kawase { reach, xray, tone } => (reach, xray, Some(tone)),
         Blur::Unknown => return None,
     };
+    // A fractional scale can leave the reported surface one px short.
+    let [width, height] = output.size;
+    let covered = output.layers.iter().any(|(name, at)| {
+        name == WALLPAPER_NAMESPACE
+            && at.x <= 0
+            && at.y <= 0
+            && at.x + at.width >= width - 1
+            && at.y + at.height >= height - 1
+    });
+    if !covered {
+        return None;
+    }
     let mut range: Option<Backdrop> = None;
     for (depth, (_, area)) in output.layers.iter().enumerate() {
         if output.layers[depth].0 != namespace {

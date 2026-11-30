@@ -1329,6 +1329,25 @@ fn test_app_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_unt
         // It is dragged back down, and the bar thins again.
         report_surfaces(cx, &shell, &[Area::new(100, 36, 300, 200)], Blur::Off);
         assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, alone);
+        // Without rshell's wallpaper surface on the output, something else
+        // is the wallpaper there.
+        let bare = SurfaceLayout {
+            outputs: vec![OutputSurfaces {
+                name: "TEST-1".to_owned(),
+                size: [1280, 720],
+                windows: Vec::new(),
+                layers: vec![(BAR_NAMESPACE.to_owned(), Area::new(0, 0, 1280, 36))],
+            }],
+            blur: Blur::Off,
+        };
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.handle_update(SessionUpdate::SurfaceLayout { layout: Some(bare) }, cx);
+            });
+        });
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, assumed);
+        report_surfaces(cx, &shell, &[], Blur::Off);
+        assert_eq!(settled_bar_tokens(cx, &shell)?.opacity.glass, alone);
         // When the compositor stops answering, nothing is proven any more.
         cx.update(|cx| {
             shell.update(cx, |shell, cx| {
