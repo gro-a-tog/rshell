@@ -80,18 +80,25 @@ pub(super) fn launch(args: Args) -> Outcome {
                             let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
                             let worker = std::thread::Builder::new()
                                 .name(services::thread_name::COMMAND_SOCKET.into())
-                                .spawn(
-                                    move || match services::command_server::CommandServer::bind() {
-                                        Ok(server) => {
+                                .spawn(move || {
+                                    // While another rshell owns the socket, the worker
+                                    // waits for it here and keeps the command channel
+                                    // open.
+                                    match services::command_server::CommandServer::bind_when_free(
+                                        &shutdown_rx,
+                                    ) {
+                                        Ok(Some(server)) => {
                                             if let Err(error) = server.serve(&cmd_tx, shutdown_rx) {
                                                 warn!("the command socket stopped: {error}");
                                             }
                                         }
+                                        // The shell quit before the socket was free.
+                                        Ok(None) => {}
                                         Err(error) => {
                                             warn!("failed to open the command socket: {error}");
                                         }
-                                    },
-                                );
+                                    }
+                                });
                             // Without the worker the command channel closes, as it
                             // does when the socket cannot bind.
                             match worker {
