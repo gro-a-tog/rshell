@@ -47,6 +47,8 @@
             };
             strictDeps = true;
             cargoLock.lockFile = ./Cargo.lock;
+            # GPUI UI tests inspect bounds recorded only with debug assertions.
+            cargoCheckType = "debug";
             nativeBuildInputs = with pkgs; [
               autoPatchelfHook
               cargo
