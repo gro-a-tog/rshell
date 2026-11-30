@@ -20,8 +20,9 @@ use crate::services::default_apps::Category;
 use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
 use crate::services::hyprland::{Blur, OutputSurfaces, SurfaceLayout};
 use crate::services::output_router::Area;
-use crate::services::shell_config::{ConfigResult, Knob};
+use crate::services::shell_config::{ClockFormat, ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
+use crate::theme::controls;
 
 #[gpui_kit::test]
 fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut TestAppContext) {
@@ -237,6 +238,143 @@ fn test_app_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(cx: &mut T
         assert_eq!(saved.appearance.min_corner_radius, Knob::Set(9));
 
         cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_click_and_key_press_each_flip_a_toggle_and_the_setting_changes(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-toggle");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        click_control(&mut menu, "page-appearance")?;
+        let appearance =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| panel.read(cx).appearance);
+
+        // -- Exec & Check
+        // A click flips the toggle under the pointer.
+        assert!(!appearance(&mut menu).reduced_motion);
+        click_control(&mut menu, "toggle-Reduced motion")?;
+        assert!(appearance(&mut menu).reduced_motion);
+
+        // Tab moves to the next toggle, and Space and Enter each flip it.
+        press_key(&mut menu, "tab");
+        assert!(!appearance(&mut menu).wallpaper_accent);
+        press_key(&mut menu, "space");
+        assert!(appearance(&mut menu).wallpaper_accent);
+        press_key(&mut menu, "enter");
+        assert!(!appearance(&mut menu).wallpaper_accent);
+        // Shift+Tab goes back to the toggle the click left on.
+        press_key(&mut menu, "shift-tab");
+        press_key(&mut menu, "space");
+        assert!(!appearance(&mut menu).reduced_motion);
+        press_key(&mut menu, "space");
+        assert!(appearance(&mut menu).reduced_motion);
+
+        // Applying the page changes the setting the shell runs with.
+        let accepted = apply_settings(&mut menu, &shell, &panel)?;
+        assert!(accepted.appearance.reduced_motion);
+        assert!(!accepted.appearance.wallpaper_accent);
+        menu.read(|cx| assert!(shell.read(cx).tokens().preferences().reduced_motion));
+        let saved = crate::services::shell_config::load_from_path(&config_path)?;
+        assert!(saved.appearance.reduced_motion);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_choosing_a_segment_changes_the_setting(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-segment");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        click_control(&mut menu, "page-shell")?;
+        let clock = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| shell.read(cx).shell_config.shell.clock_format)
+        };
+        assert_eq!(clock(&mut menu), ClockFormat::TwentyFourHour);
+
+        // -- Exec
+        click_control(&mut menu, "clock-12")?;
+        let accepted = apply_settings(&mut menu, &shell, &panel)?;
+
+        // -- Check
+        assert_eq!(accepted.shell.clock_format, ClockFormat::TwelveHour);
+        assert_eq!(clock(&mut menu), ClockFormat::TwelveHour);
+
+        // The keyboard chooses a segment too: Shift+Tab goes back to
+        // 24-hour, and Space chooses it.
+        press_key(&mut menu, "shift-tab");
+        press_key(&mut menu, "space");
+        let accepted = apply_settings(&mut menu, &shell, &panel)?;
+        assert_eq!(accepted.shell.clock_format, ClockFormat::TwentyFourHour);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_settings_selected_tab_and_focused_control_draw_different_signals(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-signals");
+        let shell = create_shell(cx, &config_path)?;
+        let tokens = cx.read(|cx| shell.read(cx).tokens().clone());
+
+        // -- Exec
+        let looks = |state| {
+            [
+                controls::ghost_style(state, &tokens),
+                materials::resolve_style(state, MaterialType::Utility, &tokens),
+            ]
+        };
+        let resting = looks(ControlState::Resting);
+        let focused = looks(ControlState::Focused);
+        let selected = looks(ControlState::Selected);
+
+        // -- Check
+        for ((resting, focused), selected) in resting.into_iter().zip(focused).zip(selected) {
+            // Selection changes the fill, the border, and the ink.
+            assert_ne!(selected.0, focused.0);
+            assert_ne!(selected.1, focused.1);
+            assert_ne!(selected.2, focused.2);
+            // Keyboard focus leaves the border and the ink alone.
+            assert_eq!(focused.1, resting.1);
+            assert_eq!(focused.2, resting.2);
+        }
+        // Focus is a ring that stands off the control, in its own colour.
+        let ring = tokens.focus;
+        assert!(ring.width > 0. && ring.gap > 0.);
+        assert_ne!(ring.ring, tokens.selection.border);
+        // A toggle that is on is neither: it fills its track with the accent.
+        let (on, off) = (
+            controls::switch_style(true, &tokens),
+            controls::switch_style(false, &tokens),
+        );
+        assert_ne!(on.track, off.track);
+        assert_ne!(on.knob_offset, off.knob_offset);
+
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -2078,6 +2216,69 @@ fn test_app_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");
+    }
+}
+
+/// Opens Settings and returns the menu window that holds it and its panel.
+fn open_settings(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+) -> Result<(AnyWindowHandle, Entity<super::settings::SettingsPanel>)> {
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+    cx.run_until_parked();
+    let (menu, panel) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.system_menu_window, shell.settings_entity.clone())
+    });
+    Ok((
+        menu.ok_or("Should open the system menu window")?,
+        panel.ok_or("Should have the Settings panel")?,
+    ))
+}
+
+/// Clicks the middle of the control drawn with this id, as a pointer would.
+fn click_control(cx: &mut gpui_kit::VisualTestContext, id: &'static str) -> Result<()> {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(id)
+        .ok_or_else(|| format!("Should draw the control {id}"))?;
+    cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    Ok(())
+}
+
+/// Presses and releases one key. A control acts when the key comes up.
+fn press_key(cx: &mut gpui_kit::VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(key);
+    let os = cx.read(|cx| cx.platform_info().os);
+    if let Ok(keystroke) = gpui_kit::Keystroke::parse_with_os(key, os) {
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    }
+    cx.run_until_parked();
+}
+
+/// Applies the panel's pending settings and waits for the shell to take them.
+fn apply_settings(
+    cx: &mut gpui_kit::VisualTestContext,
+    shell: &Entity<ShellApp>,
+    panel: &Entity<super::settings::SettingsPanel>,
+) -> Result<crate::services::shell_config::ShellConfig> {
+    cx.update(|_, cx| panel.update(cx, |panel, cx| panel.apply_pending_config(cx)));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let result =
+            cx.update(|_, cx| shell.update(cx, |shell, cx| shell.poll_shell_config_result(cx)));
+        match result {
+            Some(ConfigResult::Accepted(config)) => {
+                cx.run_until_parked();
+                return Ok(config);
+            }
+            Some(ConfigResult::Rejected(message)) => {
+                return Err(format!("Settings were rejected: {message}").into());
+            }
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            None => return Err("the Settings worker did not return a result".into()),
+        }
     }
 }
 

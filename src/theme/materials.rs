@@ -2,8 +2,9 @@
 //!
 //! Pure state-to-style mapping plus GPUI elements for paper, ambient glass,
 //! utility glass, frost, droplet, and button controls. Interaction states
-//! (resting, hovered, focused, pressed, disabled) are resolved to colors by
-//! pure functions so they can be tested without a display.
+//! (resting, hovered, focused, selected, pressed, disabled) are resolved to
+//! colors by pure functions so they can be tested without a display. The
+//! shapes that say what a control does are in `controls`.
 //!
 //! Transparency is decoration, never structure. Reduced-transparency,
 //! high-contrast, and power-saving preferences resolve to solid colors while
@@ -18,8 +19,8 @@ use gpui_kit::{
 
 use crate::theme::depth::{self, Card};
 use crate::theme::meniscus::Shadow;
-use crate::theme::tokens::Shape;
-use crate::theme::{Color, ControlState, MaterialType, Tokens};
+use crate::theme::tokens::{SelectionToken, Shape};
+use crate::theme::{Color, ControlState, MaterialType, Tokens, controls};
 
 /// The colour emoji family that UI text falls back to.
 pub const EMOJI_FONT_FAMILY: &str = "Noto Color Emoji";
@@ -92,16 +93,27 @@ pub(crate) fn blend_toward(base: Rgba, target: Rgba, factor: f32) -> Rgba {
 ///
 /// The tokens already hold each material's fill for the preferences, solid
 /// or translucent and raised for contrast, so this only applies the state.
+///
+/// A selection is the hug on any material: its fill, its accent border, and
+/// the accent ink. Keyboard focus changes no colour here. It is the ring
+/// that [`controls::focus_ring`] draws outside the control.
 pub fn resolve_style(
     state: ControlState,
     kind: MaterialType,
     tokens: &Tokens,
 ) -> (Rgba, Option<Rgba>, Rgba) {
+    if state == ControlState::Selected {
+        let SelectionToken { fill, border, text } = tokens.selection;
+        let border = if tokens.preferences().high_contrast {
+            tokens.accent_ink
+        } else {
+            border
+        };
+        return (to_rgba(fill), Some(to_rgba(border)), to_rgba(text));
+    }
     let base = tokens.material(kind);
     let background = state.fill(base.background, tokens.accent);
-    let border = if state == ControlState::Focused {
-        Some(tokens.focus.color)
-    } else if tokens.preferences().high_contrast {
+    let border = if tokens.preferences().high_contrast {
         Some(if kind == MaterialType::Droplet {
             tokens.accent_ink
         } else {
@@ -204,15 +216,21 @@ fn interactive_control(
     let (background, edge, ink) = resolve_style(state, kind, tokens);
     let (hovered, _, _) = resolve_style(ControlState::Hovered, kind, tokens);
     let (pressed, _, _) = resolve_style(ControlState::Pressed, kind, tokens);
-    let focus = focus_color(tokens);
-    div()
+    let selected = state == ControlState::Selected;
+    // The hug takes the chip radius and a bold label (section 6.3, study 5).
+    let radius = if selected {
+        tokens.radii.chip
+    } else {
+        radius(kind, tokens)
+    };
+    let control = div()
         .id(id)
-        .h(px(28.))
+        .h(px(tokens.controls.target))
         .px_2()
         .flex()
         .items_center()
         .flex_shrink_0()
-        .rounded(px(radius(kind, tokens)))
+        .rounded(px(radius))
         .bg(background)
         .text_color(ink)
         .text_size(px(12.))
@@ -221,9 +239,15 @@ fn interactive_control(
         .cursor_pointer()
         .focusable()
         .tab_index(0)
-        .hover(move |style| style.bg(hovered))
-        .active(move |style| style.bg(pressed))
-        .focus_visible(move |style| style.border_color(focus))
+        .when(selected, |control| {
+            control.font_weight(gpui_kit::FontWeight::BOLD)
+        })
+        .when(!selected, |control| {
+            control
+                .hover(move |style| style.bg(hovered))
+                .active(move |style| style.bg(pressed))
+        });
+    controls::focus_ring(control, radius, tokens)
 }
 
 /// The bar's chrome background: ambient glass, with preference fallbacks.
@@ -240,7 +264,8 @@ pub fn bar_edge(tokens: &Tokens) -> Rgba {
     }
 }
 
-/// Focus ring color for keyboard focus indicators.
+/// The accent in use, opaque: an input's focused border, and accent marks.
+/// A control's keyboard focus is [`controls::focus_ring`].
 pub fn focus_color(tokens: &Tokens) -> Rgba {
     to_rgba(tokens.focus.color)
 }
@@ -467,15 +492,76 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_materials_resolve_style_focused_adds_focus_border() -> Result<()> {
+    fn test_theme_materials_resolve_style_focused_keeps_the_resting_border() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let (_, resting, _) = resolve_style(ControlState::Resting, MaterialType::Utility, &tokens);
+
+        // -- Exec
+        let (_, border, _) = resolve_style(ControlState::Focused, MaterialType::Utility, &tokens);
+
+        // -- Check
+        // Focus is a ring outside the control, never a border change.
+        assert_eq!(border, resting);
+        assert_ne!(border, Some(to_rgba(tokens.focus.color)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_materials_resolve_style_selected_draws_the_hug_on_any_material() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
 
+        // -- Exec & Check
+        for kind in [MaterialType::Utility, MaterialType::Frost] {
+            let selected = resolve_style(ControlState::Selected, kind, &tokens);
+            assert_eq!(
+                selected,
+                (
+                    to_rgba(tokens.selection.fill),
+                    Some(to_rgba(tokens.selection.border)),
+                    to_rgba(tokens.selection.text),
+                )
+            );
+            // Selection never looks like focus, or like any other state.
+            for state in [
+                ControlState::Resting,
+                ControlState::Hovered,
+                ControlState::Focused,
+                ControlState::Pressed,
+                ControlState::Disabled,
+            ] {
+                let other = resolve_style(state, kind, &tokens);
+                assert_ne!(selected.0, other.0, "{state:?} fill");
+                assert_ne!(selected.1, other.1, "{state:?} border");
+                assert_ne!(selected.2, other.2, "{state:?} text");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_materials_resolve_style_selected_high_contrast_borders_in_accent_ink()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::new(
+            Default::default(),
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        );
+
         // -- Exec
-        let (_, border, _) = resolve_style(ControlState::Focused, MaterialType::Paper, &tokens);
+        let (fill, border, text) =
+            resolve_style(ControlState::Selected, MaterialType::Utility, &tokens);
 
         // -- Check
-        assert_eq!(border, Some(to_rgba(tokens.focus.color)));
+        assert_eq!(border, Some(to_rgba(tokens.accent_ink)));
+        assert_eq!(fill.a, 1.);
+        assert!(to_color(text).contrast_ratio(to_color(fill)) >= MIN_TEXT_CONTRAST);
 
         Ok(())
     }

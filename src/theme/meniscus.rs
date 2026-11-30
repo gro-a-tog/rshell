@@ -32,6 +32,7 @@ pub struct Meniscus {
     pub fallback: Fallbacks,
     pub radii: Radii,
     pub spacing: Spacing,
+    pub controls: Controls,
     pub motion: Motion,
 
     /// What the contrast rule checks text against. §8 *(new, rshell)*
@@ -494,6 +495,86 @@ pub struct Spacing {
     pub panel_padding: f32,
 }
 
+/// The control shapes and the signal of each state. §3, §6.3, §7, §8
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Controls {
+    /// The least height of a target, 28. §8
+    pub target: f32,
+
+    /// The selection hug. *(rcodE)* §6.3
+    pub selection: Selection,
+
+    /// The keyboard focus ring. §8
+    pub focus: FocusRing,
+
+    /// The toggle. §3, §7
+    pub toggle: Toggle,
+
+    /// The segmented control. §3, §7
+    pub segmented: Segmented,
+}
+
+/// A selection: one rounded rectangle at the chip radius, white 82% with an
+/// accent border at 38%, that hugs the selected row. Its label turns bold
+/// accent ink. *(rcodE)* §6.3 study 5
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Selection {
+    /// Tint, `#FFFFFF`.
+    pub tint: Color,
+
+    /// Tint opacity, 82%.
+    pub opacity: Opacity,
+
+    /// The accent's opacity in the border, 38%.
+    pub border: Opacity,
+}
+
+/// The keyboard focus ring of a rounded rectangle: a 2 px accent ring at 60%
+/// with a 3 px gap. §8
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct FocusRing {
+    /// The ring's width in px.
+    pub width: f32,
+
+    /// The gap between the control and its ring in px.
+    pub gap: f32,
+
+    /// The accent's opacity in the ring.
+    pub opacity: Opacity,
+}
+
+/// A toggle: a pill track, filled with the accent when on, and a droplet
+/// knob. §3, §7. The document gives the shape and not its size, so the sizes
+/// are rshell's. *(new, rshell)*
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Toggle {
+    /// The track's width, 36.
+    pub width: f32,
+
+    /// The track's height, 20.
+    pub height: f32,
+
+    /// The gap between the knob and the track's edge, 2.
+    pub inset: f32,
+
+    /// The track while off, black 10%.
+    pub off: Color,
+}
+
+/// A segmented control: a group at the group radius whose active segment is
+/// a mini droplet. §3, §7
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Segmented {
+    /// The padding between the group's edge and its segments, 2.
+    /// *(new, rshell)*
+    pub padding: f32,
+}
+
 // region:    --- Defaults
 
 impl Default for Palette {
@@ -753,6 +834,31 @@ impl Default for Spacing {
         Self {
             scale: [4., 6., 8., 10., 12., 14., 18., 24.],
             panel_padding: 16.,
+        }
+    }
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            target: 28.,
+            selection: Selection {
+                tint: Color::white(),
+                opacity: Opacity::from_percent(82),
+                border: Opacity::from_percent(38),
+            },
+            focus: FocusRing {
+                width: 2.,
+                gap: 3.,
+                opacity: Opacity::from_percent(60),
+            },
+            toggle: Toggle {
+                width: 36.,
+                height: 20.,
+                inset: 2.,
+                off: black(10),
+            },
+            segmented: Segmented { padding: 2. },
         }
     }
 }

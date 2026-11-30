@@ -10,9 +10,12 @@
 //! - `depth` works out the room a frost card's shadow needs, the card's
 //!   outline with its nub, and the shadow's pixels.
 //! - `materials` turns resolved tokens into GPUI styles and elements.
+//! - `controls` draws the shapes that say what a control does: the toggle,
+//!   the segmented control, the ghost button, the selection hug, and the
+//!   focus ring.
 //!
-//! Everything except `materials` is plain Rust, so it is tested without a
-//! display.
+//! Everything except `materials` and `controls` is plain Rust, so it is
+//! tested without a display.
 
 // region:    --- Modules
 
@@ -24,6 +27,7 @@ mod motion;
 mod preferences;
 mod tokens;
 
+pub mod controls;
 pub mod manifest;
 pub mod materials;
 

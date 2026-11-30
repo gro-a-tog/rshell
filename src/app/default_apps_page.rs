@@ -7,7 +7,7 @@ use log::error;
 
 use super::ShellApp;
 use crate::services::default_apps::{self, Category, Command, Reading, Update};
-use crate::theme::{ControlState, materials};
+use crate::theme::{ControlState, controls, materials};
 use crate::{Error, Failure};
 
 /// A request the worker has not answered yet.
@@ -288,7 +288,7 @@ impl Render for DefaultAppsPage {
                 ControlState::Disabled
             };
             page = page.child(
-                materials::control(("default-app", index), &tokens, state)
+                controls::ghost(format!("default-app-{index}"), &tokens, state)
                     .w_full()
                     .justify_between()
                     .gap_2()
@@ -326,12 +326,13 @@ impl DefaultAppsPage {
         let label = category.label();
         let Choice { id, name, selected } = choice;
         let state = match (selected, enabled) {
-            (true, _) => ControlState::Focused,
+            (true, _) => ControlState::Selected,
             (false, true) => ControlState::Resting,
             (false, false) => ControlState::Disabled,
         };
-        materials::control(format!("default-app-choice-{id}"), tokens, state)
+        controls::ghost(format!("default-app-choice-{id}"), tokens, state)
             .ml_3()
+            .aria_selected(selected)
             .justify_between()
             .gap_2()
             .aria_label(if selected {
@@ -339,7 +340,6 @@ impl DefaultAppsPage {
             } else {
                 format!("{label}: {name}")
             })
-            .when(selected, |control| control.font_weight(FontWeight::BOLD))
             .child(div().min_w(px(0.)).truncate().child(name))
             .when(selected, |control| control.child("Default"))
             .when(!selected && enabled, |control| {

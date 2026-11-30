@@ -3,8 +3,9 @@
 use super::*;
 use crate::services::network::{ConnectionKind, NetworkStatus};
 use crate::services::quick_controls;
+use crate::theme::controls;
 use gpui_kit::assets::IconName;
-use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
+use gpui_kit::{Role, ScrollDelta, ScrollEvent, Svg};
 use std::sync::PoisonError;
 use std::time::Instant;
 
@@ -813,11 +814,6 @@ impl SystemMenu {
                 ("wifi", "Wi-Fi", state.wifi),
                 ("bluetooth", "Bluetooth", state.bluetooth),
             ] {
-                let style = if enabled == Some(true) {
-                    ControlState::Focused
-                } else {
-                    ControlState::Resting
-                };
                 let value = match enabled {
                     Some(true) if id == "wifi" => match &self.shell.read(cx).network_status {
                         NetworkStatus::Connected {
@@ -834,12 +830,22 @@ impl SystemMenu {
                     None => "Unavailable".into(),
                 };
                 list = list.child(
-                    materials::control(id, tokens, style)
+                    materials::control(id, tokens, ControlState::Resting)
                         .w_full()
-                        .justify_between()
+                        .gap_2()
+                        .role(Role::Switch)
+                        .aria_toggled(controls::toggled(enabled == Some(true)))
                         .aria_label(format!("{label}, {value}"))
                         .child(label)
-                        .child(div().min_w(px(0.)).truncate().child(value))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_right()
+                                .child(value),
+                        )
+                        .children(enabled.map(|on| controls::switch(on, tokens)))
                         .when_some(enabled.filter(|_| !pending), |button, enabled| {
                             button.on_click(cx.listener(move |view, _, _, cx| {
                                 let action = if id == "wifi" {
@@ -877,11 +883,12 @@ impl SystemMenu {
                         format!("power-{profile}"),
                         tokens,
                         if selected {
-                            ControlState::Focused
+                            ControlState::Selected
                         } else {
                             ControlState::Resting
                         },
                     )
+                    .aria_selected(selected)
                     .w_full()
                     .justify_between()
                     .child(name.to_owned())
@@ -1121,28 +1128,29 @@ impl SystemMenu {
         let awake = shell.keep_awake.is_some();
         let pending = shell.keep_awake_pending;
         row = row.child(
-            materials::control(
-                "keep-awake",
-                tokens,
-                if awake {
-                    ControlState::Focused
-                } else {
-                    ControlState::Resting
-                },
-            )
-            .aria_label("Keep Awake")
-            .child(icon(IconName::Coffee, ink))
-            .child(if pending {
-                "Starting…"
-            } else if awake {
-                "Awake · On"
-            } else {
-                "Keep Awake"
-            })
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.shell
-                    .update(cx, |shell, cx| shell.toggle_keep_awake(cx));
-            })),
+            materials::control("keep-awake", tokens, ControlState::Resting)
+                .gap_2()
+                .role(Role::Switch)
+                .aria_toggled(controls::toggled(awake))
+                .aria_label("Keep Awake")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(icon(IconName::Coffee, ink))
+                        .child(if pending {
+                            "Starting…"
+                        } else if awake {
+                            "Awake · On"
+                        } else {
+                            "Keep Awake"
+                        }),
+                )
+                .child(controls::switch(awake, tokens))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.shell
+                        .update(cx, |shell, cx| shell.toggle_keep_awake(cx));
+                })),
         );
         for (id, label, symbol) in [
             ("settings", "Settings", IconName::Settings),
@@ -1521,6 +1529,11 @@ fn sensor_size(bytes: u64) -> String {
 
 impl Render for SystemMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening a page removes the control that had focus. The menu takes
+        // focus back, so Tab and Escape still reach it.
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         let shell = self.shell.read(cx);
         let tokens = shell.surface_tokens(NAMESPACE, None, window);
         let time = shell.time();
@@ -1559,11 +1572,21 @@ impl Render for SystemMenu {
             .flex_col()
             .gap_3()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                    view.close(cx);
-                }
-            }))
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        view.close(cx);
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        // Tab reaches every control of the menu and its pages.
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                }),
+            )
             .child(
                 div()
                     .flex()

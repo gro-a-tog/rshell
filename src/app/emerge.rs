@@ -103,7 +103,7 @@ pub(crate) fn bar_trigger(
 ) -> Div {
     use crate::theme::ControlState;
     let (fill, edge, _) =
-        materials::resolve_style(ControlState::Focused, MaterialType::Utility, tokens);
+        materials::resolve_style(ControlState::Selected, MaterialType::Utility, tokens);
     let edge = edge.unwrap_or(fill);
     let reduced = tokens.preferences().reduced_motion;
     let spring = tokens.motion.popover.trigger_spring;

@@ -41,12 +41,15 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[fallback]` | `glass`, `utility`, `frost`, `edge`: the solid fills for reduced transparency and high contrast |
 | `[radii]` | `chip`, `button`, `field`, `group`, `container`, `minimum` |
 | `[spacing]` | `scale` (eight growing steps), `panel_padding` |
+| `[controls]` | `target` (the least height of a target, 28 or more), `selection = { tint, opacity, border }` (the hug of a selected row or tab, and the accent's opacity in its border), `focus = { width, gap, opacity }` (the keyboard focus ring), `toggle = { width, height, inset, off }` (the pill track, the knob's gap to its edge, and the track's colour while off), `segmented = { padding }` |
 | `[motion]` | `micro`, `small`, `medium`, `large`, `hero`, `reduced`, `ease_in_out`, `ease_out`, `overshoot`, `overshoot_soft`, `press_spring`, `tooltip_delay`, `popover = { open, close, seed, trigger_spring, page_blob_opacity, page_fade_end }`, `drag = { slide, settle, spring }`, `dock = { reveal_delay, hide_delay, enter_timeout }`, `marquee = { pause, speed }` |
 | `[contrast]` | `darkest`, `lightest`: the range of colours assumed behind a translucent surface where rshell cannot know them. `measure_wallpaper`: a switch, on unless set to `false`, that checks a surface with only the wallpaper behind it against the wallpaper's colours instead |
 
 A `shadow` is `{ key = { sigma, y, color }, contact = { sigma, y, color } }`, and the pressed droplet's `shadow` is one `{ sigma, y, color }` layer.
 
 rshell draws `frost.shadow` and `frost.rim` around every frost panel and the notification card: the dark rim line just outside the card's outline and the light one just inside it. A panel that opened from a control on the bar or the dock carries the `frost.nub`, which points at that control and may not be taller than it is wide. Each of these layer surfaces is larger than its card by the room the shadow needs, which is two σ of the key layer on every side, moved down by its `y`. With the built-in σ 16 and y 12 that is 32 px at the sides, 20 px above, and 44 px below. The room takes no pointer input and is not blurred.
+
+The selection hug is drawn on frost, so its `opacity` is a minimum like a material's: it rises until the accent ink reads on it at 4.5:1. A toggle's track must fit in a target and hold its knob, and a selection, its border, and the focus ring must each show.
 
 Some tokens describe things rshell does not draw yet. These are the droplet's layers other than its body and refraction edge, its sizes and pressed state, dark frost, the paper and droplet shadows, and palette colours such as `selection` and `terminal`. rshell checks them now, and they take effect when those surfaces are drawn.
 
