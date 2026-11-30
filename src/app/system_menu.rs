@@ -1529,6 +1529,11 @@ fn sensor_size(bytes: u64) -> String {
 
 impl Render for SystemMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening a page removes the control that had focus. The menu takes
+        // focus back, so Tab and Escape still reach it.
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
         let shell = self.shell.read(cx);
         let tokens = shell.surface_tokens(NAMESPACE, None, window);
         let time = shell.time();
@@ -1567,11 +1572,21 @@ impl Render for SystemMenu {
             .flex_col()
             .gap_3()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                    view.close(cx);
-                }
-            }))
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key.eq_ignore_ascii_case("escape") {
+                        view.close(cx);
+                    } else if key.eq_ignore_ascii_case("tab") {
+                        // Tab reaches every control of the menu and its pages.
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                }),
+            )
             .child(
                 div()
                     .flex()
