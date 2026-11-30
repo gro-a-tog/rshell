@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Corners, IntoElement, PathBuilder, Pixels, RenderImage, Rgba, Size, Window,
+    Corners, IntoElement, PathBuilder, Pixels, RenderImage, Rgba, Role, Size, Window,
     WindowBackgroundAppearance, canvas, div, point, prelude::*, px,
 };
 
@@ -190,6 +190,10 @@ pub fn utility_element(
 }
 
 /// Compact Utility control with a visible edge and interaction states.
+///
+/// It is a button to assistive technology. A caller that makes it a switch,
+/// a tab, or a list item sets that role, and a caller whose control shows
+/// no text adds an `aria_label`.
 pub fn control(
     id: impl Into<gpui_kit::ElementId>,
     tokens: &Tokens,
@@ -227,6 +231,7 @@ fn interactive_control(
     };
     let control = div()
         .id(id)
+        .role(Role::Button)
         .h(px(tokens.controls.target))
         .px_2()
         .flex()
