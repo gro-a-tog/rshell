@@ -93,6 +93,27 @@ $releases
 RELEASES
 }
 
+# Another release job can publish a higher version after this one listed the
+# tags and before it created its page, and that page then loses Latest to this
+# one. So list the tags again once the page exists, and give Latest to the
+# highest released version that has a page. A version whose page is still
+# missing takes Latest when its own job creates the page.
+hand_latest_to_higher_release() {
+    marked=$version
+    while read_releases && is_newer "$latest" "$marked"; do
+        if higher_page=$(gh api "repos/$repo/releases/tags/v$latest" --jq .html_url 2>&1); then
+            gh release edit "v$latest" --repo "$repo" --latest
+            echo "v$latest was released meanwhile, so it is marked Latest instead of v$marked."
+            marked=$latest
+        elif printf '%s\n' "$higher_page" | grep -q 'HTTP 404'; then
+            return 0
+        else
+            echo "error: cannot check the v$latest release page on $repo: $higher_page" >&2
+            exit 1
+        fi
+    done
+}
+
 # Sets main_commit to the tip of main on the remote and fetches that commit if
 # it is missing. It reads the remote directly, so it works whatever refspec the
 # remote fetches.
@@ -190,6 +211,9 @@ elif printf '%s\n' "$page" | grep -q 'HTTP 404'; then
         echo "would publish the $tag release page on $repo with $latest_flag"
     else
         gh release create "$tag" --repo "$repo" --title "rshell $version" --generate-notes --verify-tag "$latest_flag"
+        if [ "$latest_flag" = --latest ]; then
+            hand_latest_to_higher_release
+        fi
     fi
 else
     echo "error: cannot check the $tag release page on $repo: $page" >&2
