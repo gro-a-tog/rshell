@@ -33,6 +33,7 @@ This directory is the maintained source for verifying rshell's user-facing behav
 - The harness cannot hold a button across calls, so a pointer drag has no driver, and it types only printable ASCII. Report an entry point that needs more as unreachable, and give the attempted path and the missing driver.
 - A sub-feature marked `No recipe yet` has a driver but no recorded steps. Drive it, record the coordinates and the end state in its feature file, and only then report it verified.
 - Do not report a skipped entry point as verified through a different path.
+- `V doctor` ends with the number of ERROR lines in `logs/rshell.log`. Opening and closing panels, the launcher, tooltips, and the OSD pill leaves it at 0. Report a higher count with the lines.
 
 ## Feature entry contract
 

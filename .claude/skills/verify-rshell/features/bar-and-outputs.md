@@ -24,7 +24,7 @@ Preconditions:
 - `V run -- hyprctl -j monitors` lists only `WAYLAND-1`.
 
 - **Baseline surfaces.** Run `V shot baseline`. `baseline.layers.json` lists `rshell.wallpaper` at 0,0 1280x720 and `rshell-bar` at 0,0 1280x36, both under `WAYLAND-1`.
-- **Bar and wallpaper content.** Look at `baseline.png`. It shows the bar, with workspace `1` and `No active window` at the left, CPU and RAM figures, network and volume icons, and the time and date at the right, over a solid `#1f6f8b` wallpaper. To check the color, run `magick baseline.png -crop 1x1+640+400 txt:`, which reports `#1F6F8B`.
+- **Bar and wallpaper content.** Look at `baseline.png`. It shows the bar, with workspace `1` and `No active window` at the left, CPU and RAM figures, network and volume icons, and the time and date at the right, over a solid `#1f6f8b` wallpaper. To check the color, run `magick baseline.png -crop 1x1+640+400 txt:`, which reports `#1F6F8B`. The fixture is 64x64 and is drawn enlarged, and its edges are the same colour: the same command at `+0+400`, `+1279+400`, and `+640+719` reports `#1F6F8B` each time.
 - **Add an output.** Run `V run -- hyprctl output create headless RSV-2`. Exit code `0` and stdout `ok`. Then `V wait-layer rshell.wallpaper --count 2` reports 2 layer surfaces.
 - **State with two outputs.** Run `V shot outputs-two`. `outputs-two.monitors.json` lists `WAYLAND-1` at 0,0 and `RSV-2` at 1280,0. `outputs-two.layers.json` lists `rshell.wallpaper` under both monitors and `rshell-bar` only under `WAYLAND-1`.
 - **Remove the output.** Run `V run -- hyprctl output remove RSV-2`. Exit code `0` and stdout `ok`. Then `V wait-layer rshell.wallpaper --count 1` reports 1 layer surface.
