@@ -231,7 +231,9 @@ impl Dock {
     }
 
     /// Tell the dock when the pointer comes onto `surface`, its root or its
-    /// edge strip, and when it leaves.
+    /// edge strip, and when it leaves. A surface that maps under a resting
+    /// pointer hears of it too: the compositor reports the pointer entering,
+    /// and GPUI passes that on as a motion.
     fn watch_pointer(surface: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         bar_tooltip::on_pointer(
             surface,

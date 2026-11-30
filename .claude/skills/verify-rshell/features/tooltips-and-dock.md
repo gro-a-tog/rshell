@@ -13,7 +13,9 @@ A control of the bar or a tile of the dock shows a tooltip once the pointer has 
 - `dock-glass` draws the persistent dock as utility glass with its rim, and the running dot at 3:1 on its tile.
 - `tooltip-press` closes the tooltip when its control is pressed. No recipe yet.
 - `tooltip-motion` fades the tooltip in over 90 ms with a 4 px rise. Unreachable in a run: a `shot` takes longer than the fade.
-- `dock-frost` draws the dock as frost when it is revealed from the screen edge. No recipe yet.
+- `dock-frost` draws the dock as frost when it is revealed from the screen edge. The `dock-edge-reveal` shot shows it; no colour figures yet.
+- `dock-edge-reveal` reveals the dock after a dwell on the bottom edge, keeps it while the pointer is on it, and hides it once the pointer has left: from a tile, from the padding, or through the top edge.
+- `tooltip-control-gone` closes the tooltip when its control is no longer drawn. Unreachable in a run: the battery needs the system bus and the weather needs the network. The scenario test `test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_control` covers it.
 
 ## How to get to it (user POV)
 
@@ -36,7 +38,11 @@ Preconditions:
 - **Leave.** Run `V pointer move 640 678`, wait a second for the tooltip, then `V pointer move 640 400`. Half a second later `V run -- hyprctl -j layers` lists no `rshell-tooltip`.
 - **The overview is open.** Open the system menu with `V pointer click 1180 18` and `V wait-layer rshell-system-menu`, wait a second, and click the overview button with `V pointer click 991 393`. After `V wait-layer rshell-overview`, run `V pointer move 640 678`, wait 1.2 s, and run `V shot overview-no-tooltip`: its layers list `rshell-overview` and `rshell-dock` and no `rshell-tooltip`. Close the overview with `V key Escape`, run `V pointer move 640 670`, and a second later the layers list the tile's tooltip again.
 - **Dock glass.** Run `V pointer move 640 400` and `V shot dark-dock`. The dock is a rounded rectangle of pale glass with a light inner rim, `#D4D7DB` over the dark wallpaper and `#F0EFED` over the pale one, around a tile of `#E5EAEF` and `#EAEDF1`. The last `rshell-dock` line in `logs/rshell.log` ends `(wallpaper), glass 84%, frost 54%` over the pale wallpaper. `V contrast dark-dock 634 688 648 700 --ink 3584E4` measures the running dot against its tile: 3.11:1 over the dark wallpaper and 3.21:1 over the pale one.
-- **Proof.** Keep the screenshots named above with their `layers.json` files, the `.run.txt` file of each `contrast`, `pointer`, and `rshell launcher` step, and `logs/rshell.log`.
+- **Edge reveal.** Turn on the Apps button as `features/frost-depth.md` does under "Launcher from the dock", so the dock has two tiles. Run `V run -- rshell settings` and `V wait-layer rshell-system-menu`, click the Shell tab with `V pointer click 1115 120`, run `V pointer scroll 1076 300 20`, switch on `Reveal dock at the bottom edge` with `V pointer click 1217 209`, click `Apply Shell` with `V pointer click 949 373`, and close Settings with `V key Escape`. Run `V pointer move 640 300`. `V wait-layer rshell-dock-edge` reports one surface, 110x3 at 585,717, and `V wait-layer rshell-dock --absent` reports none.
+- **The revealed dock stays under the pointer.** Run `V pointer move 640 718` and then `V pointer move 615 690` with nothing between them. Three seconds later `V shot dock-revealed-resting` shows the frost dock and the tooltip `Foot · Right-click to pin`, and its layers list `rshell-dock`, 110x60 at 585,660, and `rshell-tooltip`.
+- **It hides after the pointer leaves from a tile.** Run `V pointer move 640 300`. `V wait-layer rshell-dock --absent --timeout 3` reports 0 surfaces and `V wait-layer rshell-dock-edge` reports one.
+- **From the padding and through the top edge.** Reveal the dock again each time. For the padding, replace the tile with `V pointer move 588 690`. For the top edge, rest on the tile, then run `V pointer move 615 654`, which is 6 px over the dock. Both end with `rshell-dock` absent and `rshell-dock-edge` mapped.
+- **Proof.** Keep the screenshots named above with their `layers.json` files, the `.run.txt` file of each `contrast`, `pointer`, `wait-layer`, and `rshell launcher` step, and `logs/rshell.log`.
 
 ## Gotchas
 
@@ -46,3 +52,5 @@ Preconditions:
 - The dock shows only while `$XDG_RUNTIME_DIR/hypr-float-ws/<workspace>` exists and a tile has something to show. rshell reads that every 250 ms.
 - A tiled window lies under the bar and the dock, so their tint rises to the assumed backdrop. Float the window away first, or the dock's colours differ from the figures.
 - The tooltips of the system menu's icon and tray rows are drawn inside the menu's surface. They are dark frost too, and no `rshell-tooltip` layer maps for them.
+- A revealed dock gives the pointer 750 ms to reach it. Each `V pointer move` removes its pointer device when it returns, so a dock that maps after that hears of no pointer, where a real mouse would enter it. Send the move onto the dock straight after the move to the edge: a `sleep`, a `shot`, or a `hyprctl` call between the two lets the 750 ms pass, and the dock hides as it does for a pointer that never arrived.
+- The same removal sends no leave, so the dock stays while the pointer rests on it for as long as no other `V pointer` command runs.
