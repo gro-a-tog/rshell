@@ -184,9 +184,10 @@ impl CommandServer {
     ///
     /// # Errors
     ///
-    /// Fails when the socket cannot be bound for another reason, such as a
-    /// runtime directory that other users can enter. Waiting for the socket
-    /// is not an error.
+    /// Fails when the first attempt cannot bind the socket for another
+    /// reason, such as a runtime directory that other users can enter.
+    /// Waiting for the socket is not an error, and neither is an attempt that
+    /// fails during the wait: it is logged and made again.
     pub fn bind_when_free(shutdown: &Receiver<()>) -> crate::Result<Option<Self>> {
         let path = socket_path();
         retry_bind(
@@ -359,24 +360,42 @@ impl CommandServer {
 /// before the next one, and stops with `Ok(None)` when `wait` returns true.
 /// It logs the wait once, and logs once more when the wait ends with a
 /// server.
+///
+/// An error of the first `bind` ends the loop. An error of a later one does
+/// not, because it can pass: two shells that waited for one socket both bind
+/// it when it is free, and one of them fails. The loop logs the first error
+/// of a row, waits as it does for another server, and calls `bind` again.
 fn retry_bind(
     mut bind: impl FnMut() -> io::Result<Option<CommandServer>>,
     mut wait: impl FnMut(Duration) -> bool,
 ) -> crate::Result<Option<CommandServer>> {
     let mut waited = false;
+    let mut failing = false;
     loop {
-        if let Some(server) = bind()? {
-            if waited {
-                info!("rshell now owns the command socket and answers commands");
+        match bind() {
+            Ok(Some(server)) => {
+                if waited {
+                    info!("rshell now owns the command socket and answers commands");
+                }
+                return Ok(Some(server));
             }
-            return Ok(Some(server));
-        }
-        if !waited {
-            waited = true;
-            info!(
-                "another rshell owns the command socket and answers commands; \
-                 this one takes over when it exits"
-            );
+            Ok(None) => {
+                failing = false;
+                if !waited {
+                    waited = true;
+                    info!(
+                        "another rshell owns the command socket and answers commands; \
+                         this one takes over when it exits"
+                    );
+                }
+            }
+            Err(error) if !waited => return Err(error.into()),
+            Err(error) => {
+                if !failing {
+                    failing = true;
+                    warn!("the command socket cannot be bound, retrying: {error}");
+                }
+            }
         }
         if wait(BIND_RETRY_INTERVAL) {
             return Ok(None);
@@ -564,6 +583,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::services::test_log;
     use std::collections::VecDeque;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::{self, Sender};
@@ -1126,6 +1146,97 @@ mod tests {
     }
 
     #[test]
+    fn test_services_command_server_retry_bind_waiting_server_binds_when_the_error_clears()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("wait-error")?;
+        let sock = dir.join("rshell.sock");
+        // Another shell owns the socket.
+        let mut first = Some(CommandServer::bind_at(sock.clone())?);
+        let mut waits = 0;
+
+        // -- Exec
+        let (bound, logged) = test_log::logged_during(|| {
+            retry_bind(
+                || CommandServer::try_bind_at(sock.clone()),
+                |_| {
+                    waits += 1;
+                    let changed = match waits {
+                        // The server waits for the other shell. From now on
+                        // a bind fails, because others can enter the
+                        // directory.
+                        1 => set_mode(&dir, 0o755),
+                        // The bind failed, and the next one fails too.
+                        2 => Ok(()),
+                        // The error clears, and the other shell exits.
+                        3 => {
+                            first = None;
+                            set_mode(&dir, 0o700)
+                        }
+                        // The socket is free, so a fourth wait is one too
+                        // many.
+                        _ => return true,
+                    };
+                    changed.is_err()
+                },
+            )
+        });
+        let server = bound?.ok_or("Should bind once the error clears")?;
+
+        // -- Check
+        assert_eq!(
+            waits, 3,
+            "Should wait once for the server and twice for the error"
+        );
+        let [warning] = logged.as_slice() else {
+            return Err(format!("Should log a row of bind errors once: {logged:?}").into());
+        };
+        assert_eq!(warning.level, log::Level::Warn);
+        assert_eq!(
+            warning.text,
+            "the command socket cannot be bound, retrying: \
+             runtime directory has overly permissive permissions"
+        );
+        let (shutdown, thread) = serve_as(server, "second")?;
+        assert_eq!(ask(&sock)?, "second");
+
+        stop(&shutdown, thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_first_error_ends_without_a_wait() -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("first-error")?;
+        let sock = dir.join("rshell.sock");
+        set_mode(&dir, 0o755)?;
+        let mut waits = 0;
+
+        // -- Exec
+        let bound = retry_bind(
+            || CommandServer::try_bind_at(sock.clone()),
+            |_| {
+                waits += 1;
+                true
+            },
+        );
+
+        // -- Check
+        let error = bound.err().ok_or("Should fail without a wait")?;
+        assert_eq!(
+            error.to_string(),
+            "runtime directory has overly permissive permissions"
+        );
+        assert_eq!(waits, 0, "Should not wait after an error of the first bind");
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_services_command_server_try_bind_at_leaves_a_server_with_a_full_queue_alone()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1219,8 +1330,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rshell-cmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        set_mode(&dir, 0o700)?;
         Ok(dir)
+    }
+
+    /// Sets who can enter `dir`. A server binds a socket only in a directory
+    /// that nobody else can enter, so `0o755` makes every bind there fail.
+    fn set_mode(dir: &Path, mode: u32) -> io::Result<()> {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
     }
 
     /// Serves `server` on a thread, and answers every dispatched command with

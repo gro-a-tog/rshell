@@ -10,6 +10,13 @@
 //! After a protocol error GPUI goes on polling the dead socket, and
 //! `wayland-backend` logs the error again on every pass, about 50,000 times a
 //! second. [`DisplayWatch`] ends rshell at the first such record.
+//!
+//! `wayland-backend` hands the record to the `log` crate only when it is
+//! built with its `log` feature, and prints it to stderr otherwise, where the
+//! watch cannot read it. `Cargo.toml` asks for the feature, so that the watch
+//! does not depend on GPUI asking for it. The tests take the record from the
+//! backend itself, so they fail when an update gives it another target,
+//! level, or wording.
 
 use std::thread::ThreadId;
 
@@ -140,6 +147,7 @@ mod tests {
     use wayland_client::{Connection, backend::WaylandError};
 
     use super::*;
+    use crate::services::test_log::{self, Logged};
 
     const BACKEND_TARGET: &str = "wayland_backend::sys::client_impl";
 
@@ -158,13 +166,18 @@ mod tests {
         let (watch, kept, losses) = watch();
 
         // -- Exec
-        let error = read_error(&connection)?;
-        log_as_backend(&watch, &error);
+        let (error, logged) = lose(&connection, &watch)?;
 
         // -- Check
         assert!(matches!(error, WaylandError::Io(_)), "{error}");
-        assert_eq!(*lock(&losses), [error.to_string()]);
-        assert!(lock(&kept).is_empty());
+        let text = error.to_string();
+        assert_eq!(
+            *lock(&losses),
+            [text.as_str()],
+            "Should report the loss from what wayland-backend logged: {logged:?}"
+        );
+        // The watch takes the record, so the log shows the loss once.
+        assert!(!lock(&kept).contains(&text));
 
         Ok(())
     }
@@ -178,17 +191,22 @@ mod tests {
         let (watch, kept, losses) = watch();
 
         // -- Exec
-        let error = read_error(&connection)?;
-        log_as_backend(&watch, &error);
+        let (error, logged) = lose(&connection, &watch)?;
         // GPUI polls the dead connection again, and the error is logged again.
-        log_as_backend(&watch, &error);
+        let (_, logged_again) = lose(&connection, &watch)?;
 
         // -- Check
         assert!(matches!(error, WaylandError::Protocol(_)), "{error}");
         let text = error.to_string();
         assert!(text.starts_with("Protocol error 3 on object wl_display@1"));
-        assert_eq!(*lock(&losses), [text.clone(), text]);
-        assert!(lock(&kept).is_empty());
+        assert_eq!(
+            *lock(&losses),
+            [text.as_str(), text.as_str()],
+            "Should report the loss from what wayland-backend logged: \
+             {logged:?}, and then {logged_again:?}"
+        );
+        // Only what libwayland prints about the error passes through.
+        assert!(!lock(&kept).contains(&text));
 
         Ok(())
     }
@@ -317,13 +335,23 @@ mod tests {
             .build()
     }
 
-    /// Hand `watch` the record `wayland-backend` logs when it stores `error`.
-    fn log_as_backend(watch: &impl Log, error: &WaylandError) {
-        watch.log(&record(
-            Level::Error,
-            BACKEND_TARGET,
-            format_args!("{error}"),
-        ));
+    /// Reads `connection` until it fails, and hands `watch` what
+    /// `wayland-backend` logged about that on this thread, as the logger of a
+    /// running shell gets it. Returns the error and the records.
+    ///
+    /// The records are the backend's own. An update that logs the error under
+    /// another target, at another level, in other words, or not through the
+    /// `log` crate, therefore reaches the watch as it would in the shell.
+    fn lose(connection: &Connection, watch: &impl Log) -> Result<(WaylandError, Vec<Logged>)> {
+        let (error, logged) = test_log::logged_during(|| read_error(connection));
+        for logged in &logged {
+            watch.log(&record(
+                logged.level,
+                &logged.target,
+                format_args!("{}", logged.text),
+            ));
+        }
+        Ok((error?, logged))
     }
 
     /// The error `connection` fails with once it reads what its socket holds.
