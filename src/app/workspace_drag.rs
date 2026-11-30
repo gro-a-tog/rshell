@@ -12,6 +12,7 @@ const GAP: f32 = 10.;
 const PADDING: f32 = 12.;
 const MOTION_SECONDS: f32 = 0.18;
 const SHRINK_SETTLE_SECONDS: f32 = 0.55;
+const MAX_CAPTURES: usize = 12;
 pub(super) const DEFAULT_ELASTICITY: u8 = 50;
 
 /// The most tint the pane keeps while transparency is allowed.
@@ -333,24 +334,15 @@ impl ShellApp {
 
     pub(super) fn update_drag_rectangles(
         &mut self,
-        mut rectangles: Vec<WorkspaceRectangle>,
+        rectangles: Vec<WorkspaceRectangle>,
         cx: &mut Context<Self>,
     ) {
         let generation = self.workspace_drag.generation;
-        rectangles.retain(|rect| Some(&rect.address) != self.workspace_drag.address.as_ref());
-        let mut addresses = Vec::new();
-        for rect in &rectangles {
-            if addresses.len() == 12 {
-                break;
-            }
-            if !addresses.contains(&rect.address) {
-                addresses.push(rect.address.clone());
-            }
-        }
-        self.workspace_drag.rectangles = rectangles;
+        self.workspace_drag.set_rectangles(rectangles);
+        let addresses = self.workspace_drag.capture_addresses();
         cx.notify();
-        // Keep the number of compositor capture sessions bounded. Each worker
-        // stops after the first frame, and all workers stop when the drag ends.
+        // Each capture worker stops after the first frame, and all workers
+        // stop when the drag ends.
         cx.spawn(async move |shell, cx| {
             let mut pending = Vec::new();
             for address in addresses {
@@ -425,6 +417,28 @@ impl ShellApp {
 }
 
 impl WorkspaceDrag {
+    /// Keep `rectangles` for the miniatures, without the dragged window. The
+    /// compositor draws that window itself while it follows the pointer.
+    fn set_rectangles(&mut self, mut rectangles: Vec<WorkspaceRectangle>) {
+        rectangles.retain(|rect| Some(&rect.address) != self.address.as_ref());
+        self.rectangles = rectangles;
+    }
+
+    /// The windows to capture for the miniatures, at most `MAX_CAPTURES`, so
+    /// the number of compositor capture sessions stays bounded.
+    fn capture_addresses(&self) -> Vec<String> {
+        let mut addresses = Vec::new();
+        for rect in &self.rectangles {
+            if addresses.len() == MAX_CAPTURES {
+                break;
+            }
+            if !addresses.contains(&rect.address) {
+                addresses.push(rect.address.clone());
+            }
+        }
+        addresses
+    }
+
     fn local_point(&self, point: Option<[f32; 2]>) -> Option<[f32; 2]> {
         let [x, y] = point?;
         let [left, top] = self.origin?;
@@ -976,6 +990,47 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn test_app_workspace_drag_set_rectangles_leaves_out_dragged_window() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let rectangles = vec![
+            rectangle("0xabc", 1),
+            rectangle("0x1", 1),
+            rectangle("0x2", 2),
+        ];
+
+        // -- Exec
+        drag.set_rectangles(rectangles);
+
+        // -- Check
+        let addresses: Vec<_> = drag.rectangles.iter().map(|rect| &rect.address).collect();
+        assert_eq!(addresses, ["0x1", "0x2"]);
+        assert_eq!(drag.capture_addresses(), ["0x1", "0x2"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_capture_addresses_skips_repeats_and_stops_at_limit() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let mut rectangles = vec![rectangle("0x1", 1), rectangle("0x1", 2)];
+        rectangles.extend((2..=20).map(|window| rectangle(&format!("0x{window:x}"), 1)));
+        drag.set_rectangles(rectangles);
+
+        // -- Exec
+        let addresses = drag.capture_addresses();
+
+        // -- Check
+        let expected: Vec<_> = (1..=MAX_CAPTURES)
+            .map(|window| format!("0x{window:x}"))
+            .collect();
+        assert_eq!(addresses, expected);
+
+        Ok(())
+    }
+
     // -- Test Support
 
     const INSIDE: Option<[f32; 2]> = Some([600., 90.]);
@@ -987,6 +1042,17 @@ mod tests {
             address: Some("0xabc".to_owned()),
             pane_size: [1200., 180.],
             ..Default::default()
+        }
+    }
+
+    /// A window `address` that fills workspace `workspace`.
+    fn rectangle(address: &str, workspace: u64) -> WorkspaceRectangle {
+        WorkspaceRectangle {
+            address: address.to_owned(),
+            workspace,
+            position: [0., 0.],
+            size: [1., 1.],
+            title: format!("window {address}"),
         }
     }
 
