@@ -1237,11 +1237,11 @@ Recorded on 30 November 2026.
 
 ## Next implementation step
 
-Lane 1 (`entry-layout`) and the moves of lane 2 (`ui-layout`, part 2a) have landed. Part 2b is next, as a lane of its own: it splits `ShellApp`'s impl by concern into `ui/shell/*.rs`. Lane 3 (`blocking-lint`) follows it.
+Lanes 1 (`entry-layout`) and 2 (`ui-layout`) have landed. Lane 2 is complete, and lane 3 (`blocking-lint`) is next.
 
-Part 2a moved `app.rs`, `app/`, `top_bar.rs`, `greeter.rs`, `layer_shell.rs` and `capture/harness.rs` into `src/ui/`. It changed `mod` and `use` lines, visibility, paths and test names, and no function body. It differs from the sketch in these places:
+Lane 2 landed in two parts. Part 2a moved `app.rs`, `app/`, `top_bar.rs`, `greeter.rs`, `layer_shell.rs` and `capture/harness.rs` into `src/ui/`. Part 2b split `ShellApp`'s impl by concern into files under `ui/shell/`. The lane changed `mod` and `use` lines, visibility, paths and test names, and no function body. It differs from the sketch in these places:
 
-- **`ShellApp`'s impl is not split yet.** `ui/shell/root.rs` holds the struct and its whole impl. Part 2b splits the impl by concern into `ui/shell/*.rs` and makes every field `pub(in crate::ui)`. Until then a field or a method of `ShellApp` is `pub(in crate::ui)` only where a view or a scenario test outside `ui/shell/` reads it.
+- **`ui/shell/`.** `root.rs` holds `ShellApp`, its fields, how it is built and its `Render`, where the tree drew `ShellState`. Sixteen files hold the rest of its impl, one concern each: `appearance`, `clipboard`, `clock`, `commands`, `compositor`, `config`, `devices`, `diagnostics`, `dock`, `launcher`, `notifications`, `outputs`, `overview`, `popups`, `tray` and `wallpaper`. Most carry the name of the service that takes the concern over, so a later lane lifts one file. Every field of `ShellApp` is `pub(in crate::ui)`, and a method that only another file of `ui/shell/` calls is `pub(super)`.
 - **One `view.rs` per surface.** Each surface's directory holds a wiring-only `mod.rs` and the file that moved, named `view.rs`. `ui/bar/view.rs` is the former `top_bar.rs` whole, so `workspaces.rs`, `status.rs`, `controls.rs` and `clock.rs` wait for lane 6, and so does the end of the cycle between the shell root and the bar.
 - **Out of `app.rs`.** The overview, the wallpaper surface, Diagnostics, clipboard history and the launcher sat in `app.rs` beside `ShellApp`. Each view has its directory now. `ui/shell/open.rs` holds `open_shell` with the bar surface's open, `ui/shell/windows.rs` the deferred opens, and `ui/harness/smoke.rs` the `--smoke-test` window.
 - **Homes the tree did not draw.** `ui/osd/` holds the OSD pill and `mishap.rs`, `ui/settings/default_apps_page.rs` the Default apps page, and `ui/shell/backdrop.rs` the measurement of what is behind each surface, beside `ShellApp::surface_tokens`, which is its only caller.
@@ -1253,11 +1253,11 @@ Part 2a moved `app.rs`, `app/`, `top_bar.rs`, `greeter.rs`, `layer_shell.rs` and
 - **Test names.** A moved test starts with its new module path: `test_ui_<surface>_`, such as `test_ui_osd_pill_expires_and_closes_its_surface`.
 - **The capture test window.** `ui/harness/capture_test.rs` took its one test from `capture/mod_tests.rs`. It reads the controller from outside `capture/`, so `CaptureController`'s fields and `FRAME_QUEUE_CAPACITY` are `pub(crate)`.
 - **The directory check** is in `scripts/check`: a `src/**/x.rs` beside a directory `src/**/x/` fails, and the message names the `mod.rs` to make.
-- **Log lines name the new modules.** `env_logger` prints the module that logs, so `[ERROR rshell::app]` became `[ERROR rshell::ui::shell::root]`. `scripts/cli-matrix` compares stderr byte for byte, so it reports those lines. Stdout, every exit status, and the rest of stderr are unchanged.
+- **Log lines name the new modules.** `env_logger` prints the module that logs, so part 2a turned `[ERROR rshell::app]` into `[ERROR rshell::ui::shell::root]`, and part 2b gave each line the file of its concern, such as `[WARN rshell::ui::shell::wallpaper]`. `scripts/cli-matrix` leaves that module path out of its comparison. Stdout, every exit status, and the rest of stderr are unchanged.
 
-Part 2b moves each method of `ShellApp` out of `ui/shell/root.rs` into the file of its concern and changes no method body. It proves itself the way part 2a did, with the test count, `scripts/cli-matrix`, and one `verify-rshell` run.
+Part 2b moved each method of `ShellApp` out of `ui/shell/root.rs` into the file of its concern and changed no method body. Two comparisons of every function before and after, the test list, `scripts/cli-matrix`, and one `verify-rshell` run show it.
 
-Lane 3 finds the views under `src/ui/`. It adds the blocking group to `clippy.toml`, the Cargo `deny`s, a fn-level `legacy: lane N` expect at every existing site, and the `blocking_expect` scan.
+Lane 3 finds the views under `src/ui/` and `ShellApp`'s impl in one file per concern under `src/ui/shell/`. It adds the blocking group to `clippy.toml`, the Cargo `deny`s, a fn-level `legacy: lane N` expect at every existing site, and the `blocking_expect` scan.
 
 Lane 1 differed from the sketch in these places:
 
