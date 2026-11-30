@@ -20,7 +20,7 @@ use std::{
 };
 
 use derive_more::{Display, From};
-use log::warn;
+use log::{debug, warn};
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Maximum bytes read from one request-socket reply.
@@ -360,8 +360,12 @@ pub fn cursor_position(paths: &SocketPaths) -> Result<[f32; 2], IpcError> {
 }
 
 /// Whether the compositor carries the rshell drag-preview patch.
-pub fn supports_native_drag_preview(paths: &SocketPaths) -> bool {
-    request(paths, "rshell-drag-preview-version").is_ok_and(|reply| reply.trim() == "1")
+///
+/// Stock Hyprland answers the probe with an unknown-request message, so
+/// `Ok(false)` means the shell resizes the window instead.
+pub fn supports_native_drag_preview(paths: &SocketPaths) -> crate::Result<bool> {
+    let reply = request(paths, "rshell-drag-preview-version")?;
+    Ok(reply.trim() == "1")
 }
 
 /// A compositor-side scale of the dragged window, drawn by the rshell
@@ -409,8 +413,12 @@ impl NativeDragPreview {
 
 impl Drop for NativeDragPreview {
     fn drop(&mut self) {
-        // The compositor also resets the preview when the native drag ends.
-        let _ = self.dispatch_scale(1.);
+        // The compositor resets the preview itself when the native drag ends,
+        // and then rejects this reset because the window is no longer the drag
+        // target. Only a reset during the drag has to succeed.
+        if let Err(error) = self.dispatch_scale(1.) {
+            debug!("native drag preview reset was not applied: {error}");
+        }
     }
 }
 

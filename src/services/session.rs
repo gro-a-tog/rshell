@@ -1409,7 +1409,7 @@ mod tests {
         let paths = fixture.paths();
 
         // -- Exec & Check
-        assert!(hyprland::supports_native_drag_preview(&paths));
+        assert!(hyprland::supports_native_drag_preview(&paths)?);
         assert_eq!(fixture.next_request()?, "rshell-drag-preview-version");
 
         let preview = hyprland::NativeDragPreview::start(&paths, "0xabc", 50, false)?;

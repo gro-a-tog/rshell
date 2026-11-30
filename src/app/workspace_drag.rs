@@ -161,7 +161,12 @@ impl ShellApp {
                 let native_preview = cx
                     .background_executor()
                     .spawn(async move { hyprland::supports_native_drag_preview(&probe) })
-                    .await;
+                    .await
+                    .unwrap_or_else(|error| {
+                        warn!("could not probe for the native drag preview: {error}");
+                        false
+                    });
+                let mut cursor_failed = false;
                 loop {
                     let sampled_at = Instant::now();
                     let paths = paths.clone();
@@ -173,8 +178,19 @@ impl ShellApp {
                         if !shell.workspace_drag.accepts(generation) {
                             return false;
                         }
-                        let Ok(global_pointer) = pointer else {
-                            return true;
+                        // Keep the last state after a failed read and try again
+                        // on the next frame. Report the failure once per drag.
+                        let global_pointer = match pointer {
+                            Ok(point) => point,
+                            Err(error) => {
+                                if !cursor_failed {
+                                    cursor_failed = true;
+                                    warn!(
+                                        "could not read the cursor during a window drag: {error}"
+                                    );
+                                }
+                                return true;
+                            }
                         };
                         let pointer = shell.workspace_drag.local_point(Some(global_pointer));
                         let drag = &mut shell.workspace_drag;
