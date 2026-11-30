@@ -556,15 +556,10 @@ impl Slide {
 }
 
 /// The pane's fill: see-through frost, thin enough to show the dragged
-/// window the compositor draws below it, unless the preferences ask for
-/// solid surfaces.
+/// window the compositor draws below it, or solid frost when the preferences
+/// ask for solid surfaces.
 fn pane_fill(tokens: &Tokens) -> gpui_kit::Rgba {
-    let preferences = tokens.preferences();
-    if preferences.reduced_transparency || preferences.high_contrast {
-        materials::frost_palette(tokens).0
-    } else {
-        materials::to_rgba(tokens.see_through)
-    }
+    materials::to_rgba(tokens.see_through)
 }
 
 fn card_layout(
@@ -687,8 +682,8 @@ impl Render for DragStrip {
                             )
                         })
                         .when(!drag.images.contains_key(&rect.address), |tile| {
-                            // Like the card label, the title needs the full
-                            // frost tint under its ink.
+                            // Like the card label, the title sits on frost
+                            // raised until its ink reads.
                             tile.child(div().truncate().bg(tint).child(rect.title.clone()))
                         }),
                 );
@@ -713,8 +708,8 @@ impl Render for DragStrip {
                     .overflow_hidden()
                     .child(miniature)
                     .child(
-                        // The label keeps the full frost tint that its ink was
-                        // chosen for, because the pane alone is too thin.
+                        // The label sits on frost raised until its designed
+                        // ink reads, because the pane alone is too thin.
                         div()
                             .px_1()
                             .bg(tint)
@@ -1012,9 +1007,13 @@ mod tests {
         let (text_backing, ink, secondary) = materials::frost_palette(&tokens);
 
         // -- Exec & Check
-        // A black wallpaper is the darkest backdrop the strip can cover. Card
-        // labels use `ink`, and the titles of uncaptured windows `secondary`.
-        for ink in [ink, secondary].map(materials::to_color) {
+        // Card labels use `ink`, and the titles of uncaptured windows
+        // `secondary`. Both are the designed inks, and the backing rises to
+        // meet them.
+        let inks = [ink, secondary].map(materials::to_color);
+        assert_eq!(inks, [tokens.colors.ink, tokens.colors.ink_2]);
+        // A black wallpaper is the darkest backdrop the strip can cover.
+        for ink in inks {
             let thin = ink.contrast_ratio(over_black(pane_fill(&tokens)));
             assert!(thin < MIN_TEXT_CONTRAST, "{ink} on the pane: {thin}");
             let backed = ink.contrast_ratio(over_black(text_backing));

@@ -15,6 +15,7 @@
 //! for the motion sheet rather than tokens.
 
 use crate::theme::color::{Color, Opacity};
+use crate::theme::contrast::Backdrop;
 use crate::theme::motion::Motion;
 
 /// The complete token set.
@@ -31,6 +32,10 @@ pub struct Meniscus {
     pub radii: Radii,
     pub spacing: Spacing,
     pub motion: Motion,
+
+    /// The colours that can show through translucent surfaces, which the
+    /// contrast rule checks text against. §8 *(new, rshell)*
+    pub contrast: Backdrop,
 }
 
 /// Colour roles. *(rcodE)* §5.1
@@ -664,6 +669,23 @@ impl Default for Spacing {
 
 // endregion: --- Defaults
 
+// region:    --- Radii
+
+impl Radii {
+    /// The radius of a corner inside a rounded container, by the concentric
+    /// rule of section 3: the container's radius less the padding between
+    /// them, at least [`Radii::minimum`] and at most the container's own.
+    ///
+    /// Inside a 14 px container with 6 px of padding that is 8 px. A frost
+    /// panel's 16 px padding would leave nothing, so its contents take the
+    /// minimum.
+    pub fn concentric(&self, outer: f32, padding: f32) -> f32 {
+        (outer - padding).max(self.minimum).min(outer)
+    }
+}
+
+// endregion: --- Radii
+
 // region:    --- Support
 
 const fn white(percent: u8) -> Color {
@@ -675,3 +697,60 @@ const fn black(percent: u8) -> Color {
 }
 
 // endregion: --- Support
+
+// region:    --- Tests
+
+#[cfg(test)]
+mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+    use super::*;
+
+    #[test]
+    fn test_theme_meniscus_radii_concentric_subtracts_the_padding() -> Result<()> {
+        // -- Setup & Fixtures
+        let radii = Radii::default();
+
+        // -- Exec & Check
+        // Section 3's example: 14 outside, 6 padding, 8 inside.
+        assert_eq!(radii.concentric(14., 6.), 8.);
+        assert_eq!(radii.concentric(10., 2.), 8.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_meniscus_radii_concentric_clamps_to_the_minimum() -> Result<()> {
+        // -- Setup & Fixtures
+        let radii = Radii::default();
+
+        // -- Exec & Check
+        // A frost panel's 16 px padding would leave a negative radius.
+        assert_eq!(radii.concentric(14., 16.), 6.);
+        assert_eq!(radii.concentric(10., 4.), 6.);
+        let sharp = Radii {
+            minimum: 0.,
+            ..radii
+        };
+        assert_eq!(sharp.concentric(14., 16.), 0.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_meniscus_radii_concentric_never_exceeds_the_container() -> Result<()> {
+        // -- Setup & Fixtures
+        let radii = Radii {
+            minimum: 12.,
+            ..Radii::default()
+        };
+
+        // -- Exec & Check
+        assert_eq!(radii.concentric(8., 2.), 8.);
+        assert_eq!(radii.concentric(14., 16.), 12.);
+
+        Ok(())
+    }
+}
+
+// endregion: --- Tests

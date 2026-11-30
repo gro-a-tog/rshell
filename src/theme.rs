@@ -3,6 +3,8 @@
 //! - `meniscus` holds the design language's token set with its provenance,
 //!   and `motion` its durations, curves, and springs.
 //! - `manifest` reads `tokens.toml`, which overrides any of those tokens.
+//! - `contrast` finds the opacity a translucent material needs for its text
+//!   to read over the worst backdrop.
 //! - `tokens` resolves the set under the user's preferences into the values
 //!   views draw with.
 //! - `materials` turns resolved tokens into GPUI styles and elements.
@@ -13,6 +15,7 @@
 // region:    --- Modules
 
 mod color;
+mod contrast;
 mod meniscus;
 mod motion;
 mod preferences;
@@ -21,7 +24,9 @@ mod tokens;
 pub mod manifest;
 pub mod materials;
 
-pub use color::{Color, MIN_TEXT_CONTRAST};
+pub use color::Color;
+#[cfg(test)]
+pub use color::MIN_TEXT_CONTRAST;
 pub use meniscus::Meniscus;
 pub use motion::{CubicBezier, DockMotion, DragMotion};
 pub use preferences::Preferences;

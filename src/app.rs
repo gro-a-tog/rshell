@@ -59,6 +59,10 @@ const OUTPUT_ENV: &str = "RSHELL_OUTPUT";
 /// without compositor information.
 const BAR_OPEN_FALLBACK_MS: u64 = 750;
 
+/// The padding between the launcher's results list and its rows, in px. The
+/// rows' corners follow the list's by the concentric rule.
+const LAUNCHER_LIST_PADDING: f32 = 4.;
+
 /// The output, display, and logical width that identify one bar surface.
 #[derive(Clone, Debug, PartialEq)]
 struct BarTarget {
@@ -4251,7 +4255,7 @@ impl Render for DiagnosticsView {
                 .flex()
                 .px_2()
                 .py_1()
-                .rounded(px(materials::radius(MaterialType::Utility, &tokens)))
+                .rounded(px(tokens.inset_radius()))
                 .bg(
                     materials::resolve_style(ControlState::Resting, MaterialType::Utility, &tokens)
                         .0,
@@ -4688,7 +4692,7 @@ impl Render for ClipboardHistoryView {
                 .id(format!("clipboard-entry-{index}"))
                 .px_2()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(tokens.inset_radius()))
                 .flex()
                 .items_center()
                 .bg(background)
@@ -5008,7 +5012,9 @@ impl gpui_kit::Render for LauncherView {
                         .px_2()
                         .min_h(px(36.))
                         .flex_shrink_0()
-                        .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+                        .rounded(px(tokens
+                            .radii
+                            .concentric(tokens.inset_radius(), LAUNCHER_LIST_PADDING)))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -5110,11 +5116,11 @@ impl gpui_kit::Render for LauncherView {
                         .flex_col()
                         .flex_1()
                         .min_h(px(0.))
-                        .rounded(px(10.))
+                        .rounded(px(tokens.inset_radius()))
                         .border_1()
                         .border_color(rim.unwrap_or_else(|| materials::bar_edge(&tokens)))
                         .bg(fill)
-                        .p_1()
+                        .p(px(LAUNCHER_LIST_PADDING))
                         .child(list),
                 )
             })

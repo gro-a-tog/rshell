@@ -1056,7 +1056,7 @@ impl SystemMenu {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+                    .rounded(px(tokens.inset_radius()))
                     .bg(materials::resolve_style(
                         ControlState::Resting,
                         MaterialType::Utility,
@@ -1480,7 +1480,7 @@ impl SystemMenu {
             .id(name.clone())
             .aria_label(accessible_label)
             .p_2()
-            .rounded(px(materials::radius(MaterialType::Utility, tokens)))
+            .rounded(px(tokens.inset_radius()))
             .bg(materials::resolve_style(ControlState::Resting, MaterialType::Utility, tokens).0)
             .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
                 shell.update(cx, |shell, _| {

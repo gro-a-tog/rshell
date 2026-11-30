@@ -55,6 +55,22 @@ impl Color {
         }
     }
 
+    /// This colour moved toward `target` by `amount`, from 0 (unchanged) to 1
+    /// (`target`). Every channel moves, alpha included, so mixing a
+    /// translucent fill toward an opaque colour also makes it more opaque.
+    pub fn mix(self, target: Color, amount: f32) -> Color {
+        let amount = amount.clamp(0., 1.);
+        let channel = |from: u8, to: u8| {
+            (f32::from(from) + (f32::from(to) - f32::from(from)) * amount).round() as u8
+        };
+        Color::new(
+            channel(self.red, target.red),
+            channel(self.green, target.green),
+            channel(self.blue, target.blue),
+            channel(self.alpha, target.alpha),
+        )
+    }
+
     /// This colour drawn over `backdrop` with source-over blending in sRGB,
     /// as the compositor blends a translucent surface over what is behind it.
     pub fn over(self, backdrop: Color) -> Color {

@@ -1,8 +1,14 @@
 //! The resolved tokens views draw with: the Meniscus token set under the
 //! user's appearance preferences and the wallpaper accent.
+//!
+//! Resolution applies two of the design language's rules. Each translucent
+//! material's tint opacity starts at its token and rises until its inks read
+//! (section 8, see `contrast`). And corners inside a panel follow the
+//! concentric rule (section 3, see [`Radii::concentric`]).
 
-use crate::theme::color::{Color, MIN_TEXT_CONTRAST};
-use crate::theme::meniscus::{Fallbacks, Meniscus, Palette, Radii};
+use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
+use crate::theme::contrast::{Backdrop, Surface};
+use crate::theme::meniscus::{Fallbacks, Meniscus, Palette, Radii, Spacing};
 use crate::theme::motion::Motion;
 use crate::theme::preferences::Preferences;
 
@@ -78,7 +84,7 @@ pub struct Tokens {
     pub focus: FocusToken,
     pub fallbacks: Fallbacks,
 
-    /// The designed colours.
+    /// The designed colours. Inks never change; materials rise to meet them.
     pub colors: Palette,
 
     /// The accent in use: the token's, or the wallpaper's.
@@ -91,16 +97,54 @@ pub struct Tokens {
     pub hairline: Color,
 
     /// The fill of a pane the compositor draws a window below, such as the
-    /// workspace drag pane: frost thinned so that window shows. Text on it
-    /// needs a frost backing.
+    /// workspace drag pane: frost thinned so that window shows, or solid
+    /// frost when transparency is not wanted. Text on it needs a frost
+    /// backing.
     pub see_through: Color,
 
     pub radii: Radii,
+    pub spacing: Spacing,
     pub motion: Motion,
     preferences: Preferences,
     meniscus: Meniscus,
     wallpaper_accent: Option<Color>,
 }
+
+/// A translucent material before the contrast rule: its tint, its solid
+/// fallback, the opacity it may not go below, and the text drawn on it.
+pub struct Translucent {
+    /// The token key of the tint, for errors.
+    pub key: &'static str,
+
+    tint: Color,
+    fallback: Color,
+    floor: Opacity,
+    inks: [Color; 2],
+    states: &'static [ControlState],
+}
+
+// region:    --- ControlState
+
+impl ControlState {
+    /// The states a control is drawn in with readable text. A disabled
+    /// control's text is muted on purpose, and WCAG exempts it.
+    pub const ENABLED: [Self; 4] = [Self::Resting, Self::Hovered, Self::Focused, Self::Pressed];
+
+    /// A control's fill in this state, from its resting fill. Hovering
+    /// lightens it with a trace of the accent, focus washes it with the
+    /// accent, pressing darkens it, and disabling fades it toward white.
+    pub fn fill(self, resting: Color, accent: Color) -> Color {
+        match self {
+            Self::Resting => resting,
+            Self::Hovered => resting.mix(Color::white(), 0.10).mix(accent, 0.04),
+            Self::Focused => resting.mix(accent, 0.10),
+            Self::Pressed => resting.mix(Color::black(), 0.10),
+            Self::Disabled => resting.mix(Color::white(), 0.30),
+        }
+    }
+}
+
+// endregion: --- ControlState
 
 // region:    --- Tokens
 
@@ -134,6 +178,13 @@ impl Tokens {
         }
     }
 
+    /// The corner radius of anything placed directly in a frost panel's
+    /// padding, by the concentric rule.
+    pub fn inset_radius(&self) -> f32 {
+        self.radii
+            .concentric(self.radii.container, self.spacing.panel_padding)
+    }
+
     fn resolve(
         meniscus: Meniscus,
         preferences: Preferences,
@@ -147,7 +198,9 @@ impl Tokens {
             droplet,
             fallback,
             radii,
+            spacing,
             motion,
+            contrast,
             ..
         } = meniscus;
         let accent = wallpaper_accent.unwrap_or(colors.accent);
@@ -156,11 +209,27 @@ impl Tokens {
             None => (colors.accent_ink, droplet.body),
         };
 
+        // Transparency is decoration. When it is not wanted, each material
+        // becomes its solid fallback, still lifted by its tint if its inks
+        // need it. Power saving keeps the tint and only drops the blur.
+        let solid = preferences.reduced_transparency || preferences.high_contrast;
+        let [ambient, utility, frost_material] = translucents(&meniscus);
+        let ambient_fill = ambient.resolve(solid, contrast, accent);
+        let utility_fill = utility.resolve(solid, contrast, accent);
+        let frost_fill = frost_material.resolve(solid, contrast, accent);
+        // A see-through pane carries no text of its own, so the contrast rule
+        // leaves its tint alone. It turns solid with frost.
+        let see_through = if solid {
+            frost_fill
+        } else {
+            frost.tint.with_opacity(frost.see_through_opacity)
+        };
+
         Self {
             ambient: MaterialToken {
                 shape: Shape::Rounded,
                 radius: radii.group,
-                background: glass.tint.with_opacity(glass.opacity),
+                background: ambient_fill,
                 border: Some(glass.rim.dark),
                 border_width: 1.,
                 text: colors.ink_glass,
@@ -168,9 +237,7 @@ impl Tokens {
             utility: MaterialToken {
                 shape: Shape::Rounded,
                 radius: radii.field,
-                background: glass
-                    .utility_tint
-                    .with_opacity(glass.opacity.stacked(glass.utility_opacity)),
+                background: utility_fill,
                 border: Some(glass.hairline),
                 border_width: 1.,
                 text: colors.ink_glass,
@@ -194,7 +261,7 @@ impl Tokens {
             frost: MaterialToken {
                 shape: Shape::Rounded,
                 radius: radii.container,
-                background: frost.tint.with_opacity(frost.popover_opacity),
+                background: frost_fill,
                 border: Some(frost.rim.dark),
                 border_width: 1.,
                 text: colors.ink,
@@ -205,8 +272,9 @@ impl Tokens {
             accent,
             accent_ink,
             hairline: glass.hairline,
-            see_through: frost.tint.with_opacity(frost.see_through_opacity),
+            see_through,
             radii,
+            spacing,
             motion,
             preferences,
             meniscus,
@@ -223,6 +291,85 @@ impl Default for Tokens {
 }
 
 // endregion: --- Tokens
+
+// region:    --- Translucent
+
+/// The translucent materials: ambient glass, utility glass, and frost.
+pub fn translucents(meniscus: &Meniscus) -> [Translucent; 3] {
+    let Meniscus {
+        colors,
+        glass,
+        frost,
+        fallback,
+        ..
+    } = *meniscus;
+    let glass_floor = glass.opacity;
+    [
+        Translucent {
+            key: "glass.tint",
+            tint: glass.tint,
+            fallback: fallback.glass,
+            floor: glass_floor,
+            inks: [colors.ink_glass, colors.ink_glass_2],
+            states: &[ControlState::Resting],
+        },
+        // Controls are drawn on utility glass, so every enabled state reads.
+        Translucent {
+            key: "glass.utility_tint",
+            tint: glass.utility_tint,
+            fallback: fallback.utility,
+            floor: glass_floor.stacked(glass.utility_opacity),
+            inks: [colors.ink_glass, colors.ink],
+            states: &ControlState::ENABLED,
+        },
+        Translucent {
+            key: "frost.tint",
+            tint: frost.tint,
+            fallback: fallback.frost,
+            floor: frost.popover_opacity,
+            inks: [colors.ink, colors.ink_2],
+            states: &[ControlState::Resting],
+        },
+    ]
+}
+
+impl Translucent {
+    /// The material's text on its tint, for the contrast rule.
+    pub fn surface(&self, accent: Color) -> Surface<'_> {
+        Surface {
+            tint: self.tint,
+            inks: &self.inks,
+            states: self.states,
+            accent,
+        }
+    }
+
+    /// The fill to draw, after the contrast rule.
+    ///
+    /// A translucent material rises from its floor until its inks read over
+    /// the worst `backdrop`. A solid one is its fallback, with its tint laid
+    /// over that fallback only as far as its inks need. The tokens are
+    /// validated so that every ink reads on its solid tint, so the search
+    /// ends below full opacity unless a wallpaper accent darkens the focused
+    /// fill; then the tint is drawn opaque.
+    fn resolve(&self, solid: bool, backdrop: Backdrop, accent: Color) -> Color {
+        let surface = self.surface(accent);
+        let full = Opacity::from_percent(100);
+        if solid {
+            let behind = Backdrop::solid(self.fallback);
+            let opacity = surface
+                .readable_opacity(Opacity::from_percent(0), behind)
+                .unwrap_or(full);
+            return self.tint.with_opacity(opacity).over(self.fallback);
+        }
+        let opacity = surface
+            .readable_opacity(self.floor, backdrop)
+            .unwrap_or(full);
+        self.tint.with_opacity(opacity)
+    }
+}
+
+// endregion: --- Translucent
 
 // region:    --- Support
 
@@ -295,14 +442,14 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_tokens_default_keeps_the_materials_rshell_has_drawn() -> Result<()> {
+    fn test_theme_tokens_default_keeps_the_designed_colours_and_edges() -> Result<()> {
         // -- Exec
         let tokens = Tokens::default();
 
         // -- Check
         assert_eq!(tokens.droplet.shape, Shape::Pill);
-        assert_eq!(tokens.ambient.background, Color::new(0xFA, 0xFA, 0xF9, 133));
-        assert_eq!(tokens.utility.background, Color::new(0xEC, 0xEE, 0xF2, 166));
+        assert_eq!(tokens.ambient.text, Color::from_rgb(0x4B, 0x50, 0x52));
+        assert_eq!(tokens.frost.text, Color::from_rgb(0x2E, 0x34, 0x36));
         assert_eq!(tokens.paper.border, Some(Color::new(0, 0, 0, 20)));
         assert_eq!(
             tokens.droplet.border,
@@ -314,12 +461,159 @@ mod tests {
     }
 
     #[test]
+    fn test_theme_tokens_default_raises_translucent_tints_until_their_inks_read() -> Result<()> {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        // The tints keep their colours and only gain opacity: glass for
+        // #6E7274, frost for #656769, both over a black backdrop.
+        assert_eq!(
+            tokens.ambient.background.alpha,
+            Opacity::from_percent(99).alpha()
+        );
+        assert_eq!(
+            tokens.frost.background.alpha,
+            Opacity::from_percent(93).alpha()
+        );
+        let tint = |color: Color| Color {
+            alpha: 255,
+            ..color
+        };
+        assert_eq!(
+            tint(tokens.ambient.background),
+            Color::from_rgb(0xFA, 0xFA, 0xF9)
+        );
+        assert_eq!(
+            tint(tokens.frost.background),
+            Color::from_rgb(0xF2, 0xF7, 0xFC)
+        );
+        for (fill, inks) in [
+            (
+                tokens.ambient.background,
+                [tokens.colors.ink_glass, tokens.colors.ink_glass_2],
+            ),
+            (
+                tokens.frost.background,
+                [tokens.colors.ink, tokens.colors.ink_2],
+            ),
+        ] {
+            for ink in inks {
+                assert!(ink.contrast_ratio(fill.over(Color::black())) >= MIN_TEXT_CONTRAST);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_default_utility_text_reads_in_every_enabled_state() -> Result<()> {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        for state in ControlState::ENABLED {
+            let fill = state.fill(tokens.utility.background, tokens.accent);
+            let shown = fill.over(Color::black());
+            assert!(
+                tokens.utility.text.contrast_ratio(shown) >= MIN_TEXT_CONTRAST,
+                "{state:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_set_preferences_reduced_transparency_lifts_the_solid_fallback()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut tokens = Tokens::default();
+
+        // -- Exec
+        tokens.set_preferences(Preferences {
+            reduced_transparency: true,
+            ..Preferences::default()
+        });
+
+        // -- Check
+        // Solid frost already reads, so it is the plain fallback. Solid
+        // glass reads #6E7274 at only 4.18:1, so its tint lifts it.
+        assert_eq!(tokens.frost.background, tokens.fallbacks.frost);
+        assert_eq!(tokens.ambient.background.alpha, 255);
+        assert_ne!(tokens.ambient.background, tokens.fallbacks.glass);
+        assert!(
+            tokens
+                .colors
+                .ink_glass_2
+                .contrast_ratio(tokens.ambient.background)
+                >= MIN_TEXT_CONTRAST
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_new_lighter_backdrop_needs_less_tint() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut meniscus = Meniscus::default();
+        meniscus.contrast.darkest = Color::from_rgb(0x80, 0x80, 0x80);
+
+        // -- Exec
+        let tokens = Tokens::new(meniscus, Preferences::default());
+
+        // -- Check
+        // A user who knows nothing darker than mid grey sits behind the
+        // shell gets lighter glass, still readable over that grey.
+        let default = Tokens::default();
+        assert!(tokens.ambient.background.alpha < default.ambient.background.alpha);
+        assert!(tokens.frost.background.alpha < default.frost.background.alpha);
+        let shown = tokens.ambient.background.over(meniscus.contrast.darkest);
+        assert!(tokens.colors.ink_glass_2.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_inset_radius_inside_a_frost_panel_takes_the_minimum() -> Result<()> {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        // 14 px container less 16 px padding leaves nothing, so 6 px holds.
+        assert_eq!(tokens.inset_radius(), 6.);
+        assert_eq!(tokens.inset_radius(), tokens.radii.minimum);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_theme_tokens_default_paper_text_meets_minimum_contrast() -> Result<()> {
         // -- Exec
         let tokens = Tokens::default();
 
         // -- Check
         assert!(tokens.paper.text.contrast_ratio(tokens.paper.background) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_control_state_fill_moves_each_state_its_own_way() -> Result<()> {
+        // -- Setup & Fixtures
+        let resting = Color::from_rgb(0xEC, 0xEE, 0xF2).with_opacity(Opacity::from_percent(65));
+        let accent = Color::from_rgb(0x35, 0x84, 0xE4);
+        let fill = |state: ControlState| state.fill(resting, accent);
+        let shown = |state: ControlState| fill(state).over(Color::black()).luminance();
+
+        // -- Exec & Check
+        // Each state is judged as drawn over a dark backdrop: hovering mixes
+        // in white and adds opacity, so the drawn fill is lighter.
+        assert_eq!(fill(ControlState::Resting), resting);
+        assert!(shown(ControlState::Hovered) > shown(ControlState::Resting));
+        assert!(shown(ControlState::Pressed) < shown(ControlState::Resting));
+        assert!(fill(ControlState::Focused).blue > fill(ControlState::Focused).red);
+        assert!(shown(ControlState::Disabled) > shown(ControlState::Hovered));
 
         Ok(())
     }

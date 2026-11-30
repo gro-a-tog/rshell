@@ -19,6 +19,7 @@ use std::time::Duration;
 use toml::{Table, Value};
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
+use crate::theme::contrast::Backdrop;
 use crate::theme::meniscus::{
     Caustic, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass, Glint,
     Gradient, Meniscus, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight, Shadow,
@@ -27,6 +28,7 @@ use crate::theme::meniscus::{
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
 };
+use crate::theme::tokens::translucents;
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -56,6 +58,11 @@ pub enum Error {
         ratio: f64,
         needed: f64,
     },
+
+    #[display(
+        "the text on `{tint}` reads at {ratio:.2}:1 even at full opacity, below the 4.5:1 it needs"
+    )]
+    Unreadable { tint: &'static str, ratio: f64 },
 
     #[display("token `{lesser}` must not exceed token `{greater}`")]
     OutOfOrder {
@@ -106,6 +113,7 @@ pub fn parse(text: &str) -> Result<Meniscus> {
 /// Check the rules the design language sets between tokens.
 pub fn validate(tokens: &Meniscus) -> Result<()> {
     validate_colors(tokens)?;
+    validate_materials(tokens)?;
     validate_rims(tokens)?;
     validate_shadows(tokens)?;
     validate_droplet(&tokens.droplet)?;
@@ -133,6 +141,7 @@ impl Override for Meniscus {
             "radii" => self.radii.apply(key, value),
             "spacing" => self.spacing.apply(key, value),
             "motion" => self.motion.apply(key, value),
+            "contrast" => self.contrast.apply(key, value),
             _ => Err(Error::UnknownKey(key.to_owned())),
         })
     }
@@ -390,6 +399,20 @@ impl Override for DropletLabel {
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             };
             *slot = length(key, value)?;
+            Ok(())
+        })
+    }
+}
+
+impl Override for Backdrop {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            let slot = match name {
+                "darkest" => &mut self.darkest,
+                "lightest" => &mut self.lightest,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            };
+            *slot = solid_color(key, value)?;
             Ok(())
         })
     }
@@ -697,6 +720,31 @@ fn validate_colors(tokens: &Meniscus) -> Result<()> {
             return Err(Error::BrokenRule {
                 key,
                 rule: "each lesser ink must be lighter than the ink above it",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Each translucent material's inks must read on its tint at full opacity in
+/// every state it is drawn in, or no opacity could make them readable.
+fn validate_materials(tokens: &Meniscus) -> Result<()> {
+    let backdrop = tokens.contrast;
+    if backdrop.darkest.luminance() > backdrop.lightest.luminance() {
+        return Err(Error::BrokenRule {
+            key: "contrast.darkest",
+            rule: "the darkest backdrop must not be lighter than the lightest",
+        });
+    }
+    let full = Opacity::from_percent(100);
+    for material in translucents(tokens) {
+        let ratio = material
+            .surface(tokens.colors.accent)
+            .worst_ratio(full, backdrop);
+        if ratio < MIN_TEXT_CONTRAST {
+            return Err(Error::Unreadable {
+                tint: material.key,
+                ratio,
             });
         }
     }
@@ -1319,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_manifest_parse_overrides_droplet_layers() -> Result<()> {
+    fn test_theme_manifest_parse_overrides_droplet_layers_and_the_backdrop() -> Result<()> {
         // -- Setup & Fixtures
         let text = r##"
             [droplet]
@@ -1327,6 +1375,9 @@ mod tests {
             sheen = { hover = 85 }
             glint = { x = 0.25 }
             pressed = { shadow = { sigma = 3 } }
+
+            [contrast]
+            darkest = "#202020"
         "##;
 
         // -- Exec
@@ -1343,6 +1394,8 @@ mod tests {
             tokens.droplet.pressed.shadow.y,
             built_in.droplet.pressed.shadow.y
         );
+        assert_eq!(tokens.contrast.darkest, Color::from_rgb(0x20, 0x20, 0x20));
+        assert_eq!(tokens.contrast.lightest, Color::white());
 
         Ok(())
     }
@@ -1387,6 +1440,37 @@ mod tests {
             return Err("a glint outside the droplet should be invalid".into());
         };
         assert_eq!(key, "droplet.glint.x");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_rejects_control_text_unreadable_when_pressed() -> Result<()> {
+        // -- Exec
+        // #656769 reads on the resting utility tint, but not once a press
+        // darkens it, and no opacity can fix that.
+        let result = parse("[colors]\nink_glass = \"#656769\"");
+
+        // -- Check
+        let Err(Error::Unreadable { tint, ratio }) = result else {
+            return Err("pressed control text should be unreadable".into());
+        };
+        assert_eq!(tint, "glass.utility_tint");
+        assert!(ratio < MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_rejects_a_backdrop_range_that_is_upside_down() -> Result<()> {
+        // -- Exec
+        let result = parse("[contrast]\ndarkest = \"#FFFFFF\"\nlightest = \"#000000\"");
+
+        // -- Check
+        let Err(Error::BrokenRule { key, .. }) = result else {
+            return Err("an upside-down backdrop should break a rule".into());
+        };
+        assert_eq!(key, "contrast.darkest");
 
         Ok(())
     }
