@@ -17,12 +17,15 @@ macro_rules! thread_names {
 thread_names! {
     BACKLIGHT = "rshell-backlight";
     BATTERY = "rshell-battery";
+    CAPTURE = "rshell-capture";
     CHILD_STDERR = "rshell-child-err";
     CHILD_STDOUT = "rshell-child-out";
     CLIPBOARD = "rshell-clipboard";
+    COMMAND_SOCKET = "rshell-command-socket";
     DEFAULT_APPS = "rshell-default-apps";
     HYPRLAND_COMMANDS = "rshell-hypr-commands";
     HYPRLAND_EVENTS = "rshell-hypr-events";
+    HYPRLAND_SURFACES = "rshell-hypr-surfaces";
     LAUNCHER = "rshell-launcher";
     MEDIA = "rshell-media";
     NETWORK = "rshell-network";
@@ -54,15 +57,9 @@ mod tests {
 
     #[test]
     fn test_services_thread_name_all_names_differ_within_the_bytes_linux_keeps() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut names: Vec<String> = ALL.iter().map(|name| (*name).to_owned()).collect();
-        names.extend(literal_names(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        )?);
-
         // -- Exec
         let mut shown: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for name in &names {
+        for name in ALL {
             assert!(
                 name.is_ascii() && name.starts_with("rshell-"),
                 "Should name the thread rshell-<purpose>: {name}"
@@ -75,7 +72,23 @@ mod tests {
         let alike: Vec<_> = shown.values().filter(|names| names.len() > 1).collect();
         assert!(
             alike.is_empty(),
-            "Should differ within {KEPT_BYTES} bytes, and a literal should not repeat a name of the table: {alike:?}"
+            "Should differ within {KEPT_BYTES} bytes: {alike:?}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_thread_name_literal_names_finds_none_in_the_source() -> Result<()> {
+        // -- Exec
+        let literals = literal_names(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))?;
+
+        // -- Check
+        // A name written where the thread starts is not checked with the
+        // others.
+        assert!(
+            literals.is_empty(),
+            "Should take each thread name from the table: {literals:?}"
         );
 
         Ok(())
@@ -110,8 +123,7 @@ mod tests {
     // -- Test Support
 
     /// The thread names written as string literals in the Rust files under
-    /// `dir`. A spawn site that still names its thread with a literal is
-    /// checked with the table this way.
+    /// `dir`, which belong in the table instead.
     fn literal_names(dir: &Path) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(dir)? {

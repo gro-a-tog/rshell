@@ -322,7 +322,7 @@ impl Session {
             let stop = Arc::clone(&session.stop);
             let poll = Arc::clone(&session.surface_poll);
             thread::Builder::new()
-                .name("rshell-hyprland-surfaces".to_owned())
+                .name(crate::services::thread_name::HYPRLAND_SURFACES.to_owned())
                 .spawn(move || surface_worker(config, surface_wake, poll, update_tx, stop))?;
         }
 
@@ -2302,18 +2302,16 @@ pub(crate) mod tests {
     ) -> Result<(Sender<Command>, Receiver<SessionUpdate>)> {
         let (command_tx, command_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
-        thread::Builder::new()
-            .name("rshell-test-commands".to_owned())
-            .spawn(move || {
-                command_worker(
-                    SessionConfig { paths: Some(paths) },
-                    command_rx,
-                    update_tx,
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU64::new(live)),
-                    Arc::new(AtomicU8::new(SYNTAX_UNKNOWN)),
-                )
-            })?;
+        thread::Builder::new().spawn(move || {
+            command_worker(
+                SessionConfig { paths: Some(paths) },
+                command_rx,
+                update_tx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(live)),
+                Arc::new(AtomicU8::new(SYNTAX_UNKNOWN)),
+            )
+        })?;
         Ok((command_tx, update_rx))
     }
 
