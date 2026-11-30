@@ -40,6 +40,7 @@ use crate::services::state_sync::{
 use crate::theme::{ControlState, MaterialType, Tokens, materials};
 
 pub(crate) mod bar_tooltip;
+mod default_apps_page;
 mod dock;
 pub(crate) mod emerge;
 mod settings;
