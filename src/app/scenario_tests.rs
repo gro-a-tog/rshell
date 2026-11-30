@@ -1372,6 +1372,42 @@ fn test_app_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn test_app_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-close-after-frame");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+        let slide = osd::drawn(pill, cx)?.duration;
+        let deadline = cx
+            .read(|cx| shell.read(cx).osd.deadline())
+            .ok_or("Should have a deadline")?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.sync_osd(deadline, cx)));
+        cx.run_until_parked();
+
+        // -- Exec
+        // The pill has slid away, and its window draws the frame that says so.
+        std::thread::sleep(slide + Duration::from_millis(40));
+        cx.update(|cx| pill.update(cx, |_, window, _| window.refresh()))?;
+
+        // -- Check
+        // GPUI updates a window once more after it has drawn it, so that
+        // frame leaves the surface in place.
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), Some(pill));
+        assert!(cx.read(|cx| cx.windows().contains(&pill)));
+        // The surface closes once that frame is over.
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&pill)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
