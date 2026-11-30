@@ -1,8 +1,7 @@
 type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
-use super::{controller::FRAME_QUEUE_CAPACITY, harness::CaptureTestApp, *};
+use super::{controller::FRAME_QUEUE_CAPACITY, *};
 use crate::capture::hyprland::BoundedFrameSender;
-use gpui_kit::Subscription;
 use std::{
     sync::{
         Arc,
@@ -137,46 +136,6 @@ fn test_capture_route_to_string_matches_selected_protocols() -> Result<()> {
         CaptureRoute::ScreencopyOutput.to_string(),
         "zwlr_screencopy_manager_v1"
     );
-
-    Ok(())
-}
-
-#[test]
-fn test_capture_status_unavailable_records_failure() -> Result<()> {
-    // -- Setup & Fixtures
-    let failed = Arc::new(AtomicBool::new(false));
-    let _app = CaptureTestApp {
-        controller: CaptureController {
-            stop: Arc::new(AtomicBool::new(false)),
-            visible: Arc::new(AtomicBool::new(true)),
-            worker: None,
-        },
-        _visibility_subscription: Subscription::new(|| {}),
-        image: None,
-        route: None,
-        status: String::new(),
-        frame_count: 0,
-        dropped_frames: 0,
-        last_size: None,
-        failed: Arc::clone(&failed),
-        received_frame: Arc::new(AtomicBool::new(false)),
-    };
-
-    // -- Exec
-    // CaptureTestApp::accept_status is private and needs a GPUI Context,
-    // so we verify the CaptureStatus variants can be constructed and
-    // matched instead. The ShellApp-level handling is covered by the
-    // accept_capture_status implementation and integration testing.
-    let status = CaptureStatus::Unavailable {
-        reason: crate::Error::custom("no capture route").into(),
-    };
-
-    // -- Check
-    assert!(matches!(
-        &status,
-        CaptureStatus::Unavailable { reason }
-        if reason.to_string() == "no capture route"
-    ));
 
     Ok(())
 }

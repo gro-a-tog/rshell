@@ -77,7 +77,7 @@ The current Rust tree passes the following checks:
 - `cargo build --locked --offline`
 - `nix flake check --no-build --offline --no-write-lock-file`
 
-The application scenarios in `src/app/scenario_tests.rs` cover:
+The application scenarios in `src/ui/scenario_tests/` cover:
 
 - Startup without a compositor and fail-closed state
 - Settings open, close, Apply, and persistence

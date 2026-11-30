@@ -22,7 +22,7 @@ Preconditions:
 
 - A fresh run from the baseline, and `V doctor` prints no `FAIL`.
 - `V run -- hyprctl -j clients` prints `[]`.
-- `$L` is the run's `logs/rshell.log`. rshell logs one `rshell::app::backdrop` line each time a surface's backdrop changes, such as `rshell-bar on WAYLAND-1: checked against #105C75 to #39859E (wallpaper), glass 98%, frost 90%`.
+- `$L` is the run's `logs/rshell.log`. rshell logs one `rshell::ui::shell::backdrop` line each time a surface's backdrop changes, such as `rshell-bar on WAYLAND-1: checked against #105C75 to #39859E (wallpaper), glass 98%, frost 90%`.
 - Two images to show: a dark one and a pale one, 1280x720, saved under `$RSV_EVIDENCE`. Any image works. The figures below are for a `#0A0E1C` to `#28344E` gradient and a `#F7F6F0` to `#ECE8DC` gradient with a few levels of grain.
 
 - **Bar over the teal fixture.** Run `V pointer move 640 600`, then `V shot bar-teal`. The last `rshell-bar` line in `$L` ends `(wallpaper), glass 98%, frost 90%`.

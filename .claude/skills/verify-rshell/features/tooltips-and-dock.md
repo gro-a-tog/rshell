@@ -15,7 +15,7 @@ A control of the bar or a tile of the dock shows a tooltip once the pointer has 
 - `tooltip-motion` fades the tooltip in over 90 ms with a 4 px rise. Unreachable in a run: a `shot` takes longer than the fade.
 - `dock-frost` draws the dock as frost when it is revealed from the screen edge. The `dock-edge-reveal` shot shows it; no colour figures yet.
 - `dock-edge-reveal` reveals the dock after a dwell on the bottom edge, keeps it while the pointer is on it, and hides it once the pointer has left: from a tile, from the padding, or through the top edge.
-- `tooltip-control-gone` closes the tooltip when its control is no longer drawn. Unreachable in a run: the battery needs the system bus and the weather needs the network. The scenario test `test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_control` covers it.
+- `tooltip-control-gone` closes the tooltip when its control is no longer drawn. Unreachable in a run: the battery needs the system bus and the weather needs the network. The scenario test `test_ui_tooltip_closes_when_its_surface_draws_a_frame_without_its_control` covers it.
 
 ## How to get to it (user POV)
 
@@ -48,7 +48,7 @@ Preconditions:
 
 - A tooltip waits 450 ms and `V pointer move` takes about 0.6 s, so the tooltip is usually up when the command returns. Wait on `V wait-layer rshell-tooltip` for the first one. For a second one a stale surface satisfies the wait, so sleep a second instead.
 - `V pointer move` warps the pointer. The control it left sees the pointer leave its surface, not move off the control, which is the path that once brought a tooltip back.
-- The overview has no command and no key binding, and the system menu that opens it keeps tooltips away, so a tooltip cannot be showing at the moment the overview opens. The scenario test `test_app_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock` covers that moment.
+- The overview has no command and no key binding, and the system menu that opens it keeps tooltips away, so a tooltip cannot be showing at the moment the overview opens. The scenario test `test_ui_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock` covers that moment.
 - The dock shows only while `$XDG_RUNTIME_DIR/hypr-float-ws/<workspace>` exists and a tile has something to show. rshell reads that every 250 ms.
 - A tiled window lies under the bar and the dock, so their tint rises to the assumed backdrop. Float the window away first, or the dock's colours differ from the figures.
 - The tooltips of the system menu's icon and tray rows are drawn inside the menu's surface. They are dark frost too, and no `rshell-tooltip` layer maps for them.

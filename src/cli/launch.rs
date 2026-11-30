@@ -17,7 +17,8 @@ use super::{
     args::{Args, RunMode},
     print,
 };
-use crate::{app, capture, greeter, layer_shell, services, theme};
+use crate::ui::{greeter, harness, shell};
+use crate::{capture, services, theme};
 
 static COMMAND_WORKER: Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>> =
     Mutex::new(None);
@@ -112,10 +113,10 @@ pub(super) fn launch(args: Args) -> Outcome {
                                     error!("failed to start the command socket thread: {error}");
                                 }
                             }
-                            app::open_shell(cx, cmd_rx);
+                            shell::open_shell(cx, cmd_rx);
                         }
-                        RunMode::SmokeTest => app::open_smoke_window(cx, smoke_test_seconds),
-                        RunMode::LayerShellTest => match layer_shell::open(cx) {
+                        RunMode::SmokeTest => harness::open_smoke_window(cx, smoke_test_seconds),
+                        RunMode::LayerShellTest => match harness::layer_shell::open(cx) {
                             Ok(()) => {
                                 print::layer_shell_test_opened(layer_shell_test_seconds);
                                 cx.spawn(async move |cx| {
@@ -144,7 +145,7 @@ pub(super) fn launch(args: Args) -> Outcome {
                                 target_app_id: capture_target_app_id,
                                 target_address: None,
                             };
-                            match capture::open(
+                            match harness::capture_test::open(
                                 cx,
                                 options,
                                 Arc::clone(&capture_failed),

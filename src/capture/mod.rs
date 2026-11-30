@@ -1,19 +1,17 @@
-//! Live window capture: the worker that copies frames from the compositor,
-//! and the `--capture-test` window that shows them.
+//! Live window capture: the worker that copies frames from the compositor.
 
 // region:    --- Modules
 
 mod controller;
 mod frame;
-mod harness;
 mod hyprland;
 mod status;
 mod toplevel_mapping;
 
+pub(crate) use controller::FRAME_QUEUE_CAPACITY;
 pub use controller::{CaptureController, CaptureOptions};
 pub use frame::{CapturePixelFormat, CapturedFrame};
 pub(crate) use frame::{frame_to_render_image, frame_to_thumbnail};
-pub use harness::open;
 pub use status::{CaptureRoute, CaptureStatus};
 
 #[cfg(test)]

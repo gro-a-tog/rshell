@@ -217,6 +217,27 @@ if [ -n "$found" ]; then
     exit 1
 fi
 
+# A module with children is a directory, so no x.rs sits beside a directory x/.
+beside=$(printf '%s\n' "$src_files" | awk '
+    {
+        files[NR] = $0
+        path = $0
+        while (sub(/\/[^\/]*$/, "", path)) dirs[path] = 1
+    }
+    END {
+        for (i = 1; i <= NR; i++) {
+            stem = files[i]
+            sub(/\.rs$/, "", stem)
+            if (stem in dirs) print files[i] ": make it " stem "/mod.rs"
+        }
+    }')
+if [ -n "$beside" ]; then
+    echo "error: a module file sits beside a directory of the same name:" >&2
+    printf '%s\n' "$beside" >&2
+    echo "A module with children is a directory, and its mod.rs holds only the module wiring." >&2
+    exit 1
+fi
+
 cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
