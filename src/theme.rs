@@ -24,9 +24,9 @@ mod tokens;
 pub mod manifest;
 pub mod materials;
 
-pub use color::Color;
 #[cfg(test)]
 pub use color::MIN_TEXT_CONTRAST;
+pub use color::{Color, Opacity};
 pub use meniscus::Meniscus;
 pub use motion::{CubicBezier, DockMotion, DragMotion};
 pub use preferences::Preferences;

@@ -28,6 +28,7 @@ use crate::theme::meniscus::{
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
 };
+use crate::theme::preferences::Preferences;
 use crate::theme::tokens::translucents;
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -737,7 +738,7 @@ fn validate_materials(tokens: &Meniscus) -> Result<()> {
         });
     }
     let full = Opacity::from_percent(100);
-    for material in translucents(tokens) {
+    for material in translucents(tokens, Preferences::default()) {
         let ratio = material
             .surface(tokens.colors.accent)
             .worst_ratio(full, backdrop);

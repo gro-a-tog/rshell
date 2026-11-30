@@ -4,7 +4,8 @@ use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px
 
 use super::ShellApp;
 use crate::services::night_light;
-use crate::theme::materials;
+use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
+use crate::theme::{ControlState, Tokens, materials};
 
 /// Settings panel surface.
 ///
@@ -14,6 +15,14 @@ enum SettingsPage {
     Wallpaper,
     Appearance,
     Shell,
+}
+
+/// A tuning setting on the Appearance page.
+#[derive(Clone, Copy)]
+enum Tuning {
+    GlassOpacity,
+    FrostOpacity,
+    MinCornerRadius,
 }
 
 pub(super) struct SettingsPanel {
@@ -144,7 +153,6 @@ impl SettingsPanel {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        use crate::theme::ControlState;
         use night_light::State;
         let state = self
             .night_light_status
@@ -663,10 +671,101 @@ impl SettingsPanel {
                 secondary,
             ))
             .child(
+                div()
+                    .text_color(secondary)
+                    .text_size(px(13.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Materials"),
+            )
+            .child(self.tuning_row(Tuning::GlassOpacity, tokens, ink, secondary, cx))
+            .child(self.tuning_row(Tuning::FrostOpacity, tokens, ink, secondary, cx))
+            .child(self.tuning_row(Tuning::MinCornerRadius, tokens, ink, secondary, cx))
+            .child(
                 materials::primary_control("apply-appearance", tokens)
                     .self_start()
                     .on_click(on_apply)
                     .child("Apply Appearance"),
+            )
+    }
+
+    /// One tuning setting: its value, steps down and up, a way back to auto,
+    /// and what the shell draws with it now.
+    fn tuning_row(
+        &self,
+        tuning: Tuning,
+        tokens: &Tokens,
+        ink: gpui_kit::Rgba,
+        secondary: gpui_kit::Rgba,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let knob = tuning.knob(&self.appearance);
+        let auto = tuning.auto(tokens);
+        let unit = tuning.unit();
+        let value = match knob {
+            Knob::Auto => format!("Auto ({auto}{unit})"),
+            Knob::Set(value) => format!("{value}{unit}"),
+        };
+        let label = tuning.label();
+        let step = |id: &'static str, text: &'static str, name: &'static str, up: bool| {
+            materials::control(id, tokens, ControlState::Resting)
+                .aria_label(format!("{name} {label}"))
+                .child(text)
+                .on_click(cx.listener(move |panel, _, _, cx| {
+                    let current = tuning.knob(&panel.appearance).value().unwrap_or(auto);
+                    let next = if up {
+                        current.saturating_add(tuning.step()).min(tuning.max())
+                    } else {
+                        current.saturating_sub(tuning.step())
+                    };
+                    *tuning.knob_mut(&mut panel.appearance) = Knob::Set(next);
+                    cx.notify();
+                }))
+        };
+        let (down_id, up_id, auto_id) = tuning.ids();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(ink)
+                    .text_size(px(12.0))
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .min_w(px(72.))
+                            .text_right()
+                            .text_color(secondary)
+                            .child(value),
+                    )
+                    .child(step(down_id, "−", "Decrease", false))
+                    .child(step(up_id, "+", "Increase", true))
+                    .child(
+                        materials::control(
+                            auto_id,
+                            tokens,
+                            if knob == Knob::Auto {
+                                ControlState::Focused
+                            } else {
+                                ControlState::Resting
+                            },
+                        )
+                        .aria_label(format!("{label} follows the theme"))
+                        .child("Auto")
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            *tuning.knob_mut(&mut panel.appearance) = Knob::Auto;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(secondary)
+                    .child(tuning.caption(tokens)),
             )
     }
 
@@ -1077,6 +1176,106 @@ impl SettingsPanel {
             )
     }
 }
+
+// region:    --- Tuning
+
+impl Tuning {
+    fn label(self) -> &'static str {
+        match self {
+            Self::GlassOpacity => "Glass opacity",
+            Self::FrostOpacity => "Frost opacity",
+            Self::MinCornerRadius => "Smallest corner radius",
+        }
+    }
+
+    /// The element ids of the decrease, increase, and auto buttons.
+    fn ids(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::GlassOpacity => (
+                "glass-opacity-down",
+                "glass-opacity-up",
+                "glass-opacity-auto",
+            ),
+            Self::FrostOpacity => (
+                "frost-opacity-down",
+                "frost-opacity-up",
+                "frost-opacity-auto",
+            ),
+            Self::MinCornerRadius => (
+                "min-corner-radius-down",
+                "min-corner-radius-up",
+                "min-corner-radius-auto",
+            ),
+        }
+    }
+
+    fn unit(self) -> &'static str {
+        match self {
+            Self::GlassOpacity | Self::FrostOpacity => "%",
+            Self::MinCornerRadius => " px",
+        }
+    }
+
+    fn step(self) -> u8 {
+        match self {
+            Self::GlassOpacity | Self::FrostOpacity => 5,
+            Self::MinCornerRadius => 1,
+        }
+    }
+
+    fn max(self) -> u8 {
+        match self {
+            Self::GlassOpacity | Self::FrostOpacity => 100,
+            Self::MinCornerRadius => MAX_MIN_CORNER_RADIUS,
+        }
+    }
+
+    fn knob(self, appearance: &AppearanceSettings) -> Knob {
+        match self {
+            Self::GlassOpacity => appearance.glass_opacity,
+            Self::FrostOpacity => appearance.frost_opacity,
+            Self::MinCornerRadius => appearance.min_corner_radius,
+        }
+    }
+
+    fn knob_mut(self, appearance: &mut AppearanceSettings) -> &mut Knob {
+        match self {
+            Self::GlassOpacity => &mut appearance.glass_opacity,
+            Self::FrostOpacity => &mut appearance.frost_opacity,
+            Self::MinCornerRadius => &mut appearance.min_corner_radius,
+        }
+    }
+
+    /// The value `"auto"` stands for: the token's own.
+    fn auto(self, tokens: &Tokens) -> u8 {
+        let meniscus = tokens.meniscus();
+        match self {
+            Self::GlassOpacity => meniscus.glass.opacity.percent(),
+            Self::FrostOpacity => meniscus.frost.popover_opacity.percent(),
+            Self::MinCornerRadius => meniscus.radii.minimum.round().clamp(0., 255.) as u8,
+        }
+    }
+
+    /// What the shell draws with the applied setting.
+    fn caption(self, tokens: &Tokens) -> String {
+        let preferences = tokens.preferences();
+        let solid = preferences.reduced_transparency || preferences.high_contrast;
+        let drawn = match self {
+            Self::GlassOpacity => tokens.opacity.glass,
+            Self::FrostOpacity => tokens.opacity.frost,
+            Self::MinCornerRadius => {
+                return format!("Corners inside panels are {} px.", tokens.inset_radius());
+            }
+        };
+        if solid {
+            "Solid while reduced transparency or high contrast is on.".to_owned()
+        } else {
+            format!("Drawn at {drawn}, raised as far as text needs to read at 4.5:1.")
+        }
+    }
+}
+
+// endregion: --- Tuning
 
 /// Render one on/off setting row.
 fn toggle_row(

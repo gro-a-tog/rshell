@@ -9,7 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crate::theme::Preferences;
+use crate::theme::{Opacity, Preferences};
+
+/// The largest `min_corner_radius` in px: the container radius.
+pub const MAX_MIN_CORNER_RADIUS: u8 = 14;
 
 /// The clock format shown in the bar.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,23 @@ pub enum DateDisplay {
     Hidden,
 }
 
+/// A tuning setting: `"auto"` follows the token, and a number sets the value.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "KnobValue", into = "KnobValue")]
+pub enum Knob {
+    #[default]
+    Auto,
+    Set(u8),
+}
+
+/// How a [`Knob`] is written in `shell.json`: `"auto"` or a whole number.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum KnobValue {
+    Word(String),
+    Number(u8),
+}
+
 /// Appearance preferences that the user can change.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,18 +66,81 @@ pub struct AppearanceSettings {
     /// Suppress non-essential motion.
     pub reduced_motion: bool,
     pub wallpaper_accent: bool,
+
+    /// The least glass tint opacity in percent. Text contrast may raise it.
+    pub glass_opacity: Knob,
+
+    /// The least frost tint opacity in percent. Text contrast may raise it.
+    pub frost_opacity: Knob,
+
+    /// The least radius of a corner inside a panel, in px.
+    pub min_corner_radius: Knob,
 }
+
+// region:    --- Knob
+
+impl Knob {
+    /// The set value, or `None` for `"auto"`.
+    pub fn value(self) -> Option<u8> {
+        match self {
+            Self::Auto => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+
+    /// Check that a set value is at most `max`. `key` names the setting.
+    fn validate(self, key: &str, max: u8) -> crate::Result<()> {
+        match self {
+            Self::Set(value) if value > max => Err(format!(
+                "{key} must be \"auto\" or a number from 0 to {max}, got {value}"
+            )
+            .into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl TryFrom<KnobValue> for Knob {
+    type Error = crate::Error;
+
+    fn try_from(value: KnobValue) -> crate::Result<Self> {
+        match value {
+            KnobValue::Number(number) => Ok(Self::Set(number)),
+            KnobValue::Word(word) if word == "auto" => Ok(Self::Auto),
+            KnobValue::Word(word) => {
+                Err(format!("expected \"auto\" or a whole number, got \"{word}\"").into())
+            }
+        }
+    }
+}
+
+impl From<Knob> for KnobValue {
+    fn from(knob: Knob) -> Self {
+        match knob {
+            Knob::Auto => Self::Word("auto".to_owned()),
+            Knob::Set(number) => Self::Number(number),
+        }
+    }
+}
+
+// endregion: --- Knob
+
+// region:    --- AppearanceSettings
 
 impl AppearanceSettings {
     /// Build the appearance settings from the theme preferences.
     #[cfg(test)]
     pub fn from_preferences(preferences: &Preferences) -> Self {
+        let knob = |value: Option<u8>| value.map_or(Knob::Auto, Knob::Set);
         Self {
             reduced_transparency: preferences.reduced_transparency,
             high_contrast: preferences.high_contrast,
             power_saver: preferences.power_saver,
             reduced_motion: preferences.reduced_motion,
             wallpaper_accent: false,
+            glass_opacity: knob(preferences.glass_opacity.map(u8::from)),
+            frost_opacity: knob(preferences.frost_opacity.map(u8::from)),
+            min_corner_radius: knob(preferences.min_corner_radius),
         }
     }
 
@@ -68,9 +151,22 @@ impl AppearanceSettings {
             high_contrast: self.high_contrast,
             power_saver: self.power_saver,
             reduced_motion: self.reduced_motion,
+            glass_opacity: self.glass_opacity.value().map(Opacity::from_percent),
+            frost_opacity: self.frost_opacity.value().map(Opacity::from_percent),
+            min_corner_radius: self.min_corner_radius.value(),
         }
     }
+
+    /// Validate the tuning settings.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.glass_opacity.validate("glass opacity", 100)?;
+        self.frost_opacity.validate("frost opacity", 100)?;
+        self.min_corner_radius
+            .validate("smallest corner radius", MAX_MIN_CORNER_RADIUS)
+    }
 }
+
+// endregion: --- AppearanceSettings
 
 /// The bar layout and output placement choices.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -173,6 +269,7 @@ pub struct ShellConfig {
 impl ShellConfig {
     /// Validate every section of the configuration.
     pub fn validate(&self) -> crate::Result<()> {
+        self.appearance.validate()?;
         self.shell.validate()
     }
 }
@@ -528,6 +625,9 @@ mod tests {
             high_contrast: false,
             power_saver: true,
             reduced_motion: false,
+            glass_opacity: Some(Opacity::from_percent(70)),
+            frost_opacity: None,
+            min_corner_radius: Some(4),
         };
 
         // -- Exec
@@ -613,6 +713,112 @@ mod tests {
         assert!(rejected, "the runtime did not report the failure");
         assert!(runtime.settings().shell.show_dock);
         let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_shell_config_appearance_knobs_default_to_auto_and_serialize_as_auto()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let config = ShellConfig::default();
+
+        // -- Exec
+        let json: serde_json::Value = serde_json::to_value(&config)?;
+        let missing: ShellConfig = serde_json::from_str(r#"{"appearance":{}}"#)?;
+
+        // -- Check
+        for key in ["glass_opacity", "frost_opacity", "min_corner_radius"] {
+            assert_eq!(json["appearance"][key], "auto", "{key}");
+        }
+        assert_eq!(missing, config);
+        assert_eq!(config.appearance.to_preferences(), Preferences::default());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_shell_config_appearance_knobs_round_trip_through_json() -> Result<()> {
+        // -- Setup & Fixtures
+        let body =
+            r#"{"appearance":{"glass_opacity":70,"frost_opacity":"auto","min_corner_radius":4}}"#;
+
+        // -- Exec
+        let config: ShellConfig = serde_json::from_str(body)?;
+        let again: ShellConfig = serde_json::from_str(&serde_json::to_string(&config)?)?;
+
+        // -- Check
+        assert_eq!(config.appearance.glass_opacity, Knob::Set(70));
+        assert_eq!(config.appearance.frost_opacity, Knob::Auto);
+        assert_eq!(config.appearance.min_corner_radius, Knob::Set(4));
+        assert_eq!(again, config);
+        let preferences = config.appearance.to_preferences();
+        assert_eq!(preferences.glass_opacity, Some(Opacity::from_percent(70)));
+        assert_eq!(preferences.frost_opacity, None);
+        assert_eq!(preferences.min_corner_radius, Some(4));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_shell_config_appearance_knobs_reject_other_words_and_out_of_range_values()
+    -> Result<()> {
+        // -- Exec & Check
+        for body in [
+            r#"{"appearance":{"glass_opacity":"high"}}"#,
+            r#"{"appearance":{"frost_opacity":-5}}"#,
+            r#"{"appearance":{"min_corner_radius":2.5}}"#,
+            r#"{"appearance":{"glass_opacity":300}}"#,
+        ] {
+            assert!(serde_json::from_str::<ShellConfig>(body).is_err(), "{body}");
+        }
+        for (field, value) in [("glass", 101), ("frost", 140), ("radius", 15)] {
+            let mut config = ShellConfig::default();
+            match field {
+                "glass" => config.appearance.glass_opacity = Knob::Set(value),
+                "frost" => config.appearance.frost_opacity = Knob::Set(value),
+                _ => config.appearance.min_corner_radius = Knob::Set(value),
+            }
+            assert!(config.validate().is_err(), "{field} {value}");
+        }
+        let mut edge = ShellConfig::default();
+        edge.appearance.glass_opacity = Knob::Set(100);
+        edge.appearance.min_corner_radius = Knob::Set(MAX_MIN_CORNER_RADIUS);
+        edge.validate()?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_shell_config_apply_saves_appearance_knobs_and_loads_them_back() -> Result<()> {
+        // -- Setup & Fixtures
+        let path = temp_path("knobs");
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone())?;
+        let mut config = ShellConfig::default();
+        config.appearance.glass_opacity = Knob::Set(80);
+        config.appearance.min_corner_radius = Knob::Set(0);
+        let mut invalid = config.clone();
+        invalid.appearance.frost_opacity = Knob::Set(101);
+
+        // -- Exec
+        assert!(runtime.apply(invalid).is_err());
+        runtime.apply(config.clone())?;
+
+        // -- Check
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let saved = loop {
+            match runtime.poll_results() {
+                Some(ConfigResult::Accepted(saved)) => break saved,
+                Some(ConfigResult::Rejected(message)) => return Err(message.into()),
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                None => return Err("the settings worker did not answer".into()),
+            }
+        };
+        assert_eq!(saved, config);
+        assert_eq!(load_from_path(&path)?, config);
+        let _ = std::fs::remove_file(&path);
 
         Ok(())
     }

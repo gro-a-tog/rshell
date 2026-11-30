@@ -2,9 +2,10 @@
 //! user's appearance preferences and the wallpaper accent.
 //!
 //! Resolution applies two of the design language's rules. Each translucent
-//! material's tint opacity starts at its token and rises until its inks read
-//! (section 8, see `contrast`). And corners inside a panel follow the
-//! concentric rule (section 3, see [`Radii::concentric`]).
+//! material's tint opacity starts at its floor, the user's setting or the
+//! token, and rises until its inks read (section 8, see `contrast`). And the
+//! least concentric corner radius comes from the user's setting or the token
+//! (section 3, see [`Radii::concentric`]).
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::contrast::{Backdrop, Surface};
@@ -69,6 +70,14 @@ pub struct FocusToken {
     pub color: Color,
 }
 
+/// The tint opacities the translucent materials are drawn at, after the
+/// contrast rule raised them from their floors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Opacities {
+    pub glass: Opacity,
+    pub frost: Opacity,
+}
+
 /// The complete resolved token set.
 ///
 /// The fields are the values views draw with. They are derived from the
@@ -102,6 +111,10 @@ pub struct Tokens {
     /// backing.
     pub see_through: Color,
 
+    /// The tint opacities drawn, after the contrast rule.
+    pub opacity: Opacities,
+
+    /// The radii, with the least concentric radius the user chose.
     pub radii: Radii,
     pub spacing: Spacing,
     pub motion: Motion,
@@ -159,6 +172,11 @@ impl Tokens {
         self.preferences
     }
 
+    /// The token set before preferences, as `tokens.toml` left it.
+    pub fn meniscus(&self) -> &Meniscus {
+        &self.meniscus
+    }
+
     pub fn set_preferences(&mut self, preferences: Preferences) {
         *self = Self::resolve(self.meniscus, preferences, self.wallpaper_accent);
     }
@@ -197,7 +215,7 @@ impl Tokens {
             frost,
             droplet,
             fallback,
-            radii,
+            mut radii,
             spacing,
             motion,
             contrast,
@@ -208,21 +226,27 @@ impl Tokens {
             Some(color) => wallpaper_droplet(color, colors.paper),
             None => (colors.accent_ink, droplet.body),
         };
+        if let Some(minimum) = preferences.min_corner_radius {
+            radii.minimum = f32::from(minimum);
+        }
 
         // Transparency is decoration. When it is not wanted, each material
         // becomes its solid fallback, still lifted by its tint if its inks
         // need it. Power saving keeps the tint and only drops the blur.
         let solid = preferences.reduced_transparency || preferences.high_contrast;
-        let [ambient, utility, frost_material] = translucents(&meniscus);
-        let ambient_fill = ambient.resolve(solid, contrast, accent);
-        let utility_fill = utility.resolve(solid, contrast, accent);
-        let frost_fill = frost_material.resolve(solid, contrast, accent);
+        let [ambient, utility, frost_material] = translucents(&meniscus, preferences);
+        let (ambient_fill, glass_opacity) = ambient.resolve(solid, contrast, accent);
+        let (utility_fill, _) = utility.resolve(solid, contrast, accent);
+        let (frost_fill, frost_opacity) = frost_material.resolve(solid, contrast, accent);
         // A see-through pane carries no text of its own, so the contrast rule
-        // leaves its tint alone. It turns solid with frost.
+        // leaves its tint alone, but it never takes more tint than frost. It
+        // turns solid with frost.
         let see_through = if solid {
             frost_fill
         } else {
-            frost.tint.with_opacity(frost.see_through_opacity)
+            frost
+                .tint
+                .with_opacity(frost.see_through_opacity.min(frost_opacity))
         };
 
         Self {
@@ -273,6 +297,10 @@ impl Tokens {
             accent_ink,
             hairline: glass.hairline,
             see_through,
+            opacity: Opacities {
+                glass: glass_opacity,
+                frost: frost_opacity,
+            },
             radii,
             spacing,
             motion,
@@ -294,8 +322,9 @@ impl Default for Tokens {
 
 // region:    --- Translucent
 
-/// The translucent materials: ambient glass, utility glass, and frost.
-pub fn translucents(meniscus: &Meniscus) -> [Translucent; 3] {
+/// The translucent materials, ambient glass, utility glass, and frost, with
+/// their floors under `preferences`.
+pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Translucent; 3] {
     let Meniscus {
         colors,
         glass,
@@ -303,7 +332,7 @@ pub fn translucents(meniscus: &Meniscus) -> [Translucent; 3] {
         fallback,
         ..
     } = *meniscus;
-    let glass_floor = glass.opacity;
+    let glass_floor = preferences.glass_opacity.unwrap_or(glass.opacity);
     [
         Translucent {
             key: "glass.tint",
@@ -326,7 +355,7 @@ pub fn translucents(meniscus: &Meniscus) -> [Translucent; 3] {
             key: "frost.tint",
             tint: frost.tint,
             fallback: fallback.frost,
-            floor: frost.popover_opacity,
+            floor: preferences.frost_opacity.unwrap_or(frost.popover_opacity),
             inks: [colors.ink, colors.ink_2],
             states: &[ControlState::Resting],
         },
@@ -344,7 +373,7 @@ impl Translucent {
         }
     }
 
-    /// The fill to draw, after the contrast rule.
+    /// The fill to draw and the tint opacity in it, after the contrast rule.
     ///
     /// A translucent material rises from its floor until its inks read over
     /// the worst `backdrop`. A solid one is its fallback, with its tint laid
@@ -352,7 +381,7 @@ impl Translucent {
     /// validated so that every ink reads on its solid tint, so the search
     /// ends below full opacity unless a wallpaper accent darkens the focused
     /// fill; then the tint is drawn opaque.
-    fn resolve(&self, solid: bool, backdrop: Backdrop, accent: Color) -> Color {
+    fn resolve(&self, solid: bool, backdrop: Backdrop, accent: Color) -> (Color, Opacity) {
         let surface = self.surface(accent);
         let full = Opacity::from_percent(100);
         if solid {
@@ -360,12 +389,12 @@ impl Translucent {
             let opacity = surface
                 .readable_opacity(Opacity::from_percent(0), behind)
                 .unwrap_or(full);
-            return self.tint.with_opacity(opacity).over(self.fallback);
+            return (self.tint.with_opacity(opacity).over(self.fallback), opacity);
         }
         let opacity = surface
             .readable_opacity(self.floor, backdrop)
             .unwrap_or(full);
-        self.tint.with_opacity(opacity)
+        (self.tint.with_opacity(opacity), opacity)
     }
 }
 
@@ -468,14 +497,8 @@ mod tests {
         // -- Check
         // The tints keep their colours and only gain opacity: glass for
         // #6E7274, frost for #656769, both over a black backdrop.
-        assert_eq!(
-            tokens.ambient.background.alpha,
-            Opacity::from_percent(99).alpha()
-        );
-        assert_eq!(
-            tokens.frost.background.alpha,
-            Opacity::from_percent(93).alpha()
-        );
+        assert_eq!(tokens.opacity.glass.percent(), 99);
+        assert_eq!(tokens.opacity.frost.percent(), 93);
         let tint = |color: Color| Color {
             alpha: 255,
             ..color
@@ -525,6 +548,34 @@ mod tests {
     }
 
     #[test]
+    fn test_theme_tokens_set_preferences_opacity_setting_is_a_floor_contrast_may_raise()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut tokens = Tokens::default();
+
+        // -- Exec & Check
+        // Below what the text needs, the setting is raised.
+        tokens.set_preferences(Preferences {
+            glass_opacity: Some(Opacity::from_percent(20)),
+            frost_opacity: Some(Opacity::from_percent(20)),
+            ..Preferences::default()
+        });
+        assert_eq!(tokens.opacity, Tokens::default().opacity);
+        // Above it, the setting holds.
+        tokens.set_preferences(Preferences {
+            frost_opacity: Some(Opacity::from_percent(97)),
+            ..Preferences::default()
+        });
+        assert_eq!(tokens.opacity.frost.percent(), 97);
+        assert_eq!(
+            tokens.frost.background.alpha,
+            Opacity::from_percent(97).alpha()
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn test_theme_tokens_set_preferences_reduced_transparency_lifts_the_solid_fallback()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -554,6 +605,25 @@ mod tests {
     }
 
     #[test]
+    fn test_theme_tokens_set_preferences_min_corner_radius_sets_the_concentric_minimum()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let mut tokens = Tokens::default();
+
+        // -- Exec
+        tokens.set_preferences(Preferences {
+            min_corner_radius: Some(9),
+            ..Preferences::default()
+        });
+
+        // -- Check
+        assert_eq!(tokens.radii.minimum, 9.);
+        assert_eq!(tokens.inset_radius(), 9.);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_theme_tokens_new_lighter_backdrop_needs_less_tint() -> Result<()> {
         // -- Setup & Fixtures
         let mut meniscus = Meniscus::default();
@@ -566,10 +636,40 @@ mod tests {
         // A user who knows nothing darker than mid grey sits behind the
         // shell gets lighter glass, still readable over that grey.
         let default = Tokens::default();
-        assert!(tokens.ambient.background.alpha < default.ambient.background.alpha);
-        assert!(tokens.frost.background.alpha < default.frost.background.alpha);
+        assert!(tokens.opacity.glass < default.opacity.glass);
+        assert!(tokens.opacity.frost < default.opacity.frost);
         let shown = tokens.ambient.background.over(meniscus.contrast.darkest);
         assert!(tokens.colors.ink_glass_2.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_new_see_through_never_takes_more_tint_than_frost() -> Result<()> {
+        // -- Setup & Fixtures
+        // Over a white backdrop frost needs no lift, so it stays at the
+        // user's 10%, below the see-through token.
+        let meniscus = Meniscus {
+            contrast: Backdrop::solid(Color::white()),
+            ..Meniscus::default()
+        };
+        let preferences = Preferences {
+            frost_opacity: Some(Opacity::from_percent(10)),
+            ..Preferences::default()
+        };
+
+        // -- Exec
+        let tokens = Tokens::new(meniscus, preferences);
+
+        // -- Check
+        assert_eq!(tokens.opacity.frost.percent(), 10);
+        assert!(tokens.opacity.frost < meniscus.frost.see_through_opacity);
+        assert_eq!(tokens.see_through, tokens.frost.background);
+        let default = Tokens::default();
+        assert_eq!(
+            default.see_through.alpha,
+            meniscus.frost.see_through_opacity.alpha()
+        );
 
         Ok(())
     }
