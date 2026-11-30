@@ -2298,6 +2298,71 @@ fn test_app_backdrop_tokens_polls_the_compositor_only_while_a_window_could_chang
     });
 }
 
+#[gpui_kit::test]
+fn test_app_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        use crate::services::app_launcher::AppCatalog;
+        use crate::services::desktop_entry::parse_desktop_file;
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("launcher-letter");
+        let shell = create_shell(cx, &config_path)?;
+        let icon_path = config_path.with_extension("png");
+        let entry = |icon_path: Option<&Path>| -> Result<_> {
+            let body = "[Desktop Entry]\nType=Application\nName=Editor\nExec=true\n";
+            let mut entry = parse_desktop_file("editor", body).ok_or("Should parse the entry")?;
+            entry.icon_path = icon_path.map(Path::to_path_buf);
+            Ok(entry)
+        };
+        // Whether the one row of the open launcher shows the letter tile.
+        let shows_letter = |cx: &mut TestAppContext, icon_path: Option<&Path>| -> Result<bool> {
+            let catalog = AppCatalog::from_entries([entry(icon_path)?]);
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.close_launcher(cx);
+                    shell.app_catalog = catalog;
+                    shell.toggle_launcher(None, cx);
+                })
+            });
+            cx.run_until_parked();
+            let launcher = cx
+                .update(|cx| shell.read(cx).launcher_window)
+                .ok_or("Should open the launcher")?;
+            // The image loads off the main thread, and the row is drawn again
+            // when it has loaded or failed.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.update(|cx| launcher.update(cx, |_, window, _| window.refresh()))?;
+                cx.run_until_parked();
+                let mut launcher_cx = gpui_kit::VisualTestContext::from_window(launcher, cx);
+                if launcher_cx.debug_bounds("launcher-letter-tile").is_some() {
+                    return Ok(true);
+                }
+                if Instant::now() > deadline {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // -- Exec
+        let without_icon = shows_letter(cx, None)?;
+        // The entry names an icon file that is not an image.
+        std::fs::write(&icon_path, "not an image")?;
+        let with_unloadable_icon = shows_letter(cx, Some(&icon_path))?;
+
+        // -- Check
+        assert!(without_icon);
+        assert!(with_unloadable_icon);
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
+        let _ = std::fs::remove_file(&icon_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");

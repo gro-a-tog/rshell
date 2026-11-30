@@ -542,6 +542,11 @@ impl IconResolver {
         Self { data_dirs, themes }
     }
 
+    /// The file of the icon named `icon`, or the file at that path.
+    ///
+    /// Icon themes also hold XPM files. The shell cannot draw those, so an
+    /// XPM file is never the answer, and a PNG or SVG file further down the
+    /// search is found instead.
     fn resolve(&self, icon: &str) -> Option<PathBuf> {
         let icon = icon.trim();
         if icon.is_empty() {
@@ -549,6 +554,10 @@ impl IconResolver {
         }
 
         let direct = Path::new(icon);
+        let extension = direct.extension().and_then(|ext| ext.to_str());
+        if extension == Some("xpm") {
+            return None;
+        }
         if direct.is_absolute() {
             return direct.is_file().then(|| direct.to_path_buf());
         }
@@ -556,13 +565,10 @@ impl IconResolver {
             return None;
         }
 
-        let extensions = if matches!(
-            direct.extension().and_then(|ext| ext.to_str()),
-            Some("png" | "svg" | "xpm")
-        ) {
+        let extensions = if matches!(extension, Some("png" | "svg")) {
             vec![String::new()]
         } else {
-            vec!["png".to_owned(), "svg".to_owned(), "xpm".to_owned()]
+            vec!["png".to_owned(), "svg".to_owned()]
         };
 
         for theme in &self.themes {
@@ -864,6 +870,39 @@ mod tests {
 
         // -- Check
         assert_eq!(resolved, Some(icon));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_desktop_entry_resolve_icon_path_in_leaves_out_xpm_files() -> Result<()> {
+        // -- Setup & Fixtures
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("rshell-xpm-test-{}-{unique}", std::process::id()));
+        let roots = std::slice::from_ref(&root);
+        let write = |path: &str| -> Result<PathBuf> {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().ok_or("Should have a parent")?)?;
+            fs::write(&path, b"fixture")?;
+            Ok(path)
+        };
+        // An XPM file in the first size folder searched, and an SVG after it.
+        write("icons/hicolor/48x48/apps/both.xpm")?;
+        let svg = write("icons/hicolor/scalable/apps/both.svg")?;
+        let only_xpm = write("pixmaps/old.xpm")?;
+
+        // -- Exec
+        let both = resolve_icon_path_in("both", roots, None);
+        let old = resolve_icon_path_in("old", roots, None);
+        let named = resolve_icon_path_in("old.xpm", roots, None);
+        let absolute = resolve_icon_path_in(&only_xpm.to_string_lossy(), roots, None);
+        fs::remove_dir_all(&root)?;
+
+        // -- Check
+        // The shell cannot draw XPM, so such a file is no icon.
+        assert_eq!(both, Some(svg));
+        assert_eq!([old, named, absolute], [None, None, None]);
 
         Ok(())
     }

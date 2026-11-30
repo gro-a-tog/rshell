@@ -5125,34 +5125,43 @@ impl gpui_kit::Render for LauncherView {
                             });
                         };
 
-                    let icon: gpui_kit::AnyElement = if let Some(path) = item.icon_path.clone() {
-                        gpui_kit::img(gpui_kit::ImageSource::from(path))
-                            .size(px(28.0))
-                            .object_fit(gpui_kit::ObjectFit::Contain)
-                            .into_any_element()
-                    } else {
-                        let initial = item
-                            .name
-                            .chars()
-                            .next()
-                            .map(|character| character.to_ascii_uppercase())
-                            .unwrap_or('?');
+                    // The row's stand-in for an icon: the first letter of
+                    // its name on a paper tile.
+                    let initial = item
+                        .name
+                        .chars()
+                        .next()
+                        .map(|character| character.to_ascii_uppercase())
+                        .unwrap_or('?');
+                    let tile_fill = materials::resolve_style(
+                        ControlState::Resting,
+                        MaterialType::Paper,
+                        tokens,
+                    )
+                    .0;
+                    let letter_tile = move || {
                         div()
                             .size(px(28.0))
                             .rounded(px(6.0))
-                            .bg(materials::resolve_style(
-                                ControlState::Resting,
-                                MaterialType::Paper,
-                                tokens,
-                            )
-                            .0)
+                            .bg(tile_fill)
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(secondary)
                             .text_size(px(12.0))
                             .child(initial.to_string())
+                            .debug_selector(|| "launcher-letter-tile".to_owned())
                             .into_any_element()
+                    };
+                    // An entry without an icon gets the tile, and so does one
+                    // whose icon file cannot be read or decoded.
+                    let icon = match item.icon_path.clone() {
+                        Some(path) => gpui_kit::img(gpui_kit::ImageSource::from(path))
+                            .size(px(28.0))
+                            .object_fit(gpui_kit::ObjectFit::Contain)
+                            .with_fallback(letter_tile)
+                            .into_any_element(),
+                        None => letter_tile(),
                     };
 
                     div()

@@ -7,6 +7,7 @@ The launcher is a centered, frosted panel that lists the installed XDG applicati
 - `launcher-open` maps the launcher panel over a dimmed backdrop, with the first application highlighted.
 - `launcher-close` removes the panel, the backdrop, and the blur behind it.
 - `launcher-catalog` lists entries from the XDG data dirs, sorted by name, with their icons.
+- `launcher-letter-tile` shows the first letter of the name on a tile for an entry that has no icon, or whose icon file cannot be drawn.
 - `launcher-search` narrows and ranks the list as the user types.
 - `launcher-select` moves the highlighted row with the arrow keys.
 - `launcher-escape` closes the panel with Escape and gives keyboard focus back to the window that had it.
@@ -46,6 +47,7 @@ The keyboard journey starts again from the baseline, with a terminal that record
 - **Focus returns.** Run `V type "back"`, `V key Return`, and `V key ctrl+d`. The terminal exits, and `focus.txt` in the evidence directory holds exactly `back`. The query `te` is not in it, so the launcher had the keyboard while it was open, and the window has it again.
 - **Pin.** Open the launcher, type a query, and run `V pointer click 640 225 right` on the first row. Then `V run -- sh -c 'jq -c .shell.dock_pins "$XDG_CONFIG_HOME/rshell/shell.json"'` prints a one-entry list holding that row's desktop ID, such as `["libreoffice25.8-writer"]`.
 - **Proof.** The end state that proves search, selection, and Escape together is `focus.txt` holding only `back`, with `launcher-query.png`, `launcher-selected.png`, and `launcher-escaped.layers.json`. Keep those and the `type`, `key`, and `pointer` `.run.txt` files.
+- **Letter tile.** Give the catalog three entries of its own and wait 12 seconds, because the catalog is read again every 10 seconds. Run `V run -- sh -c 'mkdir -p "$XDG_DATA_HOME/applications" && printf "not an image\n" >"$XDG_DATA_HOME/broken.png" && printf "[Desktop Entry]\nType=Application\nName=Zz Broken Icon\nExec=true\nIcon=%s\n" "$XDG_DATA_HOME/broken.png" >"$XDG_DATA_HOME/applications/zz-broken-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz Xpm Icon\nExec=true\nIcon=/usr/share/pixmaps/missing.xpm\n" >"$XDG_DATA_HOME/applications/zz-xpm-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz No Icon\nExec=true\n" >"$XDG_DATA_HOME/applications/zz-no-icon.desktop"'`. Open the launcher, run `V type "zz "`, and run `V shot launcher-letter-tile --settle rshell-launcher`. The three rows `Zz Broken Icon`, `Zz No Icon`, and `Zz Xpm Icon` each start with a white tile holding `Z`. None has an empty slot.
 - **Launch.** No recipe yet. Enter or a click on a row starts a real application from the host's catalog inside the nested session. Drive it with `V key Return` or `V pointer click`, prove it with the new client in `V run -- hyprctl -j clients`, and add the steps here.
 
 ## Gotchas
