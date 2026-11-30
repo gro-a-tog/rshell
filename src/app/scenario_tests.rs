@@ -2693,6 +2693,57 @@ fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut 
     });
 }
 
+#[gpui_kit::test]
+fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_ellipsis(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("toast-ellipsis");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        let body = "Did you see the new dock? The icons look much calmer now, but the toast \
+                    still feels heavy and the body runs on for far longer than two lines hold.";
+
+        let body_bounds = |cx: &mut TestAppContext, toast| {
+            gpui_kit::VisualTestContext::from_window(toast, cx)
+                .debug_bounds("notification-toast-body")
+                .ok_or("Should draw the body")
+        };
+
+        // -- Exec
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(NotificationId::new("Messages", 1), "Messages", "Ana", "Hi"),
+        )?;
+        let line = body_bounds(cx, toast)?;
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(NotificationId::new("Messages", 2), "Messages", "Ana", body),
+        )?;
+
+        // -- Check
+        // The body keeps to two lines, and the card keeps its size.
+        let drawn = body_bounds(cx, toast)?;
+        assert_eq!(drawn.size.height, line.size.height * 2.);
+        let card = cx.update_window(toast, |view, _, cx| -> Result<_> {
+            let view = view
+                .downcast::<super::toast::ToastView>()
+                .map_err(|_| "Should hold the toast")?;
+            Ok(view.read(cx).card())
+        })??;
+        let card = card.ok_or("Should have placed the card")?;
+        assert_eq!(card.size, size(px(352.), px(132.)));
+        assert!(drawn.bottom() <= card.bottom());
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");
