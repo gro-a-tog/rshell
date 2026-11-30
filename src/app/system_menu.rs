@@ -1137,6 +1137,7 @@ impl SystemMenu {
                     div()
                         .flex()
                         .items_center()
+                        .gap_1()
                         .child(icon(IconName::Coffee, ink))
                         .child(if pending {
                             "Starting…"
