@@ -22,16 +22,15 @@ Preconditions:
 - A fresh run from the baseline, and `V doctor` prints no `FAIL`.
 - `gio` and `update-desktop-database` are installed on the host.
 - The run has no `mimeapps.list` yet: `V run -- sh -c 'ls "$XDG_CONFIG_HOME"'` prints only `hypr` and `rshell`.
-- A virtual pointer that can click an output position, run inside the session.
 
 - **Register two viewers.** Run `V run -- sh -c 'mkdir -p "$XDG_DATA_HOME/applications" && for app in old new; do printf "[Desktop Entry]\nType=Application\nName=RSV %s PDF viewer\nExec=true %%f\nMimeType=application/pdf;\n" "$app" > "$XDG_DATA_HOME/applications/rsv-$app-viewer.desktop"; done; update-desktop-database "$XDG_DATA_HOME/applications"'`. Exit code `0`.
 - **Default before.** Run `V run -- env LC_ALL=C gio mime application/pdf`. The first line names `rsv-new-viewer.desktop` as the default, and the registered applications start with `rsv-new-viewer.desktop` and `rsv-old-viewer.desktop`.
 - **Open Settings.** Run `V run -- rshell settings`, then `V wait-layer rshell-system-menu`. Stdout `opened`, and 1 layer surface.
-- **Open the page.** Click the `Default Apps` tab at 1168,115. Park the cursor at 1000,430, then run `V shot default-apps-page --settle rshell-system-menu`. The screenshot shows the heading `Default Apps` and five rows: `PDF viewer` with `RSV new PDF viewer`, `Web browser`, `Email links`, `File manager`, and `Plain text editor`. A row with no registered application reads `No default` and is dimmed.
-- **List the choices.** Click the `PDF viewer` row at 1075,211, park the cursor, and run `V shot default-apps-pdf-choices --settle rshell-system-menu`. Under the row, `RSV new PDF viewer` is bold with `Default` at its right edge, and `RSV old PDF viewer` follows it.
-- **Change the default.** Click `RSV old PDF viewer` at 1080,283, park the cursor, and run `V shot default-apps-pdf-changed --settle rshell-system-menu`. The choices are gone and the `PDF viewer` row reads `RSV old PDF viewer`.
-- **Saved.** Run `V run -- sh -c 'cp "$XDG_CONFIG_HOME/mimeapps.list" "$XDG_STATE_HOME/../../evidence/run-mimeapps.list" && cat "$XDG_CONFIG_HOME/mimeapps.list"'`. Stdout holds `application/pdf=rsv-old-viewer.desktop` under `[Default Applications]`. Then `V run -- env LC_ALL=C gio mime application/pdf` names `rsv-old-viewer.desktop` as the default.
-- **Proof.** Keep `default-apps-page.png`, `default-apps-pdf-choices.png`, `default-apps-pdf-changed.png`, `run-mimeapps.list`, and the `gio` `.run.txt` files from before and after.
+- **Open the page.** Click the `Default Apps` tab. Run `V pointer click 1168 115`, then `V pointer move 640 600` and `V shot default-apps-page --settle rshell-system-menu`. The screenshot shows the heading `Default Apps` and five rows: `PDF viewer` with `RSV new PDF viewer`, `Web browser`, `Email links`, `File manager`, and `Plain text editor`. A row with no registered application reads `No default` and is dimmed.
+- **List the choices.** Click the `PDF viewer` row. Run `V pointer click 1075 211`, then `V pointer move 640 600` and `V shot default-apps-pdf-choices --settle rshell-system-menu`. Under the row, `RSV new PDF viewer` is bold with `Default` at its right edge, and `RSV old PDF viewer` follows it.
+- **Change the default.** Click `RSV old PDF viewer`. Run `V pointer click 1080 283`, then `V pointer move 640 600` and `V shot default-apps-pdf-changed --settle rshell-system-menu`. The choices are gone and the `PDF viewer` row reads `RSV old PDF viewer`.
+- **Saved.** Run `V run -- sh -c 'cp "$XDG_CONFIG_HOME/mimeapps.list" "$RSV_EVIDENCE/run-mimeapps.list" && cat "$RSV_EVIDENCE/run-mimeapps.list"'`. Stdout holds `application/pdf=rsv-old-viewer.desktop` under `[Default Applications]`. Then `V run -- env LC_ALL=C gio mime application/pdf` names `rsv-old-viewer.desktop` as the default.
+- **Proof.** The end state is `default-apps-pdf-changed.png` showing `RSV old PDF viewer`, with `run-mimeapps.list` holding `application/pdf=rsv-old-viewer.desktop`. Keep those two, `default-apps-page.png`, `default-apps-pdf-choices.png`, and the `gio` and `pointer` `.run.txt` files.
 
 ## Gotchas
 
@@ -39,5 +38,5 @@ Preconditions:
 - The host's own applications also appear under each row, because GIO reads the system data directories. Their order and the other four rows depend on the host.
 - Everything `gio` writes lands in the run's `XDG_CONFIG_HOME`. Compare a checksum of the host's `~/.config/mimeapps.list` before and after when you need to show that it did not change.
 - The coordinates hold for the baseline: one 1280x720 output at scale 1 and default settings. When a shot shows a control somewhere else, read its new position off the shot.
-- The cursor is drawn in screenshots, and a hovered control changes style. Park the cursor on the panel's status line before a shot.
+- The cursor is drawn in screenshots, and a hovered control changes style. Park the cursor on the wallpaper with `V pointer move 640 600` before a shot.
 - `default-apps-unavailable` has no driver here: the page needs `gio` off the shell's `PATH`, and the run starts rshell with the host's `PATH`. The offline scenario tests cover it.

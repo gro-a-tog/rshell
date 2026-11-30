@@ -1,0 +1,119 @@
+#!/usr/bin/env -S python3 -I
+"""Verification scaffolding: a tray application for the nested session.
+
+Usage: sni-fixture ID RRGGBB [--stall SECONDS]
+
+It serves org.kde.StatusNotifierItem at /StatusNotifierItem with a solid 22x22
+icon of the given colour, registers with org.kde.StatusNotifierWatcher by
+object path, as Electron and libayatana applications do, and stays on the bus
+until it is killed. It prints two lines:
+
+  connected ID UNIQUE_NAME pid PID
+  registered ID UNIQUE_NAME
+
+--stall holds every read of its properties for SECONDS once it has registered.
+That is a hung application: the shell's tray scan has to wait it out.
+
+launch puts this on PATH inside the run, so start it with
+`verify-rshell run -- sh -c 'sni-fixture one ff3030 >"$RSV_EVIDENCE/one.log" 2>&1 &'`.
+It refuses to start without the run marker in its environment, so it cannot
+join another session bus. Cleanup stops it with the rest of the run.
+"""
+
+import os
+import sys
+import time
+
+MARKER = "RSHELL_VERIFY_RUN"
+SIZE = 22
+INTERFACE = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def main():
+    args = sys.argv[1:]
+    stall = 0.0
+    if "--stall" in args:
+        at = args.index("--stall")
+        try:
+            stall = float(args[at + 1])
+        except (IndexError, ValueError):
+            sys.exit("sni-fixture: --stall takes seconds, such as 2")
+        del args[at : at + 2]
+    if len(args) != 2:
+        sys.exit(__doc__)
+    if not os.environ.get(MARKER):
+        sys.exit(f"sni-fixture: {MARKER} is unset; this helper only runs inside a verify-rshell run")
+    item_id, colour = args
+    try:
+        if len(colour) != 6:
+            raise ValueError
+        red, green, blue = (int(colour[at : at + 2], 16) for at in (0, 2, 4))
+    except ValueError:
+        sys.exit(f"sni-fixture: {colour!r} is not an RRGGBB colour")
+
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except (ImportError, ValueError):
+        sys.exit("sni-fixture: PyGObject (gi) with Gio is not installed for the system python3")
+
+    # IconPixmap is ARGB32 in network byte order.
+    pixels = bytes([255, red, green, blue]) * (SIZE * SIZE)
+    state = {"registered": False}
+
+    def get_property(_connection, _sender, _path, _interface, name):
+        if name == "Id":
+            # GetAll reads Id once, so this holds each read of the item once.
+            if stall and state["registered"]:
+                time.sleep(stall)
+            return GLib.Variant("s", item_id)
+        if name == "Title":
+            return GLib.Variant("s", f"{item_id} {colour}")
+        if name == "Status":
+            return GLib.Variant("s", "Active")
+        if name == "IconPixmap":
+            return GLib.Variant("a(iiay)", [(SIZE, SIZE, pixels)])
+        return None
+
+    def on_registered(connection, result):
+        try:
+            connection.call_finish(result)
+        except GLib.Error as error:
+            print(f"failed {item_id} {error.message}", flush=True)
+            # SystemExit does not leave a GLib callback.
+            os._exit(1)
+        state["registered"] = True
+        print(f"registered {item_id} {connection.get_unique_name()}", flush=True)
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    node = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
+    bus.register_object("/StatusNotifierItem", node.interfaces[0], None, get_property, None)
+    print(f"connected {item_id} {bus.get_unique_name()} pid {os.getpid()}", flush=True)
+    bus.call(
+        "org.kde.StatusNotifierWatcher",
+        "/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher",
+        "RegisterStatusNotifierItem",
+        GLib.Variant("(s)", ("/StatusNotifierItem",)),
+        None,
+        Gio.DBusCallFlags.NONE,
+        30000,
+        None,
+        on_registered,
+    )
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

@@ -21,6 +21,15 @@ usage: verify-rshell COMMAND [ARGS]
   run [--] CMD [ARGS...]     Run CMD inside the nested session (rshell, hyprctl, notify-send,
                              gdbus all reach the nested instance) and record the command,
                              exit code, stdout, and stderr as evidence.
+  pointer move X Y           Move the nested compositor's cursor to layout pixel X,Y.
+  pointer click X Y [left|right|middle]
+                             Move there, then press and release a button (left by default).
+  pointer scroll X Y STEPS   Move there, then turn the wheel STEPS clicks; positive is down.
+  key [MOD+...]NAME          Press and release one key in the nested session: Escape, Return,
+                             Tab, BackSpace, Delete, Left, Right, Up, Down, Home, End,
+                             Page_Up, Page_Down, Insert, space, F1 to F12, or one ASCII
+                             character. MOD is shift, ctrl, alt, or super.
+  type TEXT                  Type printable ASCII into the surface with keyboard focus.
   wait-layer NAMESPACE [--absent | --count N] [--timeout SECONDS]
                              Wait until the nested compositor maps (or unmaps) a layer
                              surface with this namespace.
@@ -28,11 +37,15 @@ usage: verify-rshell COMMAND [ARGS]
                              Screenshot the nested compositor (one output, or all) and save
                              its layers, clients, and monitors as JSON next to it. --settle
                              first waits until that layer surface stops moving.
+  contrast SHOT X0 Y0 X1 Y1 [--ink RRGGBB]... [--min RATIO]
+                             Measure the WCAG contrast of the text in a region of the
+                             screenshot SHOT against its backing. Fails below --min.
   cleanup                    Stop every process this run started, delete its runtime and
                              scratch state, and keep its evidence and logs.
   list                       List runs under the evidence root and whether each is live.
 
-Every command except launch and list reads RSV_RUN.
+Every command except launch and list reads RSV_RUN. pointer, key, type, and contrast
+are recorded as evidence the way run is.
 Evidence root: ${RSHELL_VERIFY_ROOT:-${XDG_STATE_HOME:-~/.local/state}/rshell-verify}
 EOF
 }
@@ -122,6 +135,7 @@ session_env() {
         "XDG_CURRENT_DESKTOP=Hyprland"
         "XDG_SESSION_TYPE=wayland"
         "RUST_LOG=${RUST_LOG:-warn,rshell=debug}"
+        "RSV_EVIDENCE=$run_dir/evidence"
     )
 }
 
@@ -271,6 +285,7 @@ cmd_launch() {
     record RSV_REV "$(git -C "$repo" describe --always --dirty)"
     record RSV_RENDER_NODE "$render_node"
     ln -s "$bin" "$run_dir/scratch/bin/rshell"
+    ln -s "$skill_dir/bin/sni-fixture" "$run_dir/scratch/bin/sni-fixture"
     write_configs
 
     base_env
@@ -330,7 +345,7 @@ EOF
 
 cmd_doctor() {
     load_run
-    local failed=0 name pid_var pid rev version notify_pid
+    local failed=0 name pid_var pid rev version notify_pid globals
     pass() { printf 'ok    %s\n' "$*"; }
     fail() {
         printf 'FAIL  %s\n' "$*"
@@ -400,6 +415,14 @@ cmd_doctor() {
         fail "org.freedesktop.Notifications is owned by pid ${notify_pid:-none}, not rshell"
     fi
 
+    if globals=$(in_session python3 -I "$skill_dir/bin/wayland-input" globals 2>/dev/null) &&
+        grep -q '^zwlr_virtual_pointer_manager_v1 ' <<<"$globals" &&
+        grep -q '^zwp_virtual_keyboard_manager_v1 ' <<<"$globals"; then
+        pass "the nested Hyprland advertises the virtual pointer and virtual keyboard protocols"
+    else
+        warn "the nested Hyprland lacks a virtual pointer or keyboard protocol; pointer, key, and type will fail"
+    fi
+
     if grep -q 'panicked' "$run_dir/logs/rshell.log"; then
         fail "rshell.log contains a panic"
     else
@@ -408,31 +431,92 @@ cmd_doctor() {
     return "$failed"
 }
 
+# Run "$@" and record it in evidence under the command line SHOWN, with its exit
+# code, stdout, and stderr. A command that drives the session passes in_session.
+record_run() {
+    local shown=$1 count slug file tmp code=0
+    shift
+    count=$(find "$run_dir/evidence" -maxdepth 1 -name '*.run.txt' | wc -l)
+    slug=$(printf '%s' "${shown#verify-rshell }" | tr -cs 'A-Za-z0-9' '-' | cut -c1-48)
+    file=$run_dir/evidence/$(printf '%03d' $((count + 1)))-${slug%-}.run.txt
+    tmp=$(mktemp -d "$run_dir/record.XXXXXX")
+    "$@" >"$tmp/out" 2>"$tmp/err" || code=$?
+    {
+        printf 'time: %s\n' "$(date -Is)"
+        printf 'command: %s\n' "$shown"
+        printf 'exit: %s\n--- stdout\n' "$code"
+        cat "$tmp/out"
+        printf -- '--- stderr\n'
+        cat "$tmp/err"
+    } >"$file"
+    cat "$tmp/out"
+    cat "$tmp/err" >&2
+    rm -rf -- "$tmp"
+    return "$code"
+}
+
 cmd_run() {
     load_run
     [ "${1:-}" != -- ] || shift
     [ $# -gt 0 ] || die "run needs a command"
-    local count slug file out err code
-    count=$(find "$run_dir/evidence" -maxdepth 1 -name '*.run.txt' | wc -l)
-    slug=$(printf '%s' "$*" | tr -cs 'A-Za-z0-9' '-' | cut -c1-48)
-    file=$run_dir/evidence/$(printf '%03d' $((count + 1)))-${slug%-}.run.txt
-    out=$(mktemp "$run_dir/scratch/out.XXXXXX")
-    err=$(mktemp "$run_dir/scratch/err.XXXXXX")
-    code=0
-    in_session "$@" >"$out" 2>"$err" || code=$?
-    {
-        printf 'time: %s\n' "$(date -Is)"
-        printf 'command:'
-        printf ' %q' "$@"
-        printf '\nexit: %s\n--- stdout\n' "$code"
-        cat "$out"
-        printf -- '--- stderr\n'
-        cat "$err"
-    } >"$file"
-    cat "$out"
-    cat "$err" >&2
-    rm -f "$out" "$err"
-    return "$code"
+    local shown
+    printf -v shown ' %q' "$@"
+    record_run "${shown# }" in_session "$@"
+}
+
+input() {
+    in_session python3 -I "$skill_dir/bin/wayland-input" "$@"
+}
+
+# Drive the virtual pointer, then ask the compositor where the cursor is. The
+# helper maps layout pixels onto the bounding box of every output.
+drive_pointer() {
+    local layout cursor
+    layout=$(in_session hyprctl -j monitors | jq -r '
+        [.[] | (if .transform % 2 == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
+            | [.x, .y, .x + ($w / .scale | round), .y + ($h / .scale | round)]]
+        | (map(.[0]) | min) as $left | (map(.[1]) | min) as $top
+        | "\($left),\($top),\((map(.[2]) | max) - $left),\((map(.[3]) | max) - $top)"') || return
+    input pointer --layout "$layout" "$@" || return
+    cursor=$(in_session hyprctl -j cursorpos | jq -r '"\(.x),\(.y)"') || return
+    printf 'cursor at %s\n' "$cursor"
+    if [ "$cursor" != "$2,$3" ]; then
+        printf 'verify-rshell: the cursor is at %s, not at %s,%s\n' "$cursor" "$2" "$3" >&2
+        return 1
+    fi
+}
+
+cmd_pointer() {
+    load_run
+    case ${1:-} in
+        move | click | scroll) ;;
+        *) die "pointer takes move X Y, click X Y [left|right|middle], or scroll X Y STEPS" ;;
+    esac
+    [ $# -ge 3 ] || die "pointer $1 needs X and Y"
+    record_run "verify-rshell pointer $*" drive_pointer "$@"
+}
+
+cmd_key() {
+    load_run
+    [ $# -eq 1 ] || die "key takes one [MOD+...]NAME, such as Escape or ctrl+a"
+    record_run "verify-rshell key $1" input key "$1"
+}
+
+cmd_type() {
+    load_run
+    [ $# -eq 1 ] || die "type takes one TEXT argument; quote it"
+    local shown
+    printf -v shown 'verify-rshell type %q' "$1"
+    record_run "$shown" input type "$1"
+}
+
+cmd_contrast() {
+    load_run
+    local shot=${1:?contrast needs a shot name}
+    shift
+    [ -f "$run_dir/evidence/$shot.png" ] || die "no screenshot $run_dir/evidence/$shot.png; take it with shot $shot"
+    record_run "verify-rshell contrast $shot $*" \
+        env -i "PATH=$PATH" python3 -I "$skill_dir/bin/contrast" "$run_dir/evidence/$shot.png" "$@"
 }
 
 cmd_wait_layer() {
@@ -625,8 +709,12 @@ case $command in
     launch) cmd_launch "$@" ;;
     doctor) cmd_doctor "$@" ;;
     run) cmd_run "$@" ;;
+    pointer) cmd_pointer "$@" ;;
+    key) cmd_key "$@" ;;
+    type) cmd_type "$@" ;;
     wait-layer) cmd_wait_layer "$@" ;;
     shot) cmd_shot "$@" ;;
+    contrast) cmd_contrast "$@" ;;
     cleanup) cmd_cleanup "$@" ;;
     list) cmd_list "$@" ;;
     "" | -h | --help | help) usage ;;

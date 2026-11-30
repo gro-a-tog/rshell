@@ -15,7 +15,9 @@ This directory is the maintained source for verifying rshell's user-facing behav
 
 - Start every recipe from the baseline unless its preconditions say otherwise. When a recipe changes state, launch a new run before the next recipe.
 - In this map, `V` means `.claude/skills/verify-rshell/bin/verify-rshell`.
-- Run every user action through `V run -- <command>`, so that the command, exit code, stdout, and stderr land in `evidence/`.
+- Run every user action through `V`, so that the command, exit code, stdout, and stderr land in `evidence/`: `V run -- <command>` for a program, `V pointer move|click|scroll` for the mouse, and `V key` and `V type` for the keyboard.
+- Pointer coordinates are layout pixels, as `hyprctl -j layers` and a full `V shot` report them. The recipes give them for the baseline. When a shot shows a target elsewhere, use the position it shows.
+- Inside `V run`, `$RSV_EVIDENCE` is the run's evidence directory and `$XDG_CONFIG_HOME/rshell` is the shell's config directory. Reach them with `V run -- sh -c '...'` in single quotes, so that the run expands them.
 - Wait on layer namespaces with `V wait-layer`, never with a fixed sleep.
 - Treat every command as literal. Keep quoted names and flags unchanged.
 - The CLI recognizes exactly one argument: `ping`, `settings`, or `launcher`. Any other argument list starts a second shell instead of sending a command. Never run `rshell` with other arguments inside a run.
@@ -27,7 +29,9 @@ This directory is the maintained source for verifying rshell's user-facing behav
 - CLI proof is the `.run.txt` file holding the command, stdout, stderr, and exit code.
 - Proof of a side effect needs a second, read-only view. Examples: `hyprctl -j layers` after a toggle, a D-Bus reply after a notification, or a copied config file after a save.
 - Record the feature ID and the entry point used with every artifact.
-- This harness cannot click or type. Report a pointer or keyboard entry point as unreachable, and give the attempted path and the missing driver.
+- Measure text contrast with `V contrast <shot> X0 Y0 X1 Y1 --min 4.5` on a region drawn tightly around the text. Its `.run.txt` file is the proof.
+- The harness cannot hold a button across calls, so a pointer drag has no driver, and it types only printable ASCII. Report an entry point that needs more as unreachable, and give the attempted path and the missing driver.
+- A sub-feature marked `No recipe yet` has a driver but no recorded steps. Drive it, record the coordinates and the end state in its feature file, and only then report it verified.
 - Do not report a skipped entry point as verified through a different path.
 
 ## Feature entry contract
@@ -45,7 +49,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Command socket CLI](./command-socket.md) covers `rshell ping`, `rshell settings`, and `rshell launcher` against a running shell, and the failure when no shell is running.
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
-- [Launcher](./launcher.md) covers opening and closing the application launcher, and records search and app launch as unreachable for now.
-- [Settings panel](./settings-panel.md) covers opening and closing Settings, and records page navigation and Apply as unreachable for now.
+- [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Escape, the return of keyboard focus, and pinning.
+- [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, and Apply with its saved file.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
+- [Workspace drag](./workspace-drag.md) covers the workspace pane that opens while a window is dragged, the preview over a workspace card, and the drop.
+- [Tray](./tray.md) covers tray applications registering with the watcher, their icons on the bar, a stalled application, and removal.
