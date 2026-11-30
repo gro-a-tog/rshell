@@ -359,10 +359,14 @@ pub fn cursor_position(paths: &SocketPaths) -> Result<[f32; 2], IpcError> {
     Ok([x, y])
 }
 
+/// Whether the compositor carries the rshell drag-preview patch.
 pub fn supports_native_drag_preview(paths: &SocketPaths) -> bool {
     request(paths, "rshell-drag-preview-version").is_ok_and(|reply| reply.trim() == "1")
 }
 
+/// A compositor-side scale of the dragged window, drawn by the rshell
+/// drag-preview patch. The command worker owns this so leaving the drag area,
+/// dropping, or stopping the worker resets the scale.
 pub struct NativeDragPreview {
     paths: SocketPaths,
     address: String,
@@ -385,11 +389,11 @@ impl NativeDragPreview {
             elasticity,
             immediate,
         };
-        preview.set_scale(0.30)?;
+        preview.dispatch_scale(0.30)?;
         Ok(preview)
     }
 
-    fn set_scale(&self, scale: f32) -> crate::Result<()> {
+    fn dispatch_scale(&self, scale: f32) -> crate::Result<()> {
         let elasticity = f32::from(self.elasticity.min(100)) / 100.;
         let immediate = u8::from(self.immediate);
         dispatch_window_command(
@@ -406,7 +410,7 @@ impl NativeDragPreview {
 impl Drop for NativeDragPreview {
     fn drop(&mut self) {
         // The compositor also resets the preview when the native drag ends.
-        let _ = self.set_scale(1.);
+        let _ = self.dispatch_scale(1.);
     }
 }
 
@@ -519,16 +523,6 @@ impl DragResize {
     }
 }
 
-// Hyprland's native drag keeps the initial offset from the top-left corner.
-// Keep some window content past that point even at the peak of the bounce.
-fn drag_minimum_size(origin: [i64; 2], size: [i64; 2], pointer: [f32; 2]) -> [i64; 2] {
-    const GRAB_MARGIN: f64 = 12.;
-    std::array::from_fn(|axis| {
-        let offset = f64::from(pointer[axis]) - origin[axis] as f64;
-        ((offset.max(0.) + GRAB_MARGIN).ceil() as i64).clamp(1, size[axis])
-    })
-}
-
 impl Drop for DragResize {
     fn drop(&mut self) {
         if self.current == self.original {
@@ -546,6 +540,18 @@ impl Drop for DragResize {
             warn!("could not restore drag window size: {error}");
         }
     }
+}
+
+/// The smallest size that keeps the pointer inside the dragged window.
+///
+/// Hyprland's native drag keeps the initial offset from the top-left corner.
+/// Keep some window content past that point even at the peak of the bounce.
+fn drag_minimum_size(origin: [i64; 2], size: [i64; 2], pointer: [f32; 2]) -> [i64; 2] {
+    const GRAB_MARGIN: f64 = 12.;
+    std::array::from_fn(|axis| {
+        let offset = f64::from(pointer[axis]) - origin[axis] as f64;
+        ((offset.max(0.) + GRAB_MARGIN).ceil() as i64).clamp(1, size[axis])
+    })
 }
 
 pub fn move_window_to_workspace(
@@ -1261,6 +1267,7 @@ mod tests {
             drag_minimum_size([0, 0], [800, 500], [799., -10.]),
             [800, 12]
         );
+
         Ok(())
     }
 

@@ -332,6 +332,8 @@ impl Session {
         })
     }
 
+    /// Queue a native drag preview of `address` without blocking the GPUI
+    /// thread. The worker ignores a repeat for a drag that already has one.
     pub fn preview_drag_window(
         &self,
         session: u64,
@@ -1405,6 +1407,7 @@ mod tests {
         // -- Setup & Fixtures
         let fixture = Fixture::start()?;
         let paths = fixture.paths();
+
         // -- Exec & Check
         assert!(hyprland::supports_native_drag_preview(&paths));
         assert_eq!(fixture.next_request()?, "rshell-drag-preview-version");
@@ -1416,6 +1419,7 @@ mod tests {
         );
         drop(preview);
         assert_eq!(fixture.next_request()?, "rshell-drag-preview 0xabc 1 0.5 0");
+
         Ok(())
     }
 
@@ -1424,6 +1428,7 @@ mod tests {
         // -- Setup & Fixtures
         let fixture = Fixture::start_with_options("0.57.1", false, true)?;
         let paths = fixture.paths();
+
         // -- Exec & Check
         let mut resized = hyprland::DragResize::start(&paths, "0xabc", [0., 0.])?
             .ok_or("Should start a drag resize")?;
