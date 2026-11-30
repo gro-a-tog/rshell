@@ -3124,6 +3124,69 @@ fn test_app_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_r
 }
 
 #[gpui_kit::test]
+fn test_app_bar_tooltip_closes_when_its_surface_draws_a_frame_without_its_control(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("tooltip-control-gone");
+        let shell = create_shell(cx, &config_path)?;
+        // The weather is on the bar only while there is a reading.
+        let set_weather = |cx: &mut TestAppContext, shown: bool| {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.weather = shown.then(|| crate::services::weather::Reading {
+                        condition: "Clear".to_owned(),
+                        temperature: 21,
+                    });
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        set_weather(cx, true);
+        let bar = open_bar(cx, &shell)?;
+
+        // -- Exec & Check
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-weather")?;
+        let shown = shown_tooltip(cx, &shell).ok_or("Should show the weather's tooltip")?;
+        assert_eq!(bar_tooltip::drawn(shown, cx)?.label, "Lima, Clear, 21°C");
+
+        // A frame that draws the control again keeps its tooltip.
+        cx.update(|cx| shell.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        cx.update(|cx| bar.update(cx, |_, window, _| window.refresh()))?;
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), Some(shown));
+
+        // The reading goes while the pointer rests where the control was.
+        // No pointer event follows, and the bar's frame closes the tooltip.
+        set_weather(cx, false);
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert!(!cx.windows().contains(&shown));
+
+        // The control comes back under the resting pointer and goes again
+        // before the tooltip delay has passed: nothing opens.
+        set_weather(cx, true);
+        let mut bar_cx = gpui_kit::VisualTestContext::from_window(bar, cx);
+        let trigger = bar_cx
+            .debug_bounds("tooltip-trigger-weather")
+            .ok_or("Should draw the weather")?;
+        bar_cx.simulate_mouse_move(trigger.center(), None, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        set_weather(cx, false);
+        let delay = cx.read(|cx| shell.read(cx).tokens().motion.tooltip_delay);
+        cx.executor().advance_clock(delay);
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
     cx: &mut TestAppContext,
 ) {
