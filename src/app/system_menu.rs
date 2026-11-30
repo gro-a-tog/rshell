@@ -8,6 +8,9 @@ use gpui_kit::{ScrollDelta, ScrollEvent, Svg};
 use std::sync::PoisonError;
 use std::time::Instant;
 
+/// The layer-shell namespace of the system menu and the panels it shows.
+pub(super) const NAMESPACE: &str = "rshell-system-menu";
+
 pub(crate) fn icon(name: IconName, ink: gpui_kit::Rgba) -> Svg {
     gpui_kit::svg()
         .path(name.path())
@@ -293,7 +296,7 @@ impl ShellApp {
         };
         let motion = self.overlay_motion(
             &mut options,
-            "rshell-system-menu",
+            NAMESPACE,
             self.bar_target.as_ref().map(|target| target.display_id),
             true,
             anchor,
@@ -386,9 +389,9 @@ fn sensor_indicators(sample: &crate::services::sensors::Sample) -> impl Iterator
 
 pub(crate) fn render_sensor_trigger(
     shell: &ShellApp,
+    tokens: &Tokens,
     cx: &mut Context<ShellApp>,
 ) -> impl IntoElement {
-    let tokens = shell.tokens();
     let open = shell.system_menu_entry == Some(MenuEntry::Sensors);
     let control = materials::control("sensor-menu", tokens, ControlState::Resting)
         .aria_label("System sensors")
@@ -413,8 +416,11 @@ pub(crate) fn render_sensor_trigger(
     )
 }
 
-pub(crate) fn render_trigger(shell: &ShellApp, cx: &mut Context<ShellApp>) -> impl IntoElement {
-    let tokens = shell.tokens();
+pub(crate) fn render_trigger(
+    shell: &ShellApp,
+    tokens: &Tokens,
+    cx: &mut Context<ShellApp>,
+) -> impl IntoElement {
     let (ink, _) = materials::bar_inks(tokens);
     let open = shell.system_menu_entry != Some(MenuEntry::Sensors)
         && (shell.system_menu_window.is_some() || shell.system_menu_request.is_some());
@@ -698,7 +704,7 @@ impl SystemMenu {
 
     pub(super) fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clipboard =
-            Some(cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), window, cx)));
+            Some(cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), NAMESPACE, window, cx)));
         cx.notify();
     }
 
@@ -1549,7 +1555,7 @@ fn sensor_size(bytes: u64) -> String {
 impl Render for SystemMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
-        let tokens = shell.tokens().clone();
+        let tokens = shell.surface_tokens(NAMESPACE, None, window);
         let time = shell.time();
         let unread = shell.notification_unread_count();
         let showing_tray = shell.tray_menu.is_some();

@@ -13,7 +13,8 @@
 
 use crate::Error;
 use crate::services::wallpaper::{
-    WallpaperFit, WallpaperMode, WallpaperSettings, folder_seed, scan_images, shuffle_images,
+    ImageRegion, WallpaperFit, WallpaperMode, WallpaperSettings, folder_seed, measure_backdrop,
+    scan_images, shuffle_images,
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -70,6 +71,15 @@ fn wallpaper_accent(pixels: &[u8]) -> Option<crate::theme::Color> {
     }
     let [red, green, blue] = sums.map(|sum| (sum / weight) as u8);
     Some(crate::theme::Color::from_rgb(red, green, blue))
+}
+
+impl DecodedWallpaper {
+    /// The range of the wallpaper's colours in `region`, or `None` when the
+    /// region is not all opaque wallpaper. This reads every pixel of the
+    /// region, millions for a large one, so call it off the GPUI thread.
+    pub fn backdrop(&self, region: ImageRegion) -> Option<crate::theme::Backdrop> {
+        measure_backdrop(self.render_image.as_bytes(0)?, self.width, region)
+    }
 }
 
 /// Result of a wallpaper apply operation.

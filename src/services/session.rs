@@ -1,10 +1,11 @@
 //! Long-lived Hyprland session runtime.
 //!
-//! Two worker threads keep all socket work off the GPUI thread:
+//! Three worker threads keep all socket work off the GPUI thread:
 //!
 //! - the event worker subscribes to `.socket2.sock`, then takes a request-socket
 //!   snapshot, then forwards parsed events in order;
-//! - the command worker turns typed workspace intent into compositor commands.
+//! - the command worker turns typed workspace intent into compositor commands;
+//! - the surface worker polls where the windows and layer surfaces are.
 //!
 //! The event worker reconnects with bounded backoff and always takes a fresh
 //! snapshot. Every connection attempt gets a new session number so the view can
@@ -16,6 +17,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        mpsc,
     },
     thread,
     time::Duration,
@@ -40,6 +42,9 @@ pub const COMMAND_QUEUE_CAPACITY: usize = 16;
 
 /// How long one poll waits before the worker checks its stop flag.
 const POLL_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How often the surface worker asks the compositor where its windows are.
+const SURFACE_POLL: Duration = Duration::from_millis(250);
 
 /// Upper bound for one unparsed event line, to keep a malformed stream bounded.
 const MAX_EVENT_LINE: usize = 64 * 1024;
@@ -153,6 +158,13 @@ pub enum SessionUpdate {
         session: u64,
         monitors: Result<Vec<Monitor>, Failure>,
     },
+
+    /// The windows and layer surfaces on every output changed. `None` when
+    /// the compositor did not say where they are. The layout is the whole
+    /// truth at the time it was read, so it carries no session.
+    SurfaceLayout {
+        layout: Option<hyprland::SurfaceLayout>,
+    },
 }
 
 /// How the runtime finds the compositor.
@@ -242,6 +254,9 @@ impl std::error::Error for CommandQueueError {}
 pub struct Session {
     updates: Receiver<SessionUpdate>,
     commands: Sender<Command>,
+
+    /// Wakes the surface worker before its next poll is due.
+    surfaces: mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
     inert: bool,
 }
@@ -254,9 +269,11 @@ impl Session {
     pub fn start(config: SessionConfig) -> crate::Result<Self> {
         let (update_tx, update_rx) = unbounded();
         let (command_tx, command_rx) = bounded(COMMAND_QUEUE_CAPACITY);
+        let (surfaces, surface_wake) = mpsc::sync_channel(1);
         let session = Self {
             updates: update_rx,
             commands: command_tx,
+            surfaces,
             stop: Arc::new(AtomicBool::new(false)),
             inert: false,
         };
@@ -293,6 +310,13 @@ impl Session {
                 })?;
         }
 
+        {
+            let stop = Arc::clone(&session.stop);
+            thread::Builder::new()
+                .name("rshell-hyprland-surfaces".to_owned())
+                .spawn(move || surface_worker(config, surface_wake, update_tx, stop))?;
+        }
+
         Ok(session)
     }
 
@@ -308,6 +332,7 @@ impl Session {
         Self {
             updates,
             commands,
+            surfaces: mpsc::sync_channel(1).0,
             stop: Arc::new(AtomicBool::new(false)),
             inert: true,
         }
@@ -320,6 +345,7 @@ impl Session {
         Self {
             updates,
             commands: queue.commands.clone(),
+            surfaces: mpsc::sync_channel(1).0,
             stop: Arc::new(AtomicBool::new(false)),
             inert: true,
         }
@@ -424,6 +450,12 @@ impl Session {
         workspace: WorkspaceId,
     ) -> Result<(), CommandQueueError> {
         self.try_send(Command::RefreshWorkspaceFocus { session, workspace })
+    }
+
+    /// Ask for the surface layout now instead of at the next poll. A request
+    /// made while one is waiting is the same request.
+    pub fn refresh_surfaces(&self) {
+        let _ = self.surfaces.try_send(());
     }
 
     /// Queue a monitor geometry refresh.
@@ -724,6 +756,40 @@ fn report_and_wait(
         waited += Duration::from_millis(50);
     }
     true
+}
+
+/// Poll where the windows and layer surfaces are, and report each change.
+///
+/// Hyprland sends no event when a window moves or changes size, so the
+/// layout is polled. A wake from the view polls at once.
+fn surface_worker(
+    config: SessionConfig,
+    wake: mpsc::Receiver<()>,
+    updates: Sender<SessionUpdate>,
+    stop: Arc<AtomicBool>,
+) {
+    let Some(paths) = config.paths.as_ref() else {
+        return;
+    };
+    let mut reported = None;
+    loop {
+        if wake.recv_timeout(SURFACE_POLL) == Err(mpsc::RecvTimeoutError::Disconnected)
+            || stop.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let layout = hyprland::fetch_surface_layout(paths).ok();
+        if reported.as_ref() == Some(&layout) {
+            continue;
+        }
+        reported = Some(layout.clone());
+        if updates
+            .send_blocking(SessionUpdate::SurfaceLayout { layout })
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 fn command_worker(

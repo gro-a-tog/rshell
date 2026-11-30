@@ -274,7 +274,10 @@ impl Render for SettingsPanel {
                 state.set_value(output, window, cx);
             });
         }
-        let tokens = self.shell.read(cx).tokens().clone();
+        let tokens =
+            self.shell
+                .read(cx)
+                .surface_tokens(super::system_menu::NAMESPACE, None, window);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
 
         let on_page_wallpaper = cx.listener(|panel, _, _, cx| {
@@ -727,6 +730,12 @@ impl SettingsPanel {
         let knob = tuning.knob(&self.appearance);
         let auto = tuning.auto(tokens);
         let unit = tuning.unit();
+        // Glass is the bar's material, so its caption reports the bar's
+        // tokens. The others report this panel's.
+        let caption = match tuning {
+            Tuning::GlassOpacity => tuning.caption(&self.shell.read(cx).bar_backdrop_tokens()),
+            Tuning::FrostOpacity | Tuning::MinCornerRadius => tuning.caption(tokens),
+        };
         let value = match knob {
             Knob::Auto => format!("Auto ({auto}{unit})"),
             Knob::Set(value) => format!("{value}{unit}"),
@@ -791,7 +800,7 @@ impl SettingsPanel {
                 div()
                     .text_size(px(12.0))
                     .text_color(secondary)
-                    .child(tuning.caption(tokens)),
+                    .child(caption),
             )
     }
 
@@ -1286,9 +1295,9 @@ impl Tuning {
     fn caption(self, tokens: &Tokens) -> String {
         let preferences = tokens.preferences();
         let solid = preferences.reduced_transparency || preferences.high_contrast;
-        let drawn = match self {
-            Self::GlassOpacity => tokens.opacity.glass,
-            Self::FrostOpacity => tokens.opacity.frost,
+        let (surface, drawn) = match self {
+            Self::GlassOpacity => ("The bar", tokens.opacity.glass),
+            Self::FrostOpacity => ("This panel", tokens.opacity.frost),
             Self::MinCornerRadius => {
                 return format!("Corners inside panels are {} px.", tokens.inset_radius());
             }
@@ -1296,7 +1305,9 @@ impl Tuning {
         if solid {
             "Solid while reduced transparency or high contrast is on.".to_owned()
         } else {
-            format!("Drawn at {drawn}, raised as far as text needs to read at 4.5:1.")
+            format!(
+                "{surface} is drawn at {drawn}, raised as far as its text needs to read at 4.5:1 over what is behind it."
+            )
         }
     }
 }

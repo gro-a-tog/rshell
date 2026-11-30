@@ -6,6 +6,8 @@ use gpui_kit::assets::IconName;
 use std::sync::PoisonError;
 use std::time::Instant;
 
+/// The layer-shell namespace of a notification toast.
+const NAMESPACE: &str = "rshell-notification-toast";
 const TOAST_DURATION: Duration = Duration::from_secs(5);
 const TOAST_TOP: f32 = top_bar::BAR_HEIGHT + 8.;
 const TOAST_RIGHT: f32 = 12.;
@@ -88,7 +90,7 @@ impl ShellApp {
             focus: false,
             window_background: materials::glass_window_background(&self.tokens),
             kind: gpui_kit::WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                namespace: "rshell-notification-toast".to_owned(),
+                namespace: NAMESPACE.to_owned(),
                 layer: layer_shell::Layer::Overlay,
                 anchor: layer_shell::Anchor::TOP | layer_shell::Anchor::RIGHT,
                 exclusive_zone: Some(px(-1.)),
@@ -195,7 +197,7 @@ struct ToastView {
 impl Render for ToastView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
-        let tokens = shell.tokens().clone();
+        let tokens = shell.surface_tokens(NAMESPACE, None, window);
         materials::set_frost_backdrop(window, &tokens);
         let (tint, ink, muted) = materials::frost_palette(&tokens);
         let card = div()

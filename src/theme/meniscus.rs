@@ -33,9 +33,24 @@ pub struct Meniscus {
     pub spacing: Spacing,
     pub motion: Motion,
 
-    /// The colours that can show through translucent surfaces, which the
-    /// contrast rule checks text against. §8 *(new, rshell)*
-    pub contrast: Backdrop,
+    /// What the contrast rule checks text against. §8 *(new, rshell)*
+    pub contrast: Contrast,
+}
+
+/// What the contrast rule checks text against. §8 *(new, rshell)*
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Contrast {
+    /// The least red, green, and blue assumed behind a surface whose
+    /// backdrop rshell cannot know, `#000000`.
+    pub darkest: Color,
+
+    /// The greatest red, green, and blue assumed there, `#FFFFFF`.
+    pub lightest: Color,
+
+    /// Whether a surface with only the wallpaper behind it is checked
+    /// against the wallpaper's colours there instead, `true`.
+    pub measure_wallpaper: bool,
 }
 
 /// Colour roles. *(rcodE)* §5.1
@@ -630,6 +645,27 @@ impl Default for Droplet {
                 spinner: 13.,
                 spinner_stroke: 1.8,
             },
+        }
+    }
+}
+
+impl Contrast {
+    /// The colours assumed behind a surface whose backdrop rshell cannot know.
+    pub const fn backdrop(&self) -> Backdrop {
+        Backdrop {
+            darkest: self.darkest,
+            lightest: self.lightest,
+        }
+    }
+}
+
+impl Default for Contrast {
+    fn default() -> Self {
+        let Backdrop { darkest, lightest } = Backdrop::default();
+        Self {
+            darkest,
+            lightest,
+            measure_wallpaper: true,
         }
     }
 }

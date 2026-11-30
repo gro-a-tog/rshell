@@ -19,10 +19,9 @@ use std::time::Duration;
 use toml::{Table, Value};
 
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
-use crate::theme::contrast::Backdrop;
 use crate::theme::meniscus::{
-    Caustic, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass, Glint,
-    Gradient, Meniscus, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight, Shadow,
+    Caustic, Contrast, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass,
+    Glint, Gradient, Meniscus, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight, Shadow,
     ShadowLayer, Sheen, Spacing,
 };
 use crate::theme::motion::{
@@ -405,12 +404,16 @@ impl Override for DropletLabel {
     }
 }
 
-impl Override for Backdrop {
+impl Override for Contrast {
     fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
         each(key, value, |name, key, value| {
             let slot = match name {
                 "darkest" => &mut self.darkest,
                 "lightest" => &mut self.lightest,
+                "measure_wallpaper" => {
+                    self.measure_wallpaper = switch(key, value)?;
+                    return Ok(());
+                }
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             };
             *slot = solid_color(key, value)?;
@@ -730,7 +733,7 @@ fn validate_colors(tokens: &Meniscus) -> Result<()> {
 /// Each translucent material's inks must read on its tint at full opacity in
 /// every state it is drawn in, or no opacity could make them readable.
 fn validate_materials(tokens: &Meniscus) -> Result<()> {
-    let backdrop = tokens.contrast;
+    let backdrop = tokens.contrast.backdrop();
     if backdrop.darkest.luminance() > backdrop.lightest.luminance() {
         return Err(Error::BrokenRule {
             key: "contrast.darkest",
@@ -1089,6 +1092,12 @@ fn opacity(key: &str, value: &Value) -> Result<Opacity> {
         .and_then(|percent| Opacity::try_from(percent).map_err(|error| invalid(key, error)))
 }
 
+fn switch(key: &str, value: &Value) -> Result<bool> {
+    value
+        .as_bool()
+        .ok_or_else(|| wrong_type(key, "true or false"))
+}
+
 fn number(key: &str, value: &Value) -> Result<f32> {
     let number = match *value {
         Value::Integer(number) => number as f32,
@@ -1180,6 +1189,24 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_theme_manifest_parse_contrast_measure_wallpaper_is_a_switch() -> Result<()> {
+        // -- Exec
+        let off = parse("[contrast]\nmeasure_wallpaper = false")?;
+        let wrong = parse("[contrast]\nmeasure_wallpaper = 0");
+
+        // -- Check
+        assert!(Meniscus::default().contrast.measure_wallpaper);
+        assert!(!off.contrast.measure_wallpaper);
+        assert_eq!(off.contrast.darkest, Color::black());
+        let Err(Error::WrongType { key, .. }) = wrong else {
+            return Err("a number should not be a switch".into());
+        };
+        assert_eq!(key, "contrast.measure_wallpaper");
+
+        Ok(())
+    }
 
     #[test]
     fn test_theme_manifest_parse_applies_a_partial_override() -> Result<()> {

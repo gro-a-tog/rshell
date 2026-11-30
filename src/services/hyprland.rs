@@ -13,6 +13,7 @@
 //! is pure so the protocol rules are testable without a compositor.
 
 use std::{
+    collections::HashMap,
     io::{self, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -22,6 +23,9 @@ use std::{
 use derive_more::{Display, From};
 use log::{debug, warn};
 use serde::{Deserialize, de::DeserializeOwned};
+
+use crate::services::output_router::Area;
+use crate::theme::BlurTone;
 
 /// Maximum bytes read from one request-socket reply.
 const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
@@ -254,6 +258,214 @@ fn normalize_axis(
     let min = (local / extent).clamp(0., 1.);
     let max = ((local + length as f64) / extent).clamp(0., 1.);
     (max > min).then_some((min as f32, (max - min) as f32))
+}
+
+/// What is on every output besides the wallpaper, and how the compositor
+/// blurs what is behind a surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceLayout {
+    pub outputs: Vec<OutputSurfaces>,
+    pub blur: Blur,
+}
+
+/// The windows and layer surfaces that can show on one output.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputSurfaces {
+    pub name: String,
+
+    /// The output's size in logical px.
+    pub size: [i32; 2],
+
+    /// Every window on a visible workspace, at the place the compositor
+    /// last settled it. A window on another output is listed too, since it
+    /// may reach onto this one.
+    pub windows: Vec<Area>,
+
+    /// Every layer surface on the output with its namespace, from the
+    /// lowest to the topmost: the compositor draws each over the ones before
+    /// it.
+    pub layers: Vec<(String, Area)>,
+}
+
+/// What the compositor's blur does to the colours behind a surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blur {
+    /// The compositor shows the pixels behind a surface as they are.
+    Off,
+
+    /// Dual Kawase blur, which mixes pixels from up to `reach` px away and
+    /// changes their tone. With `xray` it mixes only the wallpaper and the
+    /// bottom layers, never a window.
+    Kawase {
+        reach: i32,
+        xray: bool,
+        tone: BlurTone,
+    },
+
+    /// A blur variant or settings whose colours rshell cannot bound.
+    Unknown,
+}
+
+/// Query the surface layout: monitors, clients, layers, and the blur
+/// options, in one batched request.
+pub fn fetch_surface_layout(paths: &SocketPaths) -> Result<SurfaceLayout, IpcError> {
+    let options = BLUR_OPTIONS
+        .iter()
+        .map(|option| format!(";j/getoption decoration:blur:{option}"))
+        .collect::<String>();
+    let reply = request(
+        paths,
+        &format!("[[BATCH]]j/monitors;j/clients;j/layers{options}"),
+    )?;
+    SurfaceLayout::from_batch(&reply)
+}
+
+/// The blur options read for [`Blur`], in the order they are requested.
+const BLUR_OPTIONS: [&str; 9] = [
+    "enabled",
+    "variant",
+    "size",
+    "passes",
+    "xray",
+    "contrast",
+    "brightness",
+    "vibrancy",
+    "noise",
+];
+
+impl SurfaceLayout {
+    /// Read the reply to the batched request: one JSON document for each
+    /// command, in order.
+    fn from_batch(reply: &str) -> Result<Self, IpcError> {
+        let mut documents =
+            serde_json::Deserializer::from_str(reply).into_iter::<serde_json::Value>();
+        let mut next = || {
+            documents
+                .next()
+                .ok_or_else(|| IpcError::Protocol("the batched reply ended early".to_owned()))?
+                .map_err(IpcError::from)
+        };
+        let monitors: Vec<LayoutMonitor> = serde_json::from_value(next()?)?;
+        let clients: Vec<LayoutClient> = serde_json::from_value(next()?)?;
+        let layers: HashMap<String, LayoutLevels> = serde_json::from_value(next()?)?;
+        let mut options = [0f64; BLUR_OPTIONS.len()];
+        let mut known = true;
+        for slot in &mut options {
+            match option_value(&next()?) {
+                Some(value) => *slot = value,
+                None => known = false,
+            }
+        }
+        let blur = if known {
+            Blur::from_options(options)
+        } else {
+            Blur::Unknown
+        };
+
+        // A window shows when its workspace is the active or the special
+        // workspace of some monitor.
+        let visible: Vec<i64> = monitors
+            .iter()
+            .flat_map(|monitor| [monitor.active_workspace.id, monitor.special_workspace.id])
+            .filter(|id| *id != 0)
+            .collect();
+        let windows: Vec<[i64; 4]> = clients
+            .iter()
+            .filter(|client| client.mapped && !client.hidden)
+            .filter(|client| visible.contains(&client.workspace.id))
+            .map(|client| [client.at[0], client.at[1], client.size[0], client.size[1]])
+            .collect();
+        let outputs = monitors
+            .iter()
+            .filter(|monitor| !monitor.name.is_empty() && monitor.scale.is_finite())
+            .filter(|monitor| monitor.scale > 0.)
+            .map(|monitor| {
+                let local = |[x, y, width, height]: [i64; 4]| {
+                    let clamp = |value: i64| {
+                        value.clamp(i64::from(i32::MIN / 4), i64::from(i32::MAX / 4)) as i32
+                    };
+                    Area::new(
+                        clamp(x - monitor.x),
+                        clamp(y - monitor.y),
+                        clamp(width),
+                        clamp(height),
+                    )
+                };
+                let logical = |pixels: i64| (pixels as f64 / monitor.scale).round() as i32;
+                // An odd transform turns the output on its side.
+                let size = if monitor.transform % 2 == 1 {
+                    [logical(monitor.height), logical(monitor.width)]
+                } else {
+                    [logical(monitor.width), logical(monitor.height)]
+                };
+                OutputSurfaces {
+                    name: monitor.name.clone(),
+                    size,
+                    windows: windows.iter().copied().map(local).collect(),
+                    layers: layers
+                        .get(&monitor.name)
+                        .into_iter()
+                        .flat_map(LayoutLevels::bottom_up)
+                        .map(|layer| {
+                            (
+                                layer.namespace.clone(),
+                                local([layer.x, layer.y, layer.w, layer.h]),
+                            )
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        Ok(Self { outputs, blur })
+    }
+}
+
+impl Blur {
+    /// The blur that the options in [`BLUR_OPTIONS`] order describe.
+    fn from_options(options: [f64; BLUR_OPTIONS.len()]) -> Self {
+        let [
+            enabled,
+            variant,
+            size,
+            passes,
+            xray,
+            contrast,
+            brightness,
+            vibrancy,
+            noise,
+        ] = options;
+        if enabled == 0. {
+            return Self::Off;
+        }
+        // Variant 0 is dual Kawase. The others refract or add light.
+        if variant != 0. || !(0. ..=1024.).contains(&size) || !(0. ..=16.).contains(&passes) {
+            return Self::Unknown;
+        }
+        // Pass i halves the image and samples `size` of its pixels around
+        // each one on the way down, and twice that on the way up. Summed
+        // over the passes that is 3·size·(2^passes − 1) px, and each pass
+        // also blends neighbouring pixels.
+        let steps = 2f64.powf(passes);
+        let reach = (3. * (size + 1.) * (steps - 1.) + 2. * steps).ceil() as i32;
+        Self::Kawase {
+            reach,
+            xray: xray != 0.,
+            tone: BlurTone {
+                contrast: contrast as f32,
+                brightness: brightness as f32,
+                vibrancy: vibrancy as f32,
+                noise: noise as f32,
+            },
+        }
+    }
+}
+
+/// The value of one `j/getoption` reply, as a number.
+fn option_value(reply: &serde_json::Value) -> Option<f64> {
+    ["float", "int"]
+        .into_iter()
+        .find_map(|kind| reply.get(kind)?.as_f64())
+        .or_else(|| Some(f64::from(u8::from(reply.get("bool")?.as_bool()?))))
 }
 
 /// Query the current monitor geometry and focus state.
@@ -1243,6 +1455,103 @@ fn default_scale() -> f64 {
     1.0
 }
 
+/// One monitor as [`SurfaceLayout`] reads it from `j/monitors`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LayoutMonitor {
+    #[serde(default)]
+    name: String,
+
+    #[serde(default)]
+    x: i64,
+
+    #[serde(default)]
+    y: i64,
+
+    #[serde(default)]
+    width: i64,
+
+    #[serde(default)]
+    height: i64,
+
+    #[serde(default = "default_scale")]
+    scale: f64,
+
+    #[serde(default)]
+    transform: i64,
+
+    #[serde(default)]
+    active_workspace: RawWorkspaceId,
+
+    #[serde(default)]
+    special_workspace: RawWorkspaceId,
+}
+
+/// One window as [`SurfaceLayout`] reads it from `j/clients`.
+#[derive(Debug, Deserialize)]
+struct LayoutClient {
+    #[serde(default)]
+    at: [i64; 2],
+
+    #[serde(default)]
+    size: [i64; 2],
+
+    #[serde(default)]
+    workspace: RawWorkspaceId,
+
+    /// A reply without the field counts the window as mapped, so that it
+    /// still stands in the way.
+    #[serde(default = "default_mapped")]
+    mapped: bool,
+
+    #[serde(default)]
+    hidden: bool,
+}
+
+fn default_mapped() -> bool {
+    true
+}
+
+/// One monitor's layer surfaces from `j/layers`, by layer.
+#[derive(Debug, Deserialize)]
+struct LayoutLevels {
+    #[serde(default)]
+    levels: HashMap<String, Vec<LayoutLayer>>,
+}
+
+impl LayoutLevels {
+    /// The layer surfaces from the background layer to the overlay layer,
+    /// each layer in the order the compositor lists and draws it.
+    fn bottom_up(&self) -> impl Iterator<Item = &LayoutLayer> {
+        let mut levels: Vec<(i64, &Vec<LayoutLayer>)> = self
+            .levels
+            .iter()
+            .map(|(level, layers)| (level.parse().unwrap_or(i64::MAX), layers))
+            .collect();
+        levels.sort_unstable_by_key(|(level, _)| *level);
+        levels.into_iter().flat_map(|(_, layers)| layers)
+    }
+}
+
+/// One layer surface from `j/layers`.
+#[derive(Debug, Deserialize)]
+struct LayoutLayer {
+    #[serde(default)]
+    x: i64,
+
+    #[serde(default)]
+    y: i64,
+
+    #[serde(default)]
+    w: i64,
+
+    #[serde(default)]
+    h: i64,
+
+    #[serde(default)]
+    namespace: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct RawWorkspaceId {
     #[serde(default)]
@@ -1287,6 +1596,99 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_services_hyprland_surface_layout_from_batch_lists_visible_windows_and_layers()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let reply = surface_batch(BLUR_DEFAULTS);
+
+        // -- Exec
+        let layout = SurfaceLayout::from_batch(&reply)?;
+
+        // -- Check
+        let [left, right] = layout.outputs.as_slice() else {
+            return Err("Should list both outputs".into());
+        };
+        assert_eq!((left.name.as_str(), left.size), ("DP-1", [1280, 720]));
+        // The second output is scaled by 2 and starts at x = 1280.
+        assert_eq!((right.name.as_str(), right.size), ("DP-2", [960, 540]));
+        // The window on workspace 3 is hidden, and so is the unmapped one.
+        // The floating window and the one on the special workspace show.
+        assert_eq!(
+            left.windows,
+            [Area::new(100, 20, 300, 200), Area::new(50, 50, 400, 300)]
+        );
+        // Every output lists every visible window in its own coordinates.
+        assert_eq!(right.windows[0], Area::new(-1180, 20, 300, 200));
+        // Layers come lowest first: background, then top, then overlay.
+        let names: Vec<&str> = left.layers.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["rshell.wallpaper", "rshell-bar", "rshell-tooltip"]);
+        assert_eq!(left.layers[1].1, Area::new(0, 0, 1280, 36));
+        assert_eq!(right.layers[0].1, Area::new(0, 0, 960, 540));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_surface_layout_from_batch_reads_the_blur_options() -> Result<()> {
+        // -- Exec
+        let default = SurfaceLayout::from_batch(&surface_batch(BLUR_DEFAULTS))?.blur;
+        let off = SurfaceLayout::from_batch(&surface_batch([
+            "false", "0", "8", "1", "false", "0.8916", "0.8172", "0.1696", "0.0117",
+        ]))?
+        .blur;
+        let glass = SurfaceLayout::from_batch(&surface_batch([
+            "true", "2", "8", "1", "false", "0.8916", "0.8172", "0.1696", "0.0117",
+        ]))?
+        .blur;
+        let deep = SurfaceLayout::from_batch(&surface_batch([
+            "true", "0", "8", "3", "true", "1.0", "1.0", "0.0", "0.0",
+        ]))?
+        .blur;
+
+        // -- Check
+        // One pass of 8 px reaches 3·9·1 + 2·2 = 31 px.
+        assert_eq!(
+            default,
+            Blur::Kawase {
+                reach: 31,
+                xray: false,
+                tone: BlurTone {
+                    contrast: 0.8916,
+                    brightness: 0.8172,
+                    vibrancy: 0.1696,
+                    noise: 0.0117,
+                },
+            }
+        );
+        assert_eq!(off, Blur::Off);
+        // A variant that refracts or adds light cannot be bounded.
+        assert_eq!(glass, Blur::Unknown);
+        let Blur::Kawase { reach, xray, .. } = deep else {
+            return Err("Should read dual Kawase".into());
+        };
+        assert_eq!((reach, xray), (3 * 9 * 7 + 16, true));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_surface_layout_from_batch_missing_option_is_unknown_blur()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // A compositor without the variant option answers with an error text.
+        let reply = surface_batch(BLUR_DEFAULTS).replace(
+            r#"{"option": "decoration:blur:variant", "int": 0, "set": false }"#,
+            r#"{"error": "no such option"}"#,
+        );
+
+        // -- Exec & Check
+        assert_eq!(SurfaceLayout::from_batch(&reply)?.blur, Blur::Unknown);
+        assert!(SurfaceLayout::from_batch("[]").is_err());
+
+        Ok(())
+    }
 
     #[test]
     fn test_services_hyprland_drag_minimum_size_keeps_pointer_inside_window() -> Result<()> {
@@ -1886,6 +2288,61 @@ mod tests {
         "class": "foot",
         "monitor": 0
     }"#;
+
+    /// Hyprland's blur defaults, in [`BLUR_OPTIONS`] order.
+    const BLUR_DEFAULTS: [&str; 9] = [
+        "true", "0", "8", "1", "false", "0.8916", "0.8172", "0.1696", "0.0117",
+    ];
+
+    /// The reply to the batched surface request, as Hyprland 0.57 writes it:
+    /// two outputs, five windows, three layers, and the blur `options`.
+    fn surface_batch(options: [&str; 9]) -> String {
+        let monitors = r#"[
+            {"id": 0, "name": "DP-1", "width": 1280, "height": 720, "x": 0, "y": 0, "scale": 1.0,
+             "transform": 0,
+             "activeWorkspace": {"id": 1, "name": "1"},
+             "specialWorkspace": {"id": -98, "name": "special:magic"}},
+            {"id": 1, "name": "DP-2", "width": 1920, "height": 1080, "x": 1280, "y": 0,
+             "scale": 2.0, "transform": 0,
+             "activeWorkspace": {"id": 2, "name": "2"},
+             "specialWorkspace": {"id": 0, "name": ""}}
+        ]"#;
+        let clients = r#"[
+            {"address": "0x1", "mapped": true, "hidden": false, "at": [100, 20],
+             "size": [300, 200], "workspace": {"id": 1, "name": "1"}, "floating": true},
+            {"address": "0x2", "mapped": true, "hidden": false, "at": [0, 36],
+             "size": [1280, 684], "workspace": {"id": 3, "name": "3"}},
+            {"address": "0x3", "mapped": false, "hidden": false, "at": [0, 0],
+             "size": [10, 10], "workspace": {"id": 1, "name": "1"}},
+            {"address": "0x4", "mapped": true, "hidden": true, "at": [0, 0],
+             "size": [10, 10], "workspace": {"id": 1, "name": "1"}},
+            {"address": "0x5", "mapped": true, "hidden": false, "at": [50, 50],
+             "size": [400, 300], "workspace": {"id": -98, "name": "special:magic"}}
+        ]"#;
+        let layers = r#"{
+            "DP-1": {"levels": {
+                "3": [{"x": 600, "y": 42, "w": 80, "h": 30, "namespace": "rshell-tooltip"}],
+                "0": [{"x": 0, "y": 0, "w": 1280, "h": 720, "namespace": "rshell.wallpaper"}],
+                "1": [],
+                "2": [{"x": 0, "y": 0, "w": 1280, "h": 36, "namespace": "rshell-bar"}]
+            }},
+            "DP-2": {"levels": {
+                "0": [{"x": 1280, "y": 0, "w": 960, "h": 540, "namespace": "rshell.wallpaper"}]
+            }}
+        }"#;
+        let mut reply = format!("{monitors}\n\n\n{clients}\n\n\n{layers}");
+        for (option, value) in BLUR_OPTIONS.iter().zip(options) {
+            let kind = match value {
+                "true" | "false" => "bool",
+                _ if value.contains('.') => "float",
+                _ => "int",
+            };
+            reply.push_str(&format!(
+                "\n\n\n{{\"option\": \"decoration:blur:{option}\", \"{kind}\": {value}, \"set\": false }}"
+            ));
+        }
+        reply
+    }
 
     fn decode_snapshot() -> Result<Snapshot> {
         let workspaces: Vec<RawWorkspace> = serde_json::from_str(WORKSPACES_JSON)?;

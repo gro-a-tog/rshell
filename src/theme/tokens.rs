@@ -83,6 +83,7 @@ pub struct Opacities {
 /// The fields are the values views draw with. They are derived from the
 /// Meniscus tokens, the preferences, and the wallpaper accent, so they change
 /// only through [`Tokens::set_preferences`] and [`Tokens::set_wallpaper_accent`].
+/// [`Tokens::over`] derives the set for a surface whose backdrop is known.
 #[derive(Clone, Debug)]
 pub struct Tokens {
     pub ambient: MaterialToken,
@@ -121,6 +122,7 @@ pub struct Tokens {
     preferences: Preferences,
     meniscus: Meniscus,
     wallpaper_accent: Option<Color>,
+    backdrop: Backdrop,
 }
 
 /// A translucent material before the contrast rule: its tint, its solid
@@ -164,7 +166,21 @@ impl ControlState {
 impl Tokens {
     /// Resolve a token set under preferences, with the built-in accent.
     pub fn new(meniscus: Meniscus, preferences: Preferences) -> Self {
-        Self::resolve(meniscus, preferences, None)
+        Self::resolve(meniscus, preferences, None, meniscus.contrast.backdrop())
+    }
+
+    /// The same tokens with their translucent tints raised against
+    /// `backdrop`, for a surface whose backdrop is known.
+    pub fn over(&self, backdrop: Backdrop) -> Self {
+        if backdrop == self.backdrop {
+            return self.clone();
+        }
+        Self::resolve(
+            self.meniscus,
+            self.preferences,
+            self.wallpaper_accent,
+            backdrop,
+        )
     }
 
     /// The preferences the tokens are resolved under.
@@ -178,12 +194,17 @@ impl Tokens {
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
-        *self = Self::resolve(self.meniscus, preferences, self.wallpaper_accent);
+        *self = Self::resolve(
+            self.meniscus,
+            preferences,
+            self.wallpaper_accent,
+            self.backdrop,
+        );
     }
 
     /// Take the accent from the wallpaper, or restore the token accent with `None`.
     pub fn set_wallpaper_accent(&mut self, accent: Option<Color>) {
-        *self = Self::resolve(self.meniscus, self.preferences, accent);
+        *self = Self::resolve(self.meniscus, self.preferences, accent, self.backdrop);
     }
 
     pub fn material(&self, kind: MaterialType) -> MaterialToken {
@@ -207,6 +228,7 @@ impl Tokens {
         meniscus: Meniscus,
         preferences: Preferences,
         wallpaper_accent: Option<Color>,
+        backdrop: Backdrop,
     ) -> Self {
         let Meniscus {
             colors,
@@ -218,7 +240,6 @@ impl Tokens {
             mut radii,
             spacing,
             motion,
-            contrast,
             ..
         } = meniscus;
         let accent = wallpaper_accent.unwrap_or(colors.accent);
@@ -235,9 +256,9 @@ impl Tokens {
         // need it. Power saving keeps the tint and only drops the blur.
         let solid = preferences.reduced_transparency || preferences.high_contrast;
         let [ambient, utility, frost_material] = translucents(&meniscus, preferences);
-        let (ambient_fill, glass_opacity) = ambient.resolve(solid, contrast, accent);
-        let (utility_fill, _) = utility.resolve(solid, contrast, accent);
-        let (frost_fill, frost_opacity) = frost_material.resolve(solid, contrast, accent);
+        let (ambient_fill, glass_opacity) = ambient.resolve(solid, backdrop, accent);
+        let (utility_fill, _) = utility.resolve(solid, backdrop, accent);
+        let (frost_fill, frost_opacity) = frost_material.resolve(solid, backdrop, accent);
         // A see-through pane carries no text of its own, so the contrast rule
         // leaves its tint alone, but it never takes more tint than frost. It
         // turns solid with frost.
@@ -307,6 +328,7 @@ impl Tokens {
             preferences,
             meniscus,
             wallpaper_accent,
+            backdrop,
         }
     }
 }
@@ -428,6 +450,86 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_theme_tokens_over_lighter_backdrop_draws_thinner_tints() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let dark = Backdrop::solid(Color::from_rgb(0x10, 0x14, 0x18));
+        let light = Backdrop::solid(Color::from_rgb(0xF4, 0xF4, 0xF0));
+
+        // -- Exec
+        let (over_dark, over_light) = (tokens.over(dark), tokens.over(light));
+
+        // -- Check
+        assert!(over_light.opacity.glass < over_dark.opacity.glass);
+        assert!(over_light.opacity.frost < over_dark.opacity.frost);
+        // The floors still hold: the tokens' 52% glass and 54% frost.
+        assert_eq!(over_light.opacity.glass.percent(), 52);
+        assert_eq!(
+            over_light.opacity.frost,
+            tokens.meniscus().frost.popover_opacity
+        );
+        for (tokens, behind) in [(&over_dark, dark), (&over_light, light)] {
+            let shown = tokens.ambient.background.over(behind.darkest);
+            for ink in [tokens.colors.ink_glass, tokens.colors.ink_glass_2] {
+                assert!(ink.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+            }
+            // The inks are the designed ones over any backdrop.
+            assert_eq!(
+                tokens.colors.ink_glass_2,
+                Tokens::default().colors.ink_glass_2
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_over_keeps_the_opacity_setting_as_a_floor() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::new(
+            Meniscus::default(),
+            Preferences {
+                glass_opacity: Some(Opacity::from_percent(80)),
+                ..Preferences::default()
+            },
+        );
+
+        // -- Exec
+        let over_white = tokens.over(Backdrop::solid(Color::white()));
+
+        // -- Check
+        assert_eq!(over_white.opacity.glass.percent(), 80);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_over_solid_preferences_ignore_the_backdrop() -> Result<()> {
+        // -- Setup & Fixtures
+        let white = Backdrop::solid(Color::white());
+
+        // -- Exec & Check
+        for preferences in [
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+            Preferences {
+                high_contrast: true,
+                ..Preferences::default()
+            },
+        ] {
+            let tokens = Tokens::new(Meniscus::default(), preferences);
+            let over_white = tokens.over(white);
+            assert_eq!(over_white.ambient.background, tokens.ambient.background);
+            assert_eq!(over_white.frost.background, tokens.frost.background);
+            assert_eq!(over_white.ambient.background.alpha, 255);
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn test_theme_tokens_set_wallpaper_accent_keeps_ink_readable_and_restores_default() -> Result<()>
@@ -649,10 +751,8 @@ mod tests {
         // -- Setup & Fixtures
         // Over a white backdrop frost needs no lift, so it stays at the
         // user's 10%, below the see-through token.
-        let meniscus = Meniscus {
-            contrast: Backdrop::solid(Color::white()),
-            ..Meniscus::default()
-        };
+        let mut meniscus = Meniscus::default();
+        meniscus.contrast.darkest = Color::white();
         let preferences = Preferences {
             frost_opacity: Some(Opacity::from_percent(10)),
             ..Preferences::default()
