@@ -8,20 +8,26 @@
 //!
 //! Every request runs on the `rshell-file-chooser` worker thread, which takes
 //! one [`Request`] at a time and answers each with one [`Answer`]. The thread
-//! waits there while the chooser is open.
+//! waits there while the chooser is open, and closes the chooser when the
+//! asker no longer wants it.
 
 use std::{
     collections::HashMap,
     ffi::OsString,
+    future::{Future, poll_fn},
     os::unix::ffi::OsStringExt,
     path::PathBuf,
+    pin::{Pin, pin},
     sync::mpsc::{self, SyncSender},
+    task::Poll,
     time::Duration,
 };
 
+use log::warn;
 use zbus::{
-    MatchRule,
-    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
+    MatchRule, Message, MessageStream,
+    blocking::{Connection, connection::Builder, fdo::DBusProxy},
+    export::futures_core::Stream,
     message::Type,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
@@ -45,10 +51,14 @@ pub const RESPONSE_CHOSEN: u32 = 0;
 pub const RESPONSE_CANCELLED: u32 = 1;
 
 /// A chooser to show, for one folder.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Request {
     /// The chooser's title.
     pub title: String,
+
+    /// Open for as long as the asker wants the chooser. The asker keeps the
+    /// sender, and dropping it closes the chooser.
+    pub wanted: async_channel::Receiver<()>,
 }
 
 /// What the person did with the chooser.
@@ -73,20 +83,32 @@ pub struct Reply {
 /// Where the chooser is shown. Tests use a fake backend.
 pub trait Backend: Send + 'static {
     /// Show a chooser for one folder under `title`, and wait for the person.
-    fn choose_folder(&self, title: &str) -> crate::Result<Reply>;
+    /// When `wanted` closes first, close the chooser and return `None`.
+    fn choose_folder(
+        &self,
+        title: &str,
+        wanted: &async_channel::Receiver<()>,
+    ) -> crate::Result<Option<Reply>>;
 }
 
 /// The real backend: the desktop portal on the session bus.
 struct Portal;
 
 impl Backend for Portal {
-    fn choose_folder(&self, title: &str) -> crate::Result<Reply> {
+    fn choose_folder(
+        &self,
+        title: &str,
+        wanted: &async_channel::Receiver<()>,
+    ) -> crate::Result<Option<Reply>> {
+        if wanted.is_closed() {
+            return Ok(None);
+        }
         let connection = Builder::session()?.method_timeout(CALL_TIMEOUT).build()?;
         // The portal documentation asks a client to listen for the answer
         // before it sends the request. This connection serves one request, so
         // it queues every signal from here on, and the loop below picks the
         // one on the request's path.
-        let messages = MessageIterator::from(&connection);
+        let mut messages = MessageStream::from(connection.inner());
         listen(&connection)?;
         // An empty `parent_window` asks for a chooser with no parent.
         let options = HashMap::from([("directory", Value::from(true))]);
@@ -100,8 +122,20 @@ impl Backend for Portal {
             )?
             .body()
             .deserialize()?;
-        for message in messages {
-            let message = message?;
+        loop {
+            let message = match zbus::block_on(next_message(&mut messages, wanted)) {
+                Wait::Message(Some(message)) => message?,
+                Wait::Message(None) => break,
+                Wait::Unwanted => {
+                    // The portal ends the dialog and sends no `Response`.
+                    let closed =
+                        connection.call_method(Some(PORTAL), &*handle, Some(REQUEST), "Close", &());
+                    if let Err(error) = closed {
+                        warn!("could not close the folder chooser: {error}");
+                    }
+                    return Ok(None);
+                }
+            };
             let header = message.header();
             if header.message_type() != Type::Signal {
                 continue;
@@ -116,7 +150,7 @@ impl Backend for Portal {
                         .remove("uris")
                         .and_then(|uris| Vec::<String>::try_from(uris).ok())
                         .unwrap_or_default();
-                    return Ok(Reply { response, uris });
+                    return Ok(Some(Reply { response, uris }));
                 }
                 (Some(BUS), Some("NameOwnerChanged")) => {
                     let (_, _, owner): (String, String, String) = message.body().deserialize()?;
@@ -129,6 +163,28 @@ impl Backend for Portal {
         }
         Err("The session bus closed before the desktop portal answered".into())
     }
+}
+
+/// What ended a wait for the portal.
+enum Wait {
+    /// The connection's next message, or `None` when the connection closed.
+    Message(Option<zbus::Result<Message>>),
+
+    /// The asker no longer wants the chooser.
+    Unwanted,
+}
+
+/// Wait for the next of `messages`, or for `wanted` to close, whichever
+/// comes first.
+async fn next_message(messages: &mut MessageStream, wanted: &async_channel::Receiver<()>) -> Wait {
+    let mut unwanted = pin!(wanted.recv());
+    poll_fn(|cx| {
+        if unwanted.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Wait::Unwanted);
+        }
+        Pin::new(&mut *messages).poll_next(cx).map(Wait::Message)
+    })
+    .await
 }
 
 /// Ask the bus for the portal's answers, and for the news that the portal
@@ -181,9 +237,12 @@ fn hex_digit(byte: u8) -> Option<u8> {
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
-/// Show the chooser on `backend` and read the portal's reply.
+/// Show the chooser on `backend` and read the portal's reply. A chooser
+/// closed for the asker chooses nothing.
 fn answer(backend: &impl Backend, request: &Request) -> Answer {
-    let reply = backend.choose_folder(&request.title)?;
+    let Some(reply) = backend.choose_folder(&request.title, &request.wanted)? else {
+        return Ok(Choice::Cancelled);
+    };
     match reply.response {
         RESPONSE_CHOSEN => {
             let uri = reply
@@ -247,6 +306,7 @@ pub mod fake {
         reply: Reply,
         failure: Option<&'static str>,
         titles: Vec<String>,
+        closed: usize,
     }
 
     /// A portal kept in memory. Clones share it. Until told otherwise, the
@@ -275,18 +335,33 @@ pub mod fake {
             self.state().titles.clone()
         }
 
+        /// How many choosers were closed because the asker left.
+        pub fn closed(&self) -> usize {
+            self.state().closed
+        }
+
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
     impl Backend for FakeBackend {
-        fn choose_folder(&self, title: &str) -> crate::Result<Reply> {
+        /// The person answers when the worker runs, which a scenario decides.
+        /// An asker that left by then finds the chooser closed.
+        fn choose_folder(
+            &self,
+            title: &str,
+            wanted: &async_channel::Receiver<()>,
+        ) -> crate::Result<Option<Reply>> {
             let mut state = self.state();
             state.titles.push(title.to_owned());
+            if wanted.is_closed() {
+                state.closed += 1;
+                return Ok(None);
+            }
             match state.failure {
                 Some(failure) => Err(failure.into()),
-                None => Ok(state.reply.clone()),
+                None => Ok(Some(state.reply.clone())),
             }
         }
     }
@@ -340,10 +415,14 @@ mod tests {
     use super::fake::{FakeBackend, NO_PORTAL};
     use super::*;
 
-    fn request() -> Request {
-        Request {
+    /// A request and the asker's hold on its chooser.
+    fn request() -> (Request, async_channel::Sender<()>) {
+        let (keep, wanted) = async_channel::bounded(1);
+        let request = Request {
             title: "Select slideshow folder".to_owned(),
-        }
+            wanted,
+        };
+        (request, keep)
     }
 
     #[test]
@@ -355,7 +434,7 @@ mod tests {
         );
 
         // -- Exec
-        let answer = answer(&backend, &request());
+        let answer = answer(&backend, &request().0);
 
         // -- Check
         assert_eq!(
@@ -374,7 +453,7 @@ mod tests {
         let backend = FakeBackend::default().with_reply(RESPONSE_CANCELLED, &["file:///home/ada"]);
 
         // -- Exec & Check
-        assert_eq!(answer(&backend, &request()), Ok(Choice::Cancelled));
+        assert_eq!(answer(&backend, &request().0), Ok(Choice::Cancelled));
 
         Ok(())
     }
@@ -386,7 +465,7 @@ mod tests {
 
         // -- Exec & Check
         assert_eq!(
-            answer(&backend, &request()),
+            answer(&backend, &request().0),
             Err(Error::custom(NO_PORTAL).into())
         );
 
@@ -398,19 +477,19 @@ mod tests {
         // -- Exec & Check
         // Response 2 is a request the portal ended itself.
         assert_eq!(
-            answer(&FakeBackend::default().with_reply(2, &[]), &request()),
+            answer(&FakeBackend::default().with_reply(2, &[]), &request().0),
             Err(
                 Error::custom("The desktop portal ended the folder chooser with response 2").into()
             )
         );
         // A confirmed request has to name a local folder.
         assert_eq!(
-            answer(&FakeBackend::default(), &request()),
+            answer(&FakeBackend::default(), &request().0),
             Err(Error::custom("The desktop portal chose no folder").into())
         );
         let remote = FakeBackend::default().with_reply(RESPONSE_CHOSEN, &["sftp://host/pictures"]);
         assert_eq!(
-            answer(&remote, &request()),
+            answer(&remote, &request().0),
             Err(Error::custom(
                 "The desktop portal chose sftp://host/pictures, which is no local folder"
             )
@@ -450,15 +529,35 @@ mod tests {
 
         // -- Exec
         let (requests, answers) = watch_with(backend.clone())?;
-        requests.send(request())?;
+        let (request, _keep) = request();
+        requests.send(request.clone())?;
         let first = answers.recv_blocking()?;
-        requests.send(request())?;
+        requests.send(request)?;
         let second = answers.recv_blocking()?;
 
         // -- Check
         assert_eq!(first, Ok(Choice::Folder(PathBuf::from("/srv/walls"))));
         assert_eq!(second, first);
         assert_eq!(backend.titles().len(), 2);
+        assert_eq!(backend.closed(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_file_chooser_answer_asker_that_left_closes_the_chooser() -> Result<()> {
+        // -- Setup & Fixtures
+        let backend = FakeBackend::default().with_reply(RESPONSE_CHOSEN, &["file:///srv/walls"]);
+        let (request, keep) = request();
+
+        // -- Exec
+        drop(keep);
+        let answer = answer(&backend, &request);
+
+        // -- Check
+        // The chooser was closed, and the folder it showed is not chosen.
+        assert_eq!(answer, Ok(Choice::Cancelled));
+        assert_eq!(backend.closed(), 1);
 
         Ok(())
     }
@@ -483,12 +582,16 @@ mod dbus_tests {
     -> Result<()> {
         // -- Setup & Fixtures
         let (calls, called) = mpsc::channel();
+        let (closed, closes) = mpsc::channel();
         let portal = Builder::session()?
             .name(PORTAL)?
-            .serve_at(PORTAL_PATH, FixturePortal { calls })?
+            .serve_at(PORTAL_PATH, FixturePortal { calls, closed })?
             .build()?;
+        let (keep, wanted) = async_channel::bounded::<()>(1);
         let ask = || {
-            std::thread::Builder::new().spawn(|| Portal.choose_folder("Select slideshow folder"))
+            let wanted = wanted.clone();
+            std::thread::Builder::new()
+                .spawn(move || Portal.choose_folder("Select slideshow folder", &wanted))
         };
         let uris = vec!["file:///srv/wall%20papers".to_owned()];
 
@@ -513,10 +616,10 @@ mod dbus_tests {
         assert!(call.directory, "Should ask for a folder");
         assert_eq!(
             reply,
-            Reply {
+            Some(Reply {
                 response: RESPONSE_CHOSEN,
                 uris
-            }
+            })
         );
 
         // -- Exec & Check
@@ -529,6 +632,16 @@ mod dbus_tests {
             left.map_err(Failure::from),
             Err(Error::custom("The desktop portal left the bus before it answered").into())
         );
+
+        // -- Exec & Check
+        // An asker that leaves closes the request, which gets no answer.
+        portal.request_name(PORTAL)?;
+        let asking = ask()?;
+        let call = called.recv_timeout(SEEN_WITHIN)?;
+        drop(keep);
+        let closed = asking.join().map_err(|_| "Should not panic")??;
+        assert_eq!(closed, None);
+        assert_eq!(closes.recv_timeout(SEEN_WITHIN)?, call.handle);
 
         Ok(())
     }
@@ -548,13 +661,31 @@ mod dbus_tests {
     /// answer to the test.
     struct FixturePortal {
         calls: mpsc::Sender<Call>,
+        closed: mpsc::Sender<String>,
+    }
+
+    /// The request object of one `OpenFile` call. It reports its path when
+    /// the asker closes it.
+    struct FixtureRequest {
+        handle: String,
+        closed: mpsc::Sender<String>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.Request")]
+    impl FixtureRequest {
+        fn close(&self) -> zbus::fdo::Result<()> {
+            self.closed
+                .send(self.handle.clone())
+                .map_err(|_| zbus::fdo::Error::Failed("The test stopped listening".to_owned()))
+        }
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
     impl FixturePortal {
-        fn open_file(
+        async fn open_file(
             &self,
             #[zbus(header)] header: zbus::message::Header<'_>,
+            #[zbus(object_server)] server: &zbus::ObjectServer,
             parent_window: String,
             title: String,
             mut options: HashMap<String, OwnedValue>,
@@ -570,6 +701,11 @@ mod dbus_tests {
                 .remove("directory")
                 .is_some_and(|directory| bool::try_from(directory) == Ok(true));
             let path = OwnedObjectPath::try_from(handle.as_str()).map_err(zbus::Error::from)?;
+            let request = FixtureRequest {
+                handle: handle.clone(),
+                closed: self.closed.clone(),
+            };
+            server.at(&path, request).await?;
             self.calls
                 .send(Call {
                     sender,

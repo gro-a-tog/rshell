@@ -18,7 +18,7 @@ use crate::ui::shell::{LAUNCHER_NAMESPACE, ShellApp};
 pub struct LauncherView {
     shell: Entity<ShellApp>,
     pub(in crate::ui) motion: emerge::Emerge,
-    search: Entity<gpui_kit::component::input::InputState>,
+    pub(in crate::ui) search: Entity<gpui_kit::component::input::InputState>,
     pub(in crate::ui) query: String,
     pub(in crate::ui) selected_id: Option<String>,
     scroll: gpui_kit::UniformListScrollHandle,
@@ -39,7 +39,22 @@ pub(in crate::ui) struct RowFocus {
 
 impl RowFocus {
     /// Keep one handle for each of `len` rows.
-    pub(in crate::ui) fn resize(&mut self, len: usize, cx: &App) {
+    ///
+    /// A surface that holds the keyboard never ends up with focus on
+    /// nothing, where no key would reach it. So a row that goes away while
+    /// it has the keyboard passes it on first: to the last row that is left,
+    /// which is the nearest stop, or to `first_stop` when no row is left.
+    pub(in crate::ui) fn resize(
+        &mut self,
+        len: usize,
+        first_stop: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.focused(window).is_some_and(|row| row >= len) {
+            let last_row = len.checked_sub(1).and_then(|row| self.handles.get(row));
+            last_row.unwrap_or(first_stop).focus(window, cx);
+        }
         self.handles.truncate(len);
         while self.handles.len() < len {
             self.handles
@@ -78,6 +93,9 @@ enum LauncherKey {
 
     /// A character to type. Space is not one: it activates a row.
     Text(String),
+
+    /// Backspace, which edits the query.
+    Backspace,
 }
 
 impl LauncherKey {
@@ -91,6 +109,7 @@ impl LauncherKey {
                 back: keystroke.modifiers.shift,
             }),
             "space" => None,
+            "backspace" => Some(Self::Backspace),
             _ => {
                 let modifiers = keystroke.modifiers;
                 let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
@@ -184,6 +203,15 @@ impl LauncherView {
         self.set_query(query, cx);
     }
 
+    /// Press Backspace in the query from a row, and give the query the
+    /// keyboard, as typing from a row does. The query answers with a change
+    /// event, which filters the list.
+    fn backspace_in_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| state.focus(window, cx));
+        let query = self.search.read(cx).focus_handle(cx);
+        query.dispatch_action(&gpui_kit::component::input::Backspace, window, cx);
+    }
+
     pub(in crate::ui) fn matching_items(&self, cx: &gpui_kit::App) -> Vec<LauncherItem> {
         self.shell
             .read(cx)
@@ -245,7 +273,8 @@ impl LauncherView {
         self.selected_id = Some(item.id.clone());
         self.scroll
             .scroll_to_item(row, gpui_kit::ScrollStrategy::Nearest);
-        self.rows.resize(items.len(), cx);
+        let query = self.search.read(cx).focus_handle(cx);
+        self.rows.resize(items.len(), &query, window, cx);
         if focus && let Some(handle) = self.rows.handles.get(row) {
             handle.focus(window, cx);
         }
@@ -290,6 +319,9 @@ impl LauncherView {
             // The query takes its own typing.
             LauncherKey::Text(_) if !on_row => return false,
             LauncherKey::Text(text) => self.type_into_query(text, window, cx),
+            // The query takes its own Backspace too.
+            LauncherKey::Backspace if !on_row => return false,
+            LauncherKey::Backspace => self.backspace_in_query(window, cx),
         }
         cx.notify();
         true
@@ -308,12 +340,17 @@ impl gpui_kit::Render for LauncherView {
             .surface_tokens(LAUNCHER_NAMESPACE, None, window);
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let (_, ink, secondary) = materials::frost_palette(&tokens);
-        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
         let total = items.len();
-        self.rows.resize(total, cx);
-        let row_focus = self.rows.handles.clone();
         let search_focus = self.search.read(cx).focus_handle(cx);
+        self.rows.resize(total, &search_focus, window, cx);
+        let search_focused = search_focus.is_focused(window);
+        // The row that has the keyboard is the selected one, also after it
+        // took the keyboard from a row that went away.
+        if let Some(item) = self.rows.focused(window).and_then(|row| items.get(row)) {
+            self.selected_id = Some(item.id.clone());
+        }
+        let row_focus = self.rows.handles.clone();
         // The list clips its rows, so it keeps a focus ring's room around
         // them.
         let room = controls::focus_room(controls::FocusShape::Rectangle, &tokens);
@@ -564,6 +601,7 @@ mod tests {
             Some(LauncherKey::Text("a".to_owned()))
         );
         assert_eq!(LauncherKey::from_keystroke(&typed("space", " ")), None);
+        assert_eq!(key("backspace")?, Some(LauncherKey::Backspace));
 
         Ok(())
     }

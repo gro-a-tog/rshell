@@ -1,5 +1,7 @@
 //! Scenarios of Settings and its Default apps page.
 
+type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -592,6 +594,147 @@ fn test_ui_settings_toggle_settings_browse_sends_one_request_and_the_chosen_fold
         assert_eq!(sync_osd(&mut menu, &shell)?, None);
 
         menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_settings_toggle_settings_browse_click_outside_while_the_chooser_is_open_leaves_settings_open(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-browse-click");
+        let shell = create_shell(cx, &config_path)?;
+        let (handle, panel) = open_settings(cx, &shell)?;
+        let system_menu = handle
+            .downcast::<crate::ui::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let portal = file_chooser::fake::FakeBackend::default().with_reply(
+            file_chooser::RESPONSE_CHOSEN,
+            &["file:///srv/wall%20papers"],
+        );
+        let worker = connect_folder_chooser(&mut menu, &panel, portal.clone());
+        // A press on the click target that lies behind the menu, which is
+        // where a click on the chooser's window lands while the target is
+        // there.
+        let click_outside = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| shell.update(cx, |shell, cx| shell.outside_click(handle, cx)));
+            cx.run_until_parked();
+        };
+        let closing = |cx: &mut gpui_kit::VisualTestContext| -> Result<bool> {
+            cx.read(|cx| {
+                Ok(shell.read(cx).system_menu_window.is_none()
+                    || system_menu.read(cx)?.retracting())
+            })
+        };
+        scroll_to_control(&mut menu, "browse-slideshow")?;
+
+        // -- Exec
+        click_control(&mut menu, "browse-slideshow")?;
+        click_outside(&mut menu);
+
+        // -- Check
+        // The menu takes no click outside it while the chooser is open, and
+        // it stays open with Settings on it.
+        assert_eq!(menu.read(|cx| shell.read(cx).chooser_host), Some(handle));
+        assert!(!closing(&mut menu)?);
+        assert!(menu.read(|cx| shell.read(cx).settings_entity.is_some()));
+        // So the chosen folder fills the field.
+        worker.answer_requests()?;
+        menu.run_until_parked();
+        assert_eq!(
+            menu.read(|cx| panel.read(cx).slideshow_folder(cx)),
+            "/srv/wall papers"
+        );
+
+        // -- Exec & Check
+        // The chooser is gone, and a click outside closes the menu again.
+        assert_eq!(menu.read(|cx| shell.read(cx).chooser_host), None);
+        click_outside(&mut menu);
+        assert!(closing(&mut menu)?);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_settings_toggle_settings_closing_settings_closes_the_open_chooser_and_fills_nothing_later(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-browse-close");
+        let shell = create_shell(cx, &config_path)?;
+        let portal = file_chooser::fake::FakeBackend::default().with_reply(
+            file_chooser::RESPONSE_CHOSEN,
+            &["file:///srv/wall%20papers"],
+        );
+        // Opens Settings and clicks Browse, which leaves the chooser open
+        // until the worker runs.
+        let browse = |cx: &mut TestAppContext| -> Result<_> {
+            let (handle, panel) = open_settings(cx, &shell)?;
+            let mut menu = gpui_kit::VisualTestContext::from_window(handle, cx);
+            let worker = connect_folder_chooser(&mut menu, &panel, portal.clone());
+            scroll_to_control(&mut menu, "browse-slideshow")?;
+            click_control(&mut menu, "browse-slideshow")?;
+            assert_eq!(cx.read(|cx| shell.read(cx).chooser_host), Some(handle));
+            Ok((handle, panel.downgrade(), worker))
+        };
+
+        // -- Exec
+        // `rshell settings` closes Settings, as Escape and its close button
+        // do.
+        let (_, panel, worker) = browse(cx)?;
+        let reply = cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        cx.run_until_parked();
+        worker.answer_requests()?;
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(reply, "closed");
+        // The panel is gone, and its chooser was closed instead of answered.
+        assert!(panel.upgrade().is_none());
+        assert_eq!(portal.closed(), 1);
+        assert_eq!(cx.read(|cx| shell.read(cx).chooser_host), None);
+        // Nothing was filled, and nothing was reported.
+        let (_, reopened) = open_settings(cx, &shell)?;
+        assert_eq!(cx.read(|cx| reopened.read(cx).slideshow_folder(cx)), "");
+        assert_eq!(sync_osd(cx, &shell)?, None);
+        drop(reopened);
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
+        cx.run_until_parked();
+
+        // -- Exec & Check
+        // Leaving the Settings page closes the chooser too, and the menu,
+        // which stays open, takes clicks outside it again.
+        let (handle, panel, worker) = browse(cx)?;
+        let system_menu = handle
+            .downcast::<crate::ui::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        cx.update(|cx| {
+            system_menu.update(cx, |menu, window, cx| menu.back_to_controls(window, cx))
+        })?;
+        cx.run_until_parked();
+        worker.answer_requests()?;
+        cx.run_until_parked();
+        assert!(panel.upgrade().is_none());
+        assert_eq!(portal.closed(), 2);
+        cx.read(|cx| {
+            let shell = shell.read(cx);
+            assert_eq!(shell.system_menu_window, Some(handle));
+            assert_eq!(shell.chooser_host, None);
+        });
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_system_menu(cx)));
         remove_scenario_files(&config_path);
 
         Ok(())

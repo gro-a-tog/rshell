@@ -210,7 +210,7 @@ Four Python helpers sit behind those commands or stand in for an application. Ea
 - `bin/wayland-input` is the virtual pointer and keyboard behind `pointer`, `key`, and `type`. It speaks the Wayland wire protocol directly, so it needs no bindings.
 - `bin/contrast` is the measurement behind `contrast`.
 - `bin/sni-fixture` is a tray application for `features/tray.md`. `launch` puts it on `PATH` inside the run, so start it with `V run -- sh -c 'sni-fixture one ff3030 >"$RSV_EVIDENCE/fixture-one.log" 2>&1 &'`.
-- `bin/portal-fixture` is a desktop portal's file chooser for `features/settings-panel.md`. The private bus has no portal, so Browse in Settings fails until this owns the portal's name. It shows no dialog: it chooses a folder, cancels, fails, or leaves the bus, as its argument says. `launch` puts it on `PATH` too, so start it with `V run -- sh -c 'portal-fixture "$XDG_RUNTIME_DIR" >"$RSV_EVIDENCE/portal.log" 2>&1 &'`.
+- `bin/portal-fixture` is a desktop portal's file chooser for `features/settings-panel.md`. The private bus has no portal, so Browse in Settings fails until this owns the portal's name. It shows no dialog: it chooses a folder, cancels, fails, or leaves the bus, as its argument says. With `--delay SECONDS` the request stays open that long, and the fixture logs a `Close` the shell sends meanwhile. `launch` puts it on `PATH` too, so start it with `V run -- sh -c 'portal-fixture "$XDG_RUNTIME_DIR" >"$RSV_EVIDENCE/portal.log" 2>&1 &'`.
 
 `bin/wayland-bind-clamp` is verification scaffolding that `launch` starts inside cage. You never call it yourself:
 

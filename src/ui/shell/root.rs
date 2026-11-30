@@ -97,6 +97,10 @@ pub struct ShellApp {
     pub(in crate::ui) popup_backdrops:
         HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
 
+    /// The popup whose page has a folder chooser open. Its click target
+    /// lets presses through until the chooser is gone.
+    pub(in crate::ui) chooser_host: Option<AnyWindowHandle>,
+
     /// The display the shell's own Wayland surfaces connect to. An offline
     /// shell has none, so a scenario test never reaches the display it runs in.
     pub(in crate::ui) display_socket: Option<crate::services::display_socket::DisplaySocket>,
@@ -1128,6 +1132,7 @@ impl ShellApp {
             overview_window_request: None,
             settings_entity: None,
             popup_backdrops: HashMap::new(),
+            chooser_host: None,
             display_socket,
             system_menu_window: None,
             system_menu_entry: None,
@@ -1491,7 +1496,7 @@ impl ShellApp {
                 cx.spawn(async move |weak, cx| {
                     while events.recv().await.is_ok() {
                         if weak
-                            .update(cx, |shell, cx| shell.retract_popup(popup, cx))
+                            .update(cx, |shell, cx| shell.outside_click(popup, cx))
                             .is_err()
                         {
                             break;
@@ -1504,8 +1509,36 @@ impl ShellApp {
         }
     }
 
+    /// Retract `popup` for a press on its click target. A press that was on
+    /// its way when the popup's chooser opened changes nothing.
+    pub(in crate::ui) fn outside_click(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.chooser_host != Some(popup) {
+            self.retract_popup(popup, cx);
+        }
+    }
+
+    /// Record whether the Settings page of the system menu has a folder
+    /// chooser open.
+    ///
+    /// The chooser is an ordinary window, which lies under the menu's click
+    /// target. So the target lets presses through while the chooser is open:
+    /// a click on the chooser reaches it, and the menu stays open for the
+    /// answer. The target takes presses again when the chooser is gone.
+    pub(in crate::ui) fn set_chooser_open(&mut self, open: bool) {
+        let Some(menu) = self.system_menu_window else {
+            return;
+        };
+        self.chooser_host = open.then_some(menu);
+        if let Some(target) = self.popup_backdrops.get(&menu) {
+            target.set_catching(!open);
+        }
+    }
+
     pub(in crate::ui) fn remove_popup(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         self.popup_backdrops.remove(&popup);
+        if self.chooser_host == Some(popup) {
+            self.chooser_host = None;
+        }
         let _ = popup.update(cx, |_, window, _| window.remove_window());
     }
 

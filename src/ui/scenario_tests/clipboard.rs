@@ -2,9 +2,12 @@
 
 type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{Focusable, TestAppContext};
 
-use super::support::{create_shell, press_key, remove_scenario_files, run_scenario, scenario_path};
+use super::support::{
+    create_shell, open_clipboard_history, press_key, remove_scenario_files, run_scenario,
+    scenario_path,
+};
 use crate::ui::clipboard::ClipboardHistoryWindow;
 
 #[gpui_kit::test]
@@ -170,6 +173,135 @@ fn test_ui_clipboard_toggle_clipboard_history_tab_and_arrows_scroll_the_entry_in
         press_key(&mut window, "down");
         assert_eq!(window.read(|cx| page.read(cx).selected_index), 0);
         assert!(inside(&mut window, "clipboard-entry-0")?);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_clipboard_toggle_clipboard_history_clearing_under_the_keyboard_leaves_tab_and_escape_working(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-clear-under-keyboard");
+        let shell = create_shell(cx, &config_path)?;
+        let (handle, page) = open_clipboard_history(cx, &shell, &["first", "second", "third"])?;
+        let panel = handle
+            .downcast::<ClipboardHistoryWindow>()
+            .ok_or("Should hold the clipboard history window")?;
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| page.read(cx).rows.focused(window))
+        };
+        // Whether the keyboard is on the page itself, as it is when the
+        // panel opens, and whether it is on anything at all.
+        let on_page = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| page.focus_handle(cx).is_focused(window))
+        };
+        let on_something = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.focused(cx).is_some())
+        };
+
+        // -- Exec
+        // Down gives the second entry the keyboard, and Delete clears the
+        // list under it.
+        press_key(&mut window, "down");
+        assert_eq!(focused_row(&mut window), Some(1));
+        press_key(&mut window, "delete");
+
+        // -- Check
+        assert_eq!(
+            window.read(|cx| shell.read(cx).clipboard_history().len()),
+            0
+        );
+        // The keyboard went back to the page.
+        assert_eq!(focused_row(&mut window), None);
+        assert!(on_page(&mut window));
+        // Tab still moves it, to the button, which is the one stop left.
+        press_key(&mut window, "tab");
+        assert!(on_something(&mut window));
+        assert!(!on_page(&mut window));
+        // Escape closes the panel.
+        press_key(&mut window, "escape");
+        let closing = window.read(|cx| -> Result<bool> {
+            Ok(shell.read(cx).clipboard_window.is_none() || panel.read(cx)?.motion.retracting())
+        })?;
+        assert!(closing);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_clipboard_toggle_clipboard_history_entries_leaving_one_at_a_time_pass_the_keyboard_on(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-entries-leave");
+        let shell = create_shell(cx, &config_path)?;
+        let (handle, page) = open_clipboard_history(cx, &shell, &["first", "second", "third"])?;
+        let panel = handle
+            .downcast::<ClipboardHistoryWindow>()
+            .ok_or("Should hold the clipboard history window")?;
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| page.read(cx).rows.focused(window))
+        };
+        let on_page = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| page.focus_handle(cx).is_focused(window))
+        };
+        // The history holds only these texts from now on, as it would
+        // after its other entries were deleted.
+        let keep = |cx: &mut gpui_kit::VisualTestContext, texts: &[&str]| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.clipboard_history = Default::default();
+                    for text in texts {
+                        shell.clipboard_history.insert(*text);
+                    }
+                    cx.notify();
+                });
+                page.update(cx, |_page, cx| cx.notify());
+            });
+            cx.run_until_parked();
+        };
+        // Tab goes down the three entries to the last one.
+        for row in 0..3 {
+            press_key(&mut window, "tab");
+            assert_eq!(focused_row(&mut window), Some(row));
+        }
+
+        // -- Exec & Check
+        // The entry that has the keyboard leaves, and the last entry that
+        // is left takes it: the nearest stop.
+        keep(&mut window, &["first", "second"]);
+        assert_eq!(focused_row(&mut window), Some(1));
+        assert_eq!(window.read(|cx| page.read(cx).selected_index), 1);
+        keep(&mut window, &["first"]);
+        assert_eq!(focused_row(&mut window), Some(0));
+        // The arrow keys still act from there.
+        press_key(&mut window, "down");
+        assert_eq!(focused_row(&mut window), Some(0));
+        // When no entry is left, the page takes it.
+        keep(&mut window, &[]);
+        assert_eq!(focused_row(&mut window), None);
+        assert!(on_page(&mut window));
+        // Escape closes the panel.
+        press_key(&mut window, "escape");
+        let closing = window.read(|cx| -> Result<bool> {
+            Ok(shell.read(cx).clipboard_window.is_none() || panel.read(cx)?.motion.retracting())
+        })?;
+        assert!(closing);
 
         cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
         remove_scenario_files(&config_path);

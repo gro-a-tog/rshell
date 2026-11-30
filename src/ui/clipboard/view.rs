@@ -183,7 +183,7 @@ impl ClipboardHistoryView {
     fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let len = self.shell.read(cx).clipboard_history().len();
         self.selected_index = next_selection_index(self.selected_index, len, delta);
-        self.rows.resize(len, cx);
+        self.rows.resize(len, &self.focus_handle, window, cx);
         if let Some(handle) = self.rows.handles.get(self.selected_index) {
             handle.focus(window, cx);
         }
@@ -244,7 +244,8 @@ impl Render for ClipboardHistoryView {
             )
         };
         let (_, _, secondary) = materials::frost_palette(&tokens);
-        self.rows.resize(entries.len(), cx);
+        self.rows
+            .resize(entries.len(), &self.focus_handle, window, cx);
         // The entry Tab stops on becomes the selection, so the arrow keys go
         // on from it.
         if let Some(row) = self.rows.focused(window) {

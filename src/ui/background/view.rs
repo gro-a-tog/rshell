@@ -84,6 +84,13 @@ impl Render for BackgroundSurface {
 /// whole pixel, and one pixel more for an edge that falls between two
 /// pixels. An axis that draws the image at its own size or smaller gets
 /// none.
+///
+/// The overscan enlarges the image further, and the blended edge with it.
+/// The one pixel more covers that growth for an image of some 32 pixels or
+/// more. A smaller image gets what hides half an image pixel as the overscan
+/// draws it, which is `fitted / (2 * (image - 1))` on each side. An image of
+/// one pixel is its own edge and blends everywhere but at its centre, so it
+/// gets `ONE_PIXEL_OVERSCAN` times its fitted size on each side.
 pub(in crate::ui) fn wallpaper_overscan(
     fitted: gpui_kit::Size<gpui_kit::Pixels>,
     image: gpui_kit::Size<gpui_kit::Pixels>,
@@ -93,13 +100,25 @@ pub(in crate::ui) fn wallpaper_overscan(
             return px(0.);
         }
         let image_pixel = fitted / image;
-        px(2. * ((image_pixel / 2.).ceil() + 1.))
+        let side = (image_pixel / 2.).ceil() + 1.;
+        let enlarged = if image < px(2.) {
+            fitted / px(1.) * ONE_PIXEL_OVERSCAN
+        } else {
+            (fitted / (image - px(1.)) / 2.).ceil()
+        };
+        px(2. * side.max(enlarged))
     };
     size(
         axis(fitted.width, image.width),
         axis(fitted.height, image.height),
     )
 }
+
+/// How many times its fitted size a wallpaper of one pixel is drawn larger
+/// on each side. The clip then shows the 511th of the image around its
+/// centre, where the blend with the empty space beside the image is under
+/// half a step of an 8-bit colour.
+const ONE_PIXEL_OVERSCAN: f32 = 255.;
 
 pub(in crate::ui) fn wallpaper_size(
     fit: crate::services::wallpaper::WallpaperFit,

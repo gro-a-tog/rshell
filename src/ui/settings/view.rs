@@ -67,8 +67,10 @@ pub(in crate::ui) struct SettingsPanel {
     /// folder, and after the worker stops.
     folder_chooser: Option<std::sync::mpsc::SyncSender<file_chooser::Request>>,
 
-    /// Whether the chooser is open. Browse opens no second one over it.
-    choosing_folder: bool,
+    /// The panel's hold on the open chooser. Browse opens no second one
+    /// over it, and dropping the hold closes it, so a chooser never outlives
+    /// the panel.
+    choosing_folder: Option<async_channel::Sender<()>>,
     pending_bar_output: Option<String>,
 
     /// The Default Apps page, which owns its own state and worker.
@@ -165,7 +167,7 @@ impl SettingsPanel {
             night_light_mishap,
             pending_browse_path: None,
             folder_chooser: None,
-            choosing_folder: false,
+            choosing_folder: None,
             pending_bar_output: None,
             default_apps,
             scroll: gpui_kit::ScrollHandle::new(),
@@ -501,7 +503,7 @@ impl SettingsPanel {
     /// worker. GPUI's own prompt would make the panel the chooser's parent,
     /// which no layer surface can be.
     fn browse_slideshow_folder(&mut self, cx: &mut Context<Self>) {
-        if self.choosing_folder {
+        if self.choosing_folder.is_some() {
             return;
         }
         if self.folder_chooser.is_none() {
@@ -517,15 +519,17 @@ impl SettingsPanel {
                 }
             }
         }
+        let (keep, wanted) = async_channel::bounded(1);
         let request = file_chooser::Request {
             title: "Select slideshow folder".to_owned(),
+            wanted,
         };
         let sent = self
             .folder_chooser
             .as_ref()
             .is_some_and(|chooser| chooser.try_send(request).is_ok());
         if sent {
-            self.choosing_folder = true;
+            self.set_choosing_folder(Some(keep), cx);
         } else {
             self.folder_chooser = None;
             self.fail_browse(crate::Error::custom("The folder chooser stopped"), cx);
@@ -550,18 +554,43 @@ impl SettingsPanel {
                     return;
                 }
             }
-            let _ = panel.update(cx, |panel, _| {
+            let _ = panel.update(cx, |panel, cx| {
                 panel.folder_chooser = None;
-                panel.choosing_folder = false;
+                panel.set_choosing_folder(None, cx);
             });
         })
         .detach();
+        // A panel that goes away while its chooser is open, as it does when
+        // the person leaves the Settings page, lets the menu's click target
+        // take presses again.
+        cx.on_release(|panel, cx| {
+            if panel.choosing_folder.is_some() {
+                panel
+                    .shell
+                    .update(cx, |shell, _| shell.set_chooser_open(false));
+            }
+        })
+        .detach();
+    }
+
+    /// Keep `hold` on the chooser that opened, or none once it is gone, and
+    /// tell the shell, which takes clicks outside the menu only while no
+    /// chooser is open.
+    fn set_choosing_folder(
+        &mut self,
+        hold: Option<async_channel::Sender<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        let open = hold.is_some();
+        self.choosing_folder = hold;
+        self.shell
+            .update(cx, |shell, _| shell.set_chooser_open(open));
     }
 
     /// Fill the slideshow folder field with the chosen folder. A cancelled
     /// chooser changes nothing.
     fn apply_folder_choice(&mut self, answer: file_chooser::Answer, cx: &mut Context<Self>) {
-        self.choosing_folder = false;
+        self.set_choosing_folder(None, cx);
         match answer {
             Ok(Choice::Folder(path)) => {
                 self.pending_browse_path = Some(path.to_string_lossy().into_owned());

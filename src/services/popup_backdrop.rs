@@ -1,6 +1,7 @@
 //! Transparent Wayland click targets behind a visible popup.
 
 use std::fs::File;
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
@@ -8,11 +9,11 @@ use log::warn;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
@@ -36,6 +37,15 @@ impl PopupBackdrop {
                 }
             })?;
         Ok((Self(cancel), events))
+    }
+
+    /// Take the presses on the click targets, as they do from the start, or
+    /// let them through to what lies under them. The targets stay mapped
+    /// either way: a compositor that unmaps a layer surface under the pointer
+    /// moves the keyboard to a window, away from the popup.
+    pub fn set_catching(&self, catching: bool) {
+        // A helper that has stopped has no targets left to change.
+        let _ = (&self.0).write_all(&[u8::from(catching)]);
     }
 }
 
@@ -71,6 +81,7 @@ fn run(
     let buffer = transparent_buffer(&shm, &qh)?;
     let registry = globals.registry();
     let devices = globals.contents().clone_list();
+    let mut surfaces = Vec::new();
     for global in devices {
         match global.interface.as_str() {
             "wl_seat" => {
@@ -95,12 +106,30 @@ fn run(
                 layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
                 layer.set_exclusive_zone(-1);
                 surface.commit();
+                surfaces.push(surface);
             }
             _ => {}
         }
     }
     let mut state = Backdrop { buffer, dismiss };
-    run_until_closed(&mut queue, &mut state, cancel)
+    run_with_control(&mut queue, &mut state, cancel, |control| {
+        let mut messages = [0; 64];
+        let Ok(count @ 1..) = control.read(&mut messages) else {
+            return false;
+        };
+        // The last message decides. A surface with an empty input region
+        // takes no press, and one without a region takes them all.
+        let catching = messages[count - 1] != 0;
+        let nowhere = (!catching).then(|| compositor.create_region(&qh, ()));
+        for surface in surfaces.iter().filter(|surface| surface.is_alive()) {
+            surface.set_input_region(nowhere.as_ref());
+            surface.commit();
+        }
+        if let Some(region) = nowhere {
+            region.destroy();
+        }
+        true
+    })
 }
 
 // The viewporter scales one transparent pixel instead of allocating a GPU
@@ -118,14 +147,6 @@ where
     let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
     Ok(buffer)
-}
-
-pub(super) fn run_until_closed<State>(
-    queue: &mut EventQueue<State>,
-    state: &mut State,
-    cancel: UnixStream,
-) -> crate::Result<()> {
-    run_with_control(queue, state, cancel, |_| false)
 }
 
 pub(super) fn run_with_control<State>(
@@ -163,6 +184,7 @@ pub(super) fn run_with_control<State>(
 delegate_noop!(Backdrop: ignore wl_compositor::WlCompositor);
 delegate_noop!(Backdrop: ignore wl_output::WlOutput);
 delegate_noop!(Backdrop: ignore wl_surface::WlSurface);
+delegate_noop!(Backdrop: ignore wl_region::WlRegion);
 delegate_noop!(Backdrop: ignore wl_shm::WlShm);
 delegate_noop!(Backdrop: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Backdrop: ignore wl_buffer::WlBuffer);

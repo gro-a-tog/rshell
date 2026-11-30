@@ -22,6 +22,7 @@ use crate::services::output_router::Area;
 use crate::services::session::{Session, SessionUpdate};
 use crate::services::shell_config::ConfigResult;
 use crate::theme::Tokens;
+use crate::ui::clipboard::ClipboardHistoryView;
 use crate::ui::launcher::LauncherView;
 use crate::ui::settings::{DefaultAppsPage, Row, SettingsPanel};
 use crate::ui::shell::{BAR_NAMESPACE, ShellApp, StartupRuntimes, backdrop};
@@ -103,6 +104,63 @@ pub(super) fn open_launcher(
         view.ok_or("Should hold the launcher view")?,
         launches,
         results,
+    ))
+}
+
+/// Replaces the catalog with applications of these names and draws the
+/// launcher again, as the shell does with a catalog its worker has loaded.
+pub(super) fn list_applications(
+    cx: &mut gpui_kit::VisualTestContext,
+    shell: &Entity<ShellApp>,
+    names: &[&str],
+) -> Result<()> {
+    use crate::services::app_launcher::AppCatalog;
+    use crate::services::desktop_entry::parse_desktop_file;
+
+    let entries = names
+        .iter()
+        .map(|name| {
+            let body = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+            parse_desktop_file(&name.to_lowercase(), &body).ok_or("Should parse the entry")
+        })
+        .collect::<core::result::Result<Vec<_>, _>>()?;
+    cx.update(|_, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.app_catalog = AppCatalog::from_entries(entries);
+            if let Some(launcher) = &shell.launcher_entity {
+                launcher.update(cx, |_launcher, cx| cx.notify());
+            }
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    Ok(())
+}
+
+/// Opens the clipboard history panel from the bar over a history of these
+/// texts, oldest first, and returns its window and its page.
+pub(super) fn open_clipboard_history(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    texts: &[&str],
+) -> Result<(AnyWindowHandle, Entity<ClipboardHistoryView>)> {
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.shell_config.shell.clipboard_history = true;
+            for text in texts {
+                shell.clipboard_history.insert(*text);
+            }
+            shell.toggle_clipboard_history(None, cx);
+        })
+    });
+    cx.run_until_parked();
+    let (window, page) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.clipboard_window, shell.clipboard_entity.clone())
+    });
+    Ok((
+        window.ok_or("Should open the clipboard history window")?,
+        page.ok_or("Should hold the clipboard history page")?,
     ))
 }
 
