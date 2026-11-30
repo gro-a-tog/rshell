@@ -2462,6 +2462,11 @@ impl ShellApp {
             ));
         }
 
+        // The sensors thread and the network watcher have a row only when
+        // they failed to start.
+        features.extend(failed_to_start(Worker::Sensors, "Sensors"));
+        features.extend(failed_to_start(Worker::Network, "Network"));
+
         if self.shell_config.shell.show_battery {
             if let Some(row) = failed_to_start(Worker::Battery, "Battery") {
                 features.push(row);
@@ -2491,11 +2496,6 @@ impl ShellApp {
                 "Hidden by the Shell settings",
             ));
         }
-
-        // The sensors thread and the network watcher have a row only when
-        // they failed to start.
-        features.extend(failed_to_start(Worker::Sensors, "Sensors"));
-        features.extend(failed_to_start(Worker::Network, "Network"));
 
         let wallpaper_settings = &self.wallpaper_runtime.accepted.settings;
         let wallpaper_configured = wallpaper_settings.static_path.is_some()
