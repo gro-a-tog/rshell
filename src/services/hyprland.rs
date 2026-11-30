@@ -365,7 +365,13 @@ pub fn cursor_position(paths: &SocketPaths) -> Result<[f32; 2], IpcError> {
 /// `Ok(false)` means the shell resizes the window instead.
 pub fn supports_native_drag_preview(paths: &SocketPaths) -> crate::Result<bool> {
     let reply = request(paths, "rshell-drag-preview-version")?;
-    Ok(reply.trim() == "1")
+    Ok(native_drag_preview_supported(&reply))
+}
+
+/// Whether a reply to `rshell-drag-preview-version` names the one patch
+/// version this shell speaks.
+fn native_drag_preview_supported(reply: &str) -> bool {
+    reply.trim() == "1"
 }
 
 /// A compositor-side scale of the dragged window, drawn by the rshell
@@ -398,14 +404,9 @@ impl NativeDragPreview {
     }
 
     fn dispatch_scale(&self, scale: f32) -> crate::Result<()> {
-        let elasticity = f32::from(self.elasticity.min(100)) / 100.;
-        let immediate = u8::from(self.immediate);
         dispatch_window_command(
             &self.paths,
-            &format!(
-                "rshell-drag-preview {} {scale} {elasticity} {immediate}",
-                self.address
-            ),
+            &drag_preview_request(&self.address, scale, self.elasticity, self.immediate),
         )?;
         Ok(())
     }
@@ -420,6 +421,16 @@ impl Drop for NativeDragPreview {
             debug!("native drag preview reset was not applied: {error}");
         }
     }
+}
+
+/// The request text that sets the drag preview's scale.
+///
+/// `elasticity` is a percentage. The patch takes it as a fraction from 0 to 1,
+/// and `immediate` as 0 or 1.
+fn drag_preview_request(address: &str, scale: f32, elasticity: u8, immediate: bool) -> String {
+    let elasticity = f32::from(elasticity.min(100)) / 100.;
+    let immediate = u8::from(immediate);
+    format!("rshell-drag-preview {address} {scale} {elasticity} {immediate}")
 }
 
 /// A temporary resize of a floating window. The command worker owns this so
@@ -498,6 +509,8 @@ impl DragResize {
                 (f64::from(pointer[axis]) - self.grab_offset[axis]).round() as i64
             });
             let [width, height] = size;
+            // The batch can apply the resize and still fail. Record a shrink
+            // first, so `Drop` restores the original size after a failure.
             if size != self.original {
                 self.current = size;
             }
@@ -508,12 +521,8 @@ impl DragResize {
                     r#"[[BATCH]]dispatch hl.dsp.window.resize({{ x = {width}, y = {height}, window = "address:{address}" }});dispatch hl.dsp.window.move({{ x = {x}, y = {y}, window = "address:{address}" }})"#
                 ),
             )?;
-            if !reply
-                .trim()
-                .strip_prefix("ok")
-                .is_some_and(|tail| tail.trim() == "ok")
-            {
-                return Err(IpcError::Protocol(reply));
+            if !batch_succeeded(&reply, 2) {
+                return Err(IpcError::Protocol(reply.trim().to_owned()));
             }
             self.current = size;
         }
@@ -560,6 +569,21 @@ fn drag_minimum_size(origin: [i64; 2], size: [i64; 2], pointer: [f32; 2]) -> [i6
         let offset = f64::from(pointer[axis]) - origin[axis] as f64;
         ((offset.max(0.) + GRAB_MARGIN).ceil() as i64).clamp(1, size[axis])
     })
+}
+
+/// Whether a `[[BATCH]]` reply reports `ok` for each of its `commands`.
+///
+/// Hyprland joins the replies of a batch, with or without blank lines between
+/// them, so `okok` and `ok\n\n\nok` both report two successes.
+fn batch_succeeded(reply: &str, commands: usize) -> bool {
+    let mut rest = reply.trim();
+    for _ in 0..commands {
+        let Some(tail) = rest.strip_prefix("ok") else {
+            return false;
+        };
+        rest = tail.trim_start();
+    }
+    rest.is_empty()
 }
 
 pub fn move_window_to_workspace(
@@ -1275,6 +1299,60 @@ mod tests {
             drag_minimum_size([0, 0], [800, 500], [799., -10.]),
             [800, 12]
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_native_drag_preview_supported_accepts_only_version_one() -> Result<()>
+    {
+        // -- Exec & Check
+        for reply in ["1", "1\n", " 1 "] {
+            assert!(native_drag_preview_supported(reply), "{reply:?}");
+        }
+        // Stock Hyprland answers an unknown request with an error message.
+        for reply in ["", "0", "2", "10", "ok", "unknown request"] {
+            assert!(!native_drag_preview_supported(reply), "{reply:?}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_drag_preview_request_sends_fractions_and_flags() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            drag_preview_request("0xabc", 0.3, 50, false),
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+        assert_eq!(
+            drag_preview_request("0xabc", 1., 0, true),
+            "rshell-drag-preview 0xabc 1 0 1"
+        );
+        // The patch rejects an elasticity above 1.
+        assert_eq!(
+            drag_preview_request("0xabc", 0.3, 250, false),
+            "rshell-drag-preview 0xabc 0.3 1 0"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_hyprland_batch_succeeded_needs_one_ok_per_command() -> Result<()> {
+        // -- Exec & Check
+        for reply in ["okok", "ok\n\n\nok", "ok\n\n\nok\n", " ok ok "] {
+            assert!(batch_succeeded(reply, 2), "{reply:?}");
+        }
+        for reply in [
+            "",
+            "ok",
+            "okokok",
+            "ok\n\n\ninvalid dispatcher",
+            "invalid dispatcher\n\n\nok",
+        ] {
+            assert!(!batch_succeeded(reply, 2), "{reply:?}");
+        }
 
         Ok(())
     }
