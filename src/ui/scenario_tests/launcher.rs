@@ -5,10 +5,11 @@ type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{TestAppContext, prelude::*};
+use gpui_kit::{Focusable, TestAppContext, prelude::*};
 
 use super::support::{
-    create_shell, open_launcher, press_key, remove_scenario_files, run_scenario, scenario_path,
+    create_shell, list_applications, open_launcher, press_key, remove_scenario_files, run_scenario,
+    scenario_path,
 };
 use crate::services::app_launcher::LauncherCommand;
 
@@ -190,6 +191,86 @@ fn test_ui_launcher_typing_after_opening_filters_without_a_click(cx: &mut TestAp
         launcher.simulate_input("a");
         launcher.run_until_parked();
         assert_eq!(launcher.read(|cx| view.read(cx).query.clone()), "beta");
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_launcher_shrinking_list_passes_the_keyboard_on_and_every_key_still_works(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("launcher-list-shrinks");
+        let shell = create_shell(cx, &config_path)?;
+        let (launcher, view, _launches, _results) =
+            open_launcher(cx, &shell, &["Alpha", "Beta", "Gamma"])?;
+        let mut launcher = gpui_kit::VisualTestContext::from_window(launcher, cx);
+        let focused_row = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| view.read(cx).rows.focused(window))
+        };
+        let selected =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| view.read(cx).selected_id.clone());
+        let query =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| view.read(cx).query.clone());
+        let on_query = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let search = view.read(cx).search.read(cx).focus_handle(cx);
+                search.is_focused(window)
+            })
+        };
+        // Tab goes down the three rows to the last one.
+        for row in 0..3 {
+            press_key(&mut launcher, "tab");
+            assert_eq!(focused_row(&mut launcher), Some(row));
+        }
+
+        // -- Exec & Check
+        // The row that has the keyboard leaves the catalog, and the last
+        // row that is left takes the keyboard and the selection.
+        list_applications(&mut launcher, &shell, &["Alpha", "Beta"])?;
+        assert_eq!(focused_row(&mut launcher), Some(1));
+        assert_eq!(selected(&mut launcher).as_deref(), Some("beta"));
+        // The arrow keys move both from there.
+        press_key(&mut launcher, "up");
+        assert_eq!(focused_row(&mut launcher), Some(0));
+        assert_eq!(selected(&mut launcher).as_deref(), Some("alpha"));
+        // Typing goes to the query, and Backspace edits it.
+        let handle = launcher.window_handle();
+        launcher.dispatch_keystroke(
+            handle,
+            gpui_kit::Keystroke {
+                key: "b".to_owned(),
+                key_char: Some("b".to_owned()),
+                ..Default::default()
+            },
+        );
+        launcher.run_until_parked();
+        assert_eq!(query(&mut launcher), "b");
+        assert!(on_query(&mut launcher));
+        press_key(&mut launcher, "backspace");
+        assert_eq!(query(&mut launcher), "");
+
+        // When no row is left, the query takes the keyboard.
+        press_key(&mut launcher, "tab");
+        assert_eq!(focused_row(&mut launcher), Some(0));
+        list_applications(&mut launcher, &shell, &[])?;
+        assert_eq!(focused_row(&mut launcher), None);
+        assert!(on_query(&mut launcher));
+        launcher.simulate_input("x");
+        launcher.run_until_parked();
+        assert_eq!(query(&mut launcher), "x");
+        // Escape closes the launcher.
+        launcher.simulate_keystrokes("escape");
+        let closing = launcher.read(|cx| {
+            shell.read(cx).launcher_window.is_none() || view.read(cx).motion.retracting()
+        });
+        assert!(closing);
 
         cx.update(|cx| shell.update(cx, |shell, cx| shell.close_launcher(cx)));
         remove_scenario_files(&config_path);
