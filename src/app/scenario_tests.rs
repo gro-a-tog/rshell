@@ -2694,6 +2694,60 @@ fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-depth");
+        let shell = create_shell(cx, &config_path)?;
+
+        // -- Exec
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Check
+        let drawn = osd::drawn(pill, cx)?;
+        let surface = cx.update_window(pill, |_, window, _| window.bounds().size)?;
+        assert_eq!(surface, drawn.surface);
+        // The pill is still 40 px tall and 8 px under the bar, where its
+        // surface starts. The surface adds 32 px at each side and 44 px
+        // below for frost's shadow.
+        assert_eq!(drawn.pill.origin, gpui_kit::point(px(32.), px(8.)));
+        assert_eq!(drawn.pill.size.height, px(40.));
+        assert_eq!(
+            surface,
+            size(drawn.pill.size.width + px(64.), px(8. + 40. + 44.))
+        );
+        // The compositor blurs the pill and none of the room around it. The
+        // surface takes no pointer input anywhere, as the pill never has.
+        let covers = |x: f32, y: f32| {
+            drawn.blurred.iter().any(|&(left, top, width, height)| {
+                let (x, y) = (x as i32, y as i32);
+                x >= left && y >= top && x < left + width && y < top + height
+            })
+        };
+        let middle = f32::from(drawn.pill.center().x);
+        assert!(covers(middle, 28.));
+        assert!(!covers(16., 28.), "the room beside the pill");
+        assert!(!covers(middle, 4.), "the gap under the bar");
+        assert!(!covers(middle, 70.), "the room under the pill");
+        assert!(!covers(33., 9.), "the pill's rounded end");
+
+        // A failure keeps its danger tone on the same surface.
+        cx.update(|cx| shell.update(cx, |shell, _| shell.next_keyboard_layout()));
+        assert_eq!(sync_osd(cx, &shell)?, Some(pill));
+        let failure = osd::drawn(pill, cx)?;
+        assert!(failure.failure);
+        assert_eq!(failure.pill.origin, drawn.pill.origin);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_ellipsis(
     cx: &mut TestAppContext,
 ) {

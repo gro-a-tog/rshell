@@ -65,6 +65,50 @@ pub struct PopupBlur {
     pending: PendingMask,
 }
 
+/// The blur behind one card whose layer surface is larger than the card,
+/// such as a surface with room for the card's shadow.
+///
+/// It keeps one [`PopupBlur`] in step with the surface: [`CardBlur::sync`]
+/// starts it, moves it when the surface moves, and changes what it blurs.
+#[derive(Default)]
+pub struct CardBlur {
+    blur: Option<(Placement, PopupBlur, Mask)>,
+}
+
+impl CardBlur {
+    /// Blur `mask` of the surface at `placement`. `None` ends the blur, for
+    /// a surface that is not placed yet or must not be blurred.
+    pub fn sync(&mut self, placement: Option<Placement>, mask: Mask) {
+        // Tests have no compositor to blur, and a blur surface would connect
+        // to the display the tests run in.
+        let Some(placement) = placement
+            .filter(|placement| !cfg!(test) && placement.width > 0 && placement.height > 0)
+        else {
+            self.blur = None;
+            return;
+        };
+        if self
+            .blur
+            .as_ref()
+            .is_none_or(|(current, _, _)| *current != placement)
+        {
+            self.blur = match PopupBlur::start(placement) {
+                Ok(blur) => Some((placement, blur, Mask::Empty)),
+                Err(error) => {
+                    warn!("popup blur unavailable: {error}");
+                    None
+                }
+            };
+        }
+        if let Some((_, blur, current)) = &mut self.blur
+            && *current != mask
+        {
+            current.clone_from(&mask);
+            blur.set_mask(mask);
+        }
+    }
+}
+
 impl PopupBlur {
     pub fn start(placement: Placement) -> std::io::Result<Self> {
         let (control, worker) = UnixStream::pair()?;

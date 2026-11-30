@@ -11,6 +11,10 @@
 //! The pill slides out from behind the bar's glass and back (design language
 //! 6.1), and a new notice replaces the old one in place. Under reduced motion
 //! it crossfades instead (6.5).
+//!
+//! The pill carries frost's shadow and rims (2.3), so its surface is larger
+//! than the pill by the room the shadow needs, and the compositor blurs only
+//! behind the pill.
 
 use std::time::Instant;
 
@@ -20,6 +24,9 @@ use gpui_kit::{Pixels, SharedString, Size, TextRun, WindowTextSystem};
 use super::mishap::Mishap;
 use super::*;
 use crate::services::diagnostics::FailureHistory;
+use crate::services::popup_blur::{CardBlur, Mask as BlurMask, Placement as BlurPlacement};
+use crate::theme::materials::FrostDepth;
+use crate::theme::{Card, Margin};
 
 /// How long an OSD notice stays on screen.
 pub(super) const OSD_DURATION: Duration = Duration::from_secs(2);
@@ -98,7 +105,22 @@ struct Pill {
 
     /// Whether the pill has asked the shell to close its surface.
     left: bool,
+
+    /// Frost's shadow, tint, and rims.
+    depth: FrostDepth,
+
+    /// The compositor's blur behind the pill.
+    blur: CardBlur,
     _observe: Subscription,
+}
+
+/// Where the pill sits on its surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    /// The pill, with the gap to the bar over it and room for frost's
+    /// shadow beside and under it.
+    surface: Size<Pixels>,
+    pill: Bounds<Pixels>,
 }
 
 // region:    --- Notice
@@ -201,10 +223,23 @@ impl ShellApp {
         };
         let request = DeferredWindowRequest::default();
         self.osd.request = Some(request.clone());
+        let layout = Layout::new(&notice, &self.tokens, self.bar_width(), cx);
+        // The pill's tint is checked against what is behind the pill, not
+        // against what is behind the room for its shadow.
+        self.backdrops.set_card_inset(
+            NAMESPACE,
+            [
+                layout.pill.top(),
+                layout.surface.width - layout.pill.right(),
+                layout.surface.height - layout.pill.bottom(),
+                layout.pill.left(),
+            ]
+            .map(|side| f32::from(side).round() as i32),
+        );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(0.), px(0.)),
-                surface_size(&notice, &self.tokens, self.bar_width(), cx),
+                layout.surface,
             ))),
             display_id: self.bar_target.as_ref().map(|target| target.display_id),
             titlebar: None,
@@ -240,6 +275,8 @@ impl ShellApp {
                     presence: Presence::entering(Instant::now()),
                     sized: None,
                     left: false,
+                    depth: FrostDepth::default(),
+                    blur: CardBlur::default(),
                 })
             },
             |shell, handle| {
@@ -393,67 +430,68 @@ impl Render for Pill {
         }
 
         let viewport = window.viewport_size();
-        let size = surface_size(&self.notice, &tokens, bar_width, cx);
-        if self.sized != Some((viewport, size)) {
-            self.sized = Some((viewport, size));
-            if size != viewport {
-                window.resize(size);
+        let layout = Layout::new(&self.notice, &tokens, bar_width, cx);
+        let Layout { surface, pill } = layout;
+        if self.sized != Some((viewport, surface)) {
+            self.sized = Some((viewport, surface));
+            if surface != viewport {
+                window.resize(surface);
             }
         }
 
-        // The surface is wider and taller than the pill by the gap, so the
-        // compositor's blur is inset to the pill. It is asked for only while
-        // the pill is in place, because the blur region does not move.
-        if presence == 1. {
-            window.set_client_inset(px(osd.gap));
-            window.set_client_corner_radii(px(osd.height / 2.).into());
-            window.set_background_appearance(materials::glass_window_background(&tokens));
-        } else {
-            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-        }
+        // The compositor blurs only behind the pill, and only while the pill
+        // is in place, because the blur does not follow the slide.
+        let in_place = presence == 1. && viewport == surface;
+        let placement = bar_width
+            .filter(|_| {
+                materials::glass_window_background(&tokens) == WindowBackgroundAppearance::Blurred
+            })
+            .zip(window.display(cx).and_then(|display| display.uuid().ok()))
+            .map(|(bar, output)| layout.blur_placement(bar, output));
+        self.blur.sync(
+            placement,
+            if in_place {
+                layout.blur_mask()
+            } else {
+                BlurMask::Empty
+            },
+        );
 
         let pose = motion.pose(presence, self.presence.leaving(), osd.gap + osd.height);
         let failure = self.notice.failure().is_some();
         let text = SharedString::from(self.notice.text());
-        let (tint, ink, _) = materials::frost_palette(&tokens);
+        let (_, ink, _) = materials::frost_palette(&tokens);
         let ink = if failure {
             materials::to_rgba(tokens.colors.danger)
         } else {
             ink
         };
-        let (edge, light) = rims(&tokens);
-        let radius = osd.height / 2.;
+        let depth = self.depth.element(layout.card(), surface, &tokens, window);
 
         div()
             .size_full()
             .overflow_hidden()
             .font(materials::ui_font(cx))
             .child(
+                // The pill and its shadow move as one.
                 div()
-                    .id("osd-pill")
-                    .aria_label(text.clone())
                     .absolute()
-                    .top(px(osd.gap + pose.offset))
-                    .left(px(osd.gap))
-                    .w(size.width - px(2. * osd.gap))
-                    .h(px(osd.height))
+                    .left(px(0.))
+                    .top(px(pose.offset))
+                    .w(surface.width)
+                    .h(surface.height)
                     .opacity(pose.opacity)
-                    .rounded(px(radius))
-                    .bg(tint)
-                    .border_1()
-                    .border_color(edge)
-                    .children(light.map(|light| {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(radius - 1.))
-                            .border_1()
-                            .border_color(light)
-                    }))
+                    .child(depth)
                     .child(
                         div()
-                            .size_full()
-                            .px(px(osd.padding - 1.))
+                            .id("osd-pill")
+                            .aria_label(text.clone())
+                            .absolute()
+                            .left(pill.left())
+                            .top(pill.top())
+                            .w(pill.size.width)
+                            .h(pill.size.height)
+                            .px(px(osd.padding))
                             .flex()
                             .items_center()
                             .gap(px(osd.icon_gap))
@@ -472,51 +510,100 @@ impl Render for Pill {
 
 // region:    --- Support
 
-/// The frost rim: the dark outer line and the light inner one (design
-/// language 2.3). High contrast draws its one solid edge instead (2.4).
-fn rims(tokens: &Tokens) -> (gpui_kit::Rgba, Option<gpui_kit::Rgba>) {
-    if tokens.preferences().high_contrast {
-        return (materials::to_rgba(tokens.fallbacks.edge), None);
+impl Layout {
+    /// The layout for `notice`: the pill hugging its line, never wider than
+    /// the token allows or than the bar's output, and never narrower than a
+    /// circle. The surface starts at the bar's bottom edge, so the gap is
+    /// all the room over the pill. Beside and under it the surface has the
+    /// room frost's shadow needs, as far as the output reaches.
+    fn new(notice: &Notice, tokens: &Tokens, bar_width: Option<f32>, cx: &App) -> Self {
+        let osd = tokens.meniscus().osd;
+        let text = SharedString::from(notice.text());
+        let run = TextRun {
+            len: text.len(),
+            font: materials::ui_font(cx),
+            color: Default::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = WindowTextSystem::new(cx.text_system().clone())
+            .shape_line(text, px(top_bar::BODY_SIZE), &[run], None)
+            .width();
+        let icon = if notice.failure().is_some() {
+            ICON_SIZE + osd.icon_gap
+        } else {
+            0.
+        };
+        Self::for_line(f32::from(line), icon, tokens, bar_width)
     }
-    let rim = tokens.meniscus().frost.rim;
-    (
-        materials::to_rgba(rim.dark),
-        Some(materials::to_rgba(rim.light)),
-    )
-}
 
-/// The surface's size for `notice`: the pill hugging its line, with the gap
-/// around it. The pill is never wider than the token allows or than the
-/// bar's output, and never narrower than a circle.
-fn surface_size(
-    notice: &Notice,
-    tokens: &Tokens,
-    bar_width: Option<f32>,
-    cx: &App,
-) -> Size<Pixels> {
-    let osd = tokens.meniscus().osd;
-    let text = SharedString::from(notice.text());
-    let run = TextRun {
-        len: text.len(),
-        font: materials::ui_font(cx),
-        color: Default::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = WindowTextSystem::new(cx.text_system().clone())
-        .shape_line(text, px(top_bar::BODY_SIZE), &[run], None)
-        .width();
-    let icon = if notice.failure().is_some() {
-        ICON_SIZE + osd.icon_gap
-    } else {
-        0.
-    };
-    let widest = bar_width.map_or(osd.max_width, |bar| osd.max_width.min(bar - 2. * osd.gap));
-    let pill = (f32::from(line).ceil() + 1. + icon + 2. * osd.padding)
-        .min(widest)
-        .max(osd.height);
-    size(px(pill + 2. * osd.gap), px(osd.height + 2. * osd.gap))
+    /// The layout for a line `line` px wide after an icon and its gap of
+    /// `icon` px.
+    fn for_line(line: f32, icon: f32, tokens: &Tokens, bar_width: Option<f32>) -> Self {
+        let osd = tokens.meniscus().osd;
+        let room = Margin::from_shadow(&tokens.meniscus().frost.shadow);
+        let widest = bar_width.map_or(osd.max_width, |bar| osd.max_width.min(bar - 2. * osd.gap));
+        let mut pill = (line.ceil() + 1. + icon + 2. * osd.padding)
+            .min(widest)
+            .max(osd.height)
+            .ceil();
+        // The compositor centres the surface on the bar's output. A pill as
+        // odd or even as that output is wide lands on whole px.
+        if let Some(bar) = bar_width
+            && (bar - pill).rem_euclid(2.) != 0.
+            && pill + 1. <= widest
+        {
+            pill += 1.;
+        }
+        let side = bar_width.map_or(room.left, |bar| {
+            room.left.min(((bar - pill) / 2.).floor().max(0.))
+        });
+        Self {
+            surface: size(px(pill + 2. * side), px(osd.gap + osd.height + room.bottom)),
+            pill: Bounds::new(
+                gpui_kit::point(px(side), px(osd.gap)),
+                size(px(pill), px(osd.height)),
+            ),
+        }
+    }
+
+    /// The pill as a frost card: a stadium, with no nub.
+    fn card(&self) -> Card {
+        let height = f32::from(self.pill.size.height);
+        Card {
+            left: f32::from(self.pill.left()),
+            top: f32::from(self.pill.top()),
+            width: f32::from(self.pill.size.width),
+            height,
+            radius: height / 2.,
+            pointer: None,
+        }
+    }
+
+    /// The part of the surface the compositor blurs: the inside of the pill.
+    fn blur_mask(&self) -> BlurMask {
+        BlurMask::Outline(
+            self.card()
+                .outline()
+                .into_iter()
+                .map(|[x, y]| gpui_kit::point(px(x), px(y)))
+                .collect(),
+        )
+    }
+
+    /// Where the surface is on `output`, an output `bar_width` px wide: the
+    /// compositor centres it under the bar.
+    fn blur_placement(&self, bar_width: f32, output: Uuid) -> BlurPlacement {
+        let width = f32::from(self.surface.width);
+        BlurPlacement {
+            output,
+            x: ((bar_width - width) / 2.).floor() as i32,
+            y: top_bar::BAR_HEIGHT as i32,
+            width: width as i32,
+            height: f32::from(self.surface.height) as i32,
+        }
+    }
 }
 
 // endregion: --- Support
@@ -547,6 +634,14 @@ pub(super) struct Drawn {
     pub halfway_offset: f32,
     pub halfway_opacity: f32,
     pub duration: Duration,
+
+    /// The pill on its surface, and that surface's size.
+    pub pill: Bounds<Pixels>,
+    pub surface: Size<Pixels>,
+
+    /// The rectangles of the surface the compositor blurs, as
+    /// `(x, y, width, height)`.
+    pub blurred: Vec<(i32, i32, i32, i32)>,
 }
 
 /// Read what the pill in `window` draws.
@@ -557,16 +652,29 @@ pub(super) fn drawn(
 ) -> core::result::Result<Drawn, Box<dyn std::error::Error>> {
     let pill = window.downcast::<Pill>().ok_or("Should be the OSD pill")?;
     Ok(pill.update(cx, |pill, _, cx| {
-        let tokens = pill.shell.read(cx).tokens().clone();
+        let shell = pill.shell.read(cx);
+        let tokens = shell.tokens().clone();
         let osd = tokens.meniscus().osd;
         let motion = PillMotion::new(&tokens);
         let halfway = motion.pose(0.5, false, osd.gap + osd.height);
+        let layout = Layout::new(&pill.notice, &tokens, shell.bar_width(), cx);
+        let blurred = match layout.blur_mask() {
+            BlurMask::Outline(outline) => crate::services::popup_blur::mask_rectangles(
+                &outline,
+                f32::from(layout.surface.width) as i32,
+                f32::from(layout.surface.height) as i32,
+            ),
+            BlurMask::Empty => Vec::new(),
+        };
         Drawn {
             text: pill.notice.text(),
             failure: pill.notice.failure().is_some(),
             halfway_offset: halfway.offset,
             halfway_opacity: halfway.opacity,
             duration: motion.duration,
+            pill: layout.pill,
+            surface: layout.surface,
+            blurred,
         }
     })?)
 }
