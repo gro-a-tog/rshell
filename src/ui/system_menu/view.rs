@@ -64,7 +64,7 @@ fn network_indicator(status: &NetworkStatus) -> (IconName, String) {
     }
 }
 
-pub(in crate::ui) fn battery_indicator(
+pub(super) fn battery_indicator(
     id: &'static str,
     battery: &crate::services::device_state::BatteryState,
     ink: gpui_kit::Rgba,

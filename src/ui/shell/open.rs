@@ -11,7 +11,7 @@ use crate::ui::shell::{BAR_NAMESPACE, ShellApp, StartupRuntimes, StartupSettings
 ///
 /// The window renders the application entity as its root. The open therefore
 /// runs at the app level, outside an update of that entity.
-pub(in crate::ui) fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
+pub(super) fn open_bar_surface(entity: &Entity<ShellApp>, cx: &mut App) {
     let should_open = entity.update(cx, |shell, _| {
         shell.bar_open_pending = false;
         shell.bar_window.is_none() && shell.bar_target.is_some()

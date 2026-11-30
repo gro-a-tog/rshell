@@ -270,7 +270,7 @@ impl ShellApp {
     /// Whether a surface is open, or waiting to open, that a tooltip must
     /// not cover: a panel, the launcher, the overview, clipboard history, or
     /// the workspace drag pane.
-    pub(in crate::ui) fn tooltip_blocked(&self) -> bool {
+    pub(super) fn tooltip_blocked(&self) -> bool {
         self.system_menu_window.is_some()
             || self.system_menu_request.is_some()
             || self.launcher_visible()

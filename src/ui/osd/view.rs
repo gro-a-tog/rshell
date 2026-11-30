@@ -36,7 +36,7 @@ use crate::ui::shell::{DeferredWindowRequest, ShellApp, defer_window_open};
 use crate::ui::{bar, system_menu};
 
 /// How long an OSD notice stays on screen.
-pub(in crate::ui) const OSD_DURATION: Duration = Duration::from_secs(2);
+pub(super) const OSD_DURATION: Duration = Duration::from_secs(2);
 
 /// Namespace of the pill's layer-shell surface.
 pub(in crate::ui) const NAMESPACE: &str = "rshell-osd";

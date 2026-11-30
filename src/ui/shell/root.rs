@@ -1481,11 +1481,7 @@ impl ShellApp {
         }
     }
 
-    pub(in crate::ui) fn watch_outside_click(
-        &mut self,
-        popup: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn watch_outside_click(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(display) = self.display_socket.clone() else {
             return;
         };
@@ -3438,7 +3434,7 @@ impl ShellApp {
     }
 
     /// The window options for the current bar target.
-    pub(in crate::ui) fn bar_window_options(&self, cx: &App) -> Option<(WindowOptions, DisplayId)> {
+    pub(super) fn bar_window_options(&self, cx: &App) -> Option<(WindowOptions, DisplayId)> {
         let target = self.bar_target.as_ref()?;
         let displays = cx.displays();
         let display = displays

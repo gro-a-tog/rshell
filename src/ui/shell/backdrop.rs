@@ -79,7 +79,7 @@ type Measured = Option<Backdrop>;
 pub(in crate::ui) type Measuring = (u64, DecodedWallpaper, ImageRegion);
 
 /// A measured region of the wallpaper of that generation.
-pub(in crate::ui) type MeasuredRegion = (u64, ImageRegion, Measured);
+pub(super) type MeasuredRegion = (u64, ImageRegion, Measured);
 
 /// A surface's backdrop on its way from one range to another.
 #[derive(Clone, Copy)]
@@ -94,24 +94,20 @@ struct Fade {
 impl Backdrops {
     /// The regions that need measuring. The shell measures each off the
     /// GPUI thread and hands the result to [`Backdrops::set_measured`].
-    pub(in crate::ui) fn take_queued(&mut self) -> Vec<Measuring> {
+    pub(super) fn take_queued(&mut self) -> Vec<Measuring> {
         std::mem::take(&mut self.wallpaper.queued)
     }
 
     /// Take the compositor's new layout. Returns whether a surface's
     /// backdrop changed.
-    pub(in crate::ui) fn set_layout(
-        &mut self,
-        layout: Option<SurfaceLayout>,
-        tokens: &Tokens,
-    ) -> bool {
+    pub(super) fn set_layout(&mut self, layout: Option<SurfaceLayout>, tokens: &Tokens) -> bool {
         self.layout = layout;
         self.refresh(tokens)
     }
 
     /// Take the wallpaper now shown and its fit. Returns whether a surface's
     /// backdrop changed.
-    pub(in crate::ui) fn set_wallpaper(
+    pub(super) fn set_wallpaper(
         &mut self,
         wallpaper: Option<&DecodedWallpaper>,
         fit: WallpaperFit,
@@ -142,7 +138,7 @@ impl Backdrops {
     }
 
     /// Take one measured region. Returns whether a surface's backdrop changed.
-    pub(in crate::ui) fn set_measured(&mut self, result: MeasuredRegion, tokens: &Tokens) -> bool {
+    pub(super) fn set_measured(&mut self, result: MeasuredRegion, tokens: &Tokens) -> bool {
         let (generation, region, backdrop) = result;
         if generation != self.wallpaper.generation {
             return false;
@@ -181,7 +177,7 @@ impl Backdrops {
     /// than the assumed backdrop: a window that arrives would raise them,
     /// and one that leaves would lower them. It never holds while measuring is off, and
     /// every surface is drawn for the assumed backdrop while it does not.
-    pub(in crate::ui) fn window_can_change_tint(&self) -> bool {
+    pub(super) fn window_can_change_tint(&self) -> bool {
         self.wallpaper_matters
     }
 
