@@ -1050,16 +1050,25 @@ fn command_worker(
             Command::RefreshDragLayout { session, drag } => {
                 if live == session
                     && let Some(paths) = config.paths.as_ref()
-                    && let Ok(rectangles) = hyprland::fetch_workspace_rectangles(paths)
-                    && updates
-                        .send_blocking(SessionUpdate::WorkspaceDragLayout {
-                            session,
-                            drag,
-                            rectangles,
-                        })
-                        .is_err()
                 {
-                    return;
+                    match hyprland::fetch_workspace_rectangles(paths) {
+                        Ok(rectangles) => {
+                            if updates
+                                .send_blocking(SessionUpdate::WorkspaceDragLayout {
+                                    session,
+                                    drag,
+                                    rectangles,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        // The view asks once for each drag.
+                        Err(error) => warn!(
+                            "could not read where the windows are for workspace drag {drag}, so its cards stay empty: {error}"
+                        ),
+                    }
                 }
             }
             Command::RefreshWorkspaceFocus { session, workspace } => {
@@ -1547,6 +1556,34 @@ pub(crate) mod tests {
             }
             other => panic!("expected a command result, got {other:?}"),
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_refresh_drag_layout_failure_is_logged() -> Result<()> {
+        // -- Setup & Fixtures
+        crate::services::test_log::start();
+        // No compositor listens under this root.
+        let root = std::env::temp_dir().join(format!("rsfx{}-no-compositor", std::process::id()));
+        let (commands, updates) = spawn_command_worker(SocketPaths::new(&root, "fixture"), 4)?;
+        // Only this test's records carry this drag.
+        let drag = 7_301_946;
+
+        // -- Exec
+        commands.send_blocking(Command::RefreshDragLayout { session: 4, drag })?;
+        // The worker takes its commands in order, so the layout request has
+        // failed once this later one is answered.
+        commands.send_blocking(Command::SwitchKeyboardLayout { session: 4 })?;
+        let answered = updates.recv_blocking()?;
+
+        // -- Check
+        assert!(
+            matches!(answered, SessionUpdate::KeyboardLayoutChanged { .. }),
+            "{answered:?}"
+        );
+        let warnings = crate::services::test_log::warnings_with(&format!("drag {drag}"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         Ok(())
     }

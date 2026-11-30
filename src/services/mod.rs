@@ -36,6 +36,8 @@ pub mod shell_config;
 pub mod software_brightness;
 pub mod state_sync;
 pub mod status_notifier;
+#[cfg(test)]
+pub mod test_log;
 pub mod thread_name;
 pub mod tray_dock_state;
 pub mod tray_worker;
