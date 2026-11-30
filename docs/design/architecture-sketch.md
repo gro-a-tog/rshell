@@ -1224,14 +1224,16 @@ Each candidate was screened against the architect skill's design red flags. Here
 - **Models as GPUI `Global`s.** Reading a global records no entity access, so views would need `observe_global` to redraw.
 - **A notify-on-drop guard (like `GpuiBorrow`).** Its scope is invisible and can outlive an `.await`. The closure scopes the change.
 
-## Open questions for the owner
+## Decisions by the owner
 
-1. **The construction ban.** Do you accept banning `cx.new` in favour of `Model::new`, which the cross-judge advised against? The alternative is A's `Observed`, which leaves view fields that change without a notify to tests.
-2. **Lane 3's churn.** Is one mechanical pull request with an estimated hundred or more `legacy:` expects acceptable? The alternative is to ban each call only after the services that use it have migrated, which leaves new code unguarded until then.
-3. **`NotificationClosed`.** Once the worker owns notification state, a user dismiss will emit `NotificationClosed`, which the spec requires and today never happens. Is that a patch-level bug fix, or a minor bump?
-4. **Command socket shutdown.** Should the socket's `Worker::close` run inside `on_app_quit`, which GPUI polls for at most 200 ms? Today `main` waits after `run()` with no limit. If 200 ms is too short, the socket file can outlive the process.
-5. **`Unavailable` every second.** Today each failed poll records a failure in Diagnostics. Should the worker report only the transition from available to unavailable?
-6. **Off-repo documents.** May retblast's handoff and feature-contract documents constrain the tray, notification or compositor boundaries? Answer before lane 7.
+Recorded on 30 November 2026.
+
+1. **The construction ban stays.** Clippy bans `cx.new`, `Window::use_state`, `Window::use_keyed_state` and `AppContext::insert_entity`. All state goes through `Model<S>`, whose only change path notifies.
+2. **Lane 3 is one pull request.** Every existing blocking call gets a `legacy:` expect. `scripts/check` fails when the number of `legacy:` expects rises above the limit it records. It does not fail when the number falls, so two migrations that merge close together cannot break `main`. Each migration lowers the limit in the same pull request that removes its expects.
+3. **`NotificationClosed` on a user dismiss is a patch.** The notification spec requires the signal, so emitting it fixes a bug.
+4. **`main` keeps waiting for the command socket after `run()`.** Shutdown must not depend on GPUI's 200 ms `on_app_quit` budget, so the socket file never outlives the process.
+5. **The volume worker reports `Unavailable` once, on the change from available.** It stops recording a failure on every 1 s poll, which today floods Diagnostics.
+6. **The repository is the only source of truth.** Documents outside the repository do not constrain the tray, notification or compositor boundaries. A document that should constrain them is added to the repository first.
 
 ## Next implementation step
 
