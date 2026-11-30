@@ -291,13 +291,7 @@ impl Render for DefaultAppsPage {
                     .gap_2()
                     .aria_label(format!("{label}, {}", row.value))
                     .child(label)
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_color(secondary)
-                            .child(row.value),
-                    )
+                    .child(div().min_w(px(0.)).truncate().child(row.value))
                     .when(row.enabled, |control| {
                         control.on_click(
                             cx.listener(move |page, _, _, cx| page.toggle_choices(category, cx)),
@@ -326,7 +320,6 @@ impl DefaultAppsPage {
         tokens: &crate::theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (_, _, secondary) = materials::frost_palette(tokens);
         let label = category.label();
         let Choice { id, name, selected } = choice;
         let state = match (selected, enabled) {
@@ -345,9 +338,7 @@ impl DefaultAppsPage {
             })
             .when(selected, |control| control.font_weight(FontWeight::BOLD))
             .child(div().min_w(px(0.)).truncate().child(name))
-            .when(selected, |control| {
-                control.child(div().text_color(secondary).child("Default"))
-            })
+            .when(selected, |control| control.child("Default"))
             .when(!selected && enabled, |control| {
                 control.on_click(
                     cx.listener(move |page, _, _, cx| page.choose(category, id.clone(), cx)),
