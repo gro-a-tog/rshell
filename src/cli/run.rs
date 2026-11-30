@@ -17,7 +17,9 @@ const USAGE: u8 = 2;
 /// Runs `rshell` with the arguments that follow the program name.
 ///
 /// The status is 0 on success, 1 when a command or a run mode failed, and 2
-/// when the command line could not be read.
+/// when the command line could not be read. A shell that loses its display
+/// connection also ends with 1, but from `logging::DisplayWatch`, which exits
+/// the process without returning here.
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     logging::init();
 

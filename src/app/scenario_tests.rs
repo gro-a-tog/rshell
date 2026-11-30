@@ -2214,6 +2214,37 @@ fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
     });
 }
 
+#[gpui_kit::test]
+fn test_app_watch_outside_click_offline_shell_starts_no_display_helper(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("no-display-helper");
+        let shell = create_shell(cx, &config_path)?;
+
+        // -- Exec
+        // The system menu is a popup that a click outside closes. On a
+        // display, the shell puts a click target behind it.
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        cx.run_until_parked();
+
+        // -- Check
+        // The offline shell was given no display, whatever WAYLAND_DISPLAY
+        // holds, so it starts no helper that would connect to one.
+        cx.read(|cx| -> Result<()> {
+            let shell = shell.read(cx);
+            shell
+                .system_menu_window
+                .ok_or("Should open the system menu")?;
+            assert_eq!(shell.display_socket, None);
+            assert!(shell.popup_backdrops.is_empty());
+            Ok(())
+        })?;
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.

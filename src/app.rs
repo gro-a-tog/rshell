@@ -178,6 +178,10 @@ pub struct ShellApp {
     overview_window_request: Option<DeferredWindowRequest>,
     settings_entity: Option<Entity<SettingsPanel>>,
     popup_backdrops: HashMap<AnyWindowHandle, crate::services::popup_backdrop::PopupBackdrop>,
+
+    /// The display the shell's own Wayland surfaces connect to. An offline
+    /// shell has none, so a scenario test never reaches the display it runs in.
+    display_socket: Option<crate::services::display_socket::DisplaySocket>,
     system_menu_window: Option<AnyWindowHandle>,
     system_menu_entry: Option<system_menu::MenuEntry>,
     system_menu_request: Option<DeferredWindowRequest>,
@@ -1114,7 +1118,15 @@ impl ShellApp {
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
 
-        let mut shell = Self::build_state(cx, tokens, startup, runtimes, session, preferred_output);
+        let mut shell = Self::build_state(
+            cx,
+            tokens,
+            startup,
+            runtimes,
+            session,
+            preferred_output,
+            crate::services::display_socket::DisplaySocket::from_env(),
+        );
         if let Some(error) = sensors_failure {
             shell
                 .failure_history
@@ -1151,6 +1163,7 @@ impl ShellApp {
             runtimes,
             Session::disabled(),
             None,
+            None,
         )
     }
 
@@ -1162,6 +1175,7 @@ impl ShellApp {
         runtimes: StartupRuntimes,
         session: Session,
         preferred_output: Option<String>,
+        display_socket: Option<crate::services::display_socket::DisplaySocket>,
     ) -> Self {
         let StartupSettings {
             shell: shell_config,
@@ -1193,6 +1207,7 @@ impl ShellApp {
             overview_window_request: None,
             settings_entity: None,
             popup_backdrops: HashMap::new(),
+            display_socket,
             system_menu_window: None,
             system_menu_entry: None,
             system_menu_request: None,
@@ -1543,7 +1558,10 @@ impl ShellApp {
     }
 
     fn watch_outside_click(&mut self, popup: AnyWindowHandle, cx: &mut Context<Self>) {
-        match crate::services::popup_backdrop::PopupBackdrop::start() {
+        let Some(display) = self.display_socket.clone() else {
+            return;
+        };
+        match crate::services::popup_backdrop::PopupBackdrop::start(display) {
             Ok((backdrop, events)) => {
                 self.popup_backdrops.insert(popup, backdrop);
                 cx.spawn(async move |weak, cx| {
