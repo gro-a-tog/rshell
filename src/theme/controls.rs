@@ -21,8 +21,9 @@
 //! focus ring, and exposes its role and state to assistive technology.
 
 use gpui_kit::{
-    BorderStyle, BoxShadow, Corners, Div, ElementId, FontWeight, Hsla, Rgba, Role, SharedString,
-    Stateful, Toggled, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
+    BorderStyle, Bounds, BoxShadow, Corners, Div, ElementId, FontWeight, Hsla, Pixels, Rgba, Role,
+    SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px, quad,
+    transparent_black,
 };
 
 use crate::theme::materials::{bar_edge, resolve_style, to_rgba};
@@ -76,6 +77,17 @@ pub struct Ring {
 
     /// The ring's colour: the accent at the ring's opacity.
     pub color: Rgba,
+}
+
+/// One ring as it is painted: a quad with a border and no fill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RingQuad {
+    bounds: Bounds<Pixels>,
+
+    /// The corner radius, which fits in `bounds`.
+    radius: Pixels,
+    width: Pixels,
+    color: Rgba,
 }
 
 /// A toggle's resolved look.
@@ -499,6 +511,31 @@ fn reach(rings: &[Ring]) -> f32 {
         .fold(0., f32::max)
 }
 
+/// Pure resolution of where `rings` are painted on `canvas`, the bounds of a
+/// control grown by the reach of its outermost ring.
+///
+/// A ring's corner follows the control's, `radius`, and never exceeds half
+/// the ring's shorter side. GPUI paints a quad's radius as given, and a pill
+/// names a radius far larger than itself, which would leave the ring without
+/// a drawn outline.
+fn ring_quads(canvas: Bounds<Pixels>, radius: f32, rings: &[Ring]) -> Vec<RingQuad> {
+    let outermost = reach(rings);
+    rings
+        .iter()
+        .map(|ring| {
+            let reach = ring.gap + ring.width;
+            let bounds = canvas.inset(px(outermost - reach));
+            let fits = bounds.size.width.min(bounds.size.height) / 2.;
+            RingQuad {
+                bounds,
+                radius: px(radius + reach).min(fits),
+                width: px(ring.width),
+                color: ring.color,
+            }
+        })
+        .collect()
+}
+
 /// The element that draws `rings` around its parent, a control with a 1 px
 /// edge and corners of `radius`, in the frames where `shown` holds.
 fn rings(
@@ -506,27 +543,20 @@ fn rings(
     radius: f32,
     shown: impl Fn(&Window) -> bool + 'static,
 ) -> impl IntoElement {
-    let outermost = reach(&rings);
     // An absolute child is placed inside its parent's edge.
-    let outset = px(-(outermost + EDGE));
+    let outset = px(-(reach(&rings) + EDGE));
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             if !shown(window) {
                 return;
             }
-            for ring in &rings {
-                let reach = ring.gap + ring.width;
-                let bounds = bounds.inset(px(outermost - reach));
-                // A pill's radius is larger than the control, and a quad
-                // draws sharp corners where such arcs meet.
-                let corners =
-                    Corners::all(px(radius + reach)).clamp_radii_for_quad_size(bounds.size);
+            for ring in ring_quads(bounds, radius, &rings) {
                 window.paint_quad(quad(
-                    bounds,
-                    corners,
+                    ring.bounds,
+                    Corners::all(ring.radius),
                     transparent_black(),
-                    px(ring.width),
+                    ring.width,
                     ring.color,
                     BorderStyle::default(),
                 ));
@@ -565,6 +595,7 @@ mod tests {
     use crate::theme::Preferences;
     use crate::theme::color::{MIN_TEXT_CONTRAST, Opacity};
     use crate::theme::materials::to_color;
+    use gpui_kit::size;
 
     /// A fill as it shows on this surface's frost over the darkest backdrop.
     fn on_frost(fill: Rgba, tokens: &Tokens) -> Color {
@@ -669,6 +700,57 @@ mod tests {
         );
         // Section 8: a 3 px ring at 35%, which starts at the input's edge.
         assert_eq!(focus_rings(FocusShape::Input, &tokens), [ring(3., 0., 35)]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_ring_quads_pill_draws_rings_that_fit_their_bounds() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let rings = focus_rings(FocusShape::Droplet, &tokens);
+        // A primary button: a pill 90 px wide and 28 px tall, whose radius
+        // names far more than it has.
+        let control = Bounds::new(point(px(40.), px(60.)), size(px(90.), px(28.)));
+        let pill = crate::theme::materials::radius(MaterialType::Droplet, &tokens);
+        assert!(pill > 28.);
+
+        // -- Exec
+        let quads = ring_quads(control.dilate(px(reach(&rings))), pill, &rings);
+
+        // -- Check
+        assert_eq!(quads.len(), 2);
+        for (quad, ring) in quads.iter().zip(&rings) {
+            // The ring stands its gap and width off the control.
+            assert_eq!(quad.bounds, control.dilate(px(ring.gap + ring.width)));
+            // Its outline has a size: a width, and a radius that fits. A
+            // radius beyond half the height would draw nothing.
+            assert!(quad.width > px(0.));
+            assert_eq!(quad.radius, quad.bounds.size.height / 2.);
+            assert!(quad.radius * 2. <= quad.bounds.size.width);
+            assert!(quad.color.a > 0.);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_ring_quads_rounded_rectangle_keeps_concentric_corners() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let rings = focus_rings(FocusShape::Rectangle, &tokens);
+        let control = Bounds::new(point(px(0.), px(0.)), size(px(120.), px(28.)));
+
+        // -- Exec
+        let quads = ring_quads(control.dilate(px(reach(&rings))), 9., &rings);
+
+        // -- Check
+        // The ring's corner is the control's radius plus the ring's reach.
+        let [quad] = quads.as_slice() else {
+            return Err("a rounded rectangle should draw one ring".into());
+        };
+        assert_eq!(quad.radius, px(14.));
+        assert_eq!(quad.bounds, control.dilate(px(5.)));
 
         Ok(())
     }
