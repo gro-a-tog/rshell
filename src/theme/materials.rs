@@ -13,6 +13,20 @@ use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, p
 
 use crate::theme::{Color, ControlState, MaterialType, Shape, Tokens};
 
+pub(crate) struct EmojiFallback;
+impl gpui_kit::Global for EmojiFallback {}
+
+pub(crate) fn ui_font(cx: &gpui_kit::App) -> gpui_kit::Font {
+    let mut font = gpui_kit::font(gpui_kit::component::Theme::global(cx).font_family.clone());
+    font.features = tabular_numbers();
+    if cx.try_global::<EmojiFallback>().is_some() {
+        font.fallbacks = Some(gpui_kit::FontFallbacks::from_fonts(vec![
+            "Noto Color Emoji".to_owned(),
+        ]));
+    }
+    font
+}
+
 pub fn tabular_numbers() -> gpui_kit::FontFeatures {
     static FEATURES: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
         gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))

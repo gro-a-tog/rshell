@@ -56,6 +56,27 @@ fn system_font(alias: &str) -> Option<String> {
     (output.status.success() && !family.is_empty()).then_some(family)
 }
 
+fn load_emoji_fallback(text_system: &gpui_kit::TextSystem, installed: &[String]) -> bool {
+    if installed.iter().any(|family| family == "Noto Color Emoji") {
+        return true;
+    }
+    let Some(path) = std::env::var_os("RSHELL_EMOJI_FONT") else {
+        return false;
+    };
+    let result = std::fs::read(path)
+        .map_err(crate::Error::from)
+        .and_then(|font| {
+            text_system
+                .add_fonts(vec![font.into()])
+                .map_err(|error| crate::Error::custom(error.to_string()))
+        });
+    if let Err(error) = result {
+        log::warn!("could not load the emoji font: {error}");
+        return false;
+    }
+    true
+}
+
 #[expect(
     clippy::disallowed_macros,
     reason = "main prints command-line usage errors, command replies, and test-mode results"
@@ -280,12 +301,14 @@ fn main() {
                 };
                 let text_system = Arc::clone(cx.text_system());
                 cx.spawn(async move |cx| {
-                    let (ui_font, mono_font, installed, clock) = cx
+                    let (ui_font, mono_font, installed, emoji, clock) = cx
                         .background_executor()
                         .spawn(async move {
                             let ui_font = system_font("system-ui").or_else(|| system_font("sans-serif"));
                             let mono_font = system_font("monospace");
-                            (ui_font, mono_font, text_system.all_font_names(), chrono::Local::now())
+                            let installed = text_system.all_font_names();
+                            let emoji = load_emoji_fallback(&text_system, &installed);
+                            (ui_font, mono_font, installed, emoji, chrono::Local::now())
                         })
                         .await;
                     cx.update(move |cx| {
@@ -297,6 +320,9 @@ fn main() {
                                 theme.mono_font_family = font.into();
                             }
                         });
+                        if emoji {
+                            cx.set_global(theme::materials::EmojiFallback);
+                        }
                         open_mode(cx, clock);
                     });
                 }).detach();

@@ -710,8 +710,7 @@ impl Render for DragStrip {
         }
         div()
             .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .font_features(materials::tabular_numbers())
+            .font(materials::ui_font(cx))
             .relative()
             .overflow_hidden()
             .child(pane)

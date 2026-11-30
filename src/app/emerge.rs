@@ -24,8 +24,7 @@ pub(super) fn frost_content(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
     let (tint, ink, _) = materials::frost_palette(tokens);
     div()
         .size_full()
-        .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-        .font_features(materials::tabular_numbers())
+        .font(materials::ui_font(cx))
         .bg(tint)
         .text_color(ink)
         .text_size(px(13.))

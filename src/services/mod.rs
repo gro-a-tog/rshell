@@ -9,6 +9,7 @@ pub mod clipboard_history;
 pub mod clipboard_worker;
 pub mod command_server;
 pub mod dbus_notification;
+pub mod default_apps;
 pub mod desktop_entry;
 pub mod device_state;
 pub mod diagnostics;

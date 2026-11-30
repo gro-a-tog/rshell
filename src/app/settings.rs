@@ -3,7 +3,7 @@
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
 
 use super::ShellApp;
-use crate::services::night_light;
+use crate::services::{default_apps, night_light};
 use crate::theme::materials;
 
 /// Settings panel surface.
@@ -14,6 +14,7 @@ enum SettingsPage {
     Wallpaper,
     Appearance,
     Shell,
+    DefaultApps,
 }
 
 pub(super) struct SettingsPanel {
@@ -44,6 +45,10 @@ pub(super) struct SettingsPanel {
     night_light_error: Option<crate::Failure>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
+    default_apps: Vec<Result<default_apps::Association, crate::Failure>>,
+    default_apps_pending: bool,
+    default_apps_open: Option<usize>,
+    default_apps_error: Option<crate::Failure>,
 }
 
 impl SettingsPanel {
@@ -135,8 +140,160 @@ impl SettingsPanel {
             night_light_error: None,
             pending_browse_path: None,
             pending_bar_output: None,
+            default_apps: Vec::new(),
+            default_apps_pending: false,
+            default_apps_open: None,
+            default_apps_error: None,
             page: SettingsPage::Wallpaper,
         }
+    }
+
+    fn refresh_default_apps(&mut self, cx: &mut Context<Self>) {
+        if self.default_apps_pending {
+            return;
+        }
+        self.default_apps_pending = true;
+        self.default_apps_error = None;
+        let offline = self.shell.read(cx).offline_mode;
+        let task = cx.background_executor().spawn(async move {
+            default_apps::TYPES
+                .iter()
+                .map(|(_, mime)| {
+                    if offline {
+                        return Err(crate::Error::custom("Default apps unavailable offline").into());
+                    }
+                    default_apps::read(mime).map_err(Into::into)
+                })
+                .collect()
+        });
+        cx.spawn(async move |view, cx| {
+            let associations = task.await;
+            let _ = view.update(cx, |panel, cx| {
+                panel.default_apps = associations;
+                panel.default_apps_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn set_default_app(&mut self, index: usize, application: String, cx: &mut Context<Self>) {
+        if self.default_apps_pending {
+            return;
+        }
+        self.default_apps_pending = true;
+        self.default_apps_error = None;
+        let mime = default_apps::TYPES[index].1;
+        let task = cx
+            .background_executor()
+            .spawn(async move { default_apps::set(mime, &application) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |panel, cx| {
+                panel.default_apps_pending = false;
+                match result {
+                    Ok(association) => {
+                        panel.default_apps[index] = Ok(association);
+                        panel.default_apps_open = None;
+                    }
+                    Err(error) => panel.default_apps_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn default_apps_page(
+        &self,
+        tokens: &crate::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use crate::theme::ControlState;
+        let (_, _, secondary) = materials::frost_palette(tokens);
+        let mut page = div().flex().flex_col().gap_2().child(
+            div()
+                .text_color(secondary)
+                .child("Choose which apps open files and links for your user."),
+        );
+        if self.default_apps_pending {
+            page = page.child("Checking desktop defaults…");
+        }
+        if let Some(error) = &self.default_apps_error {
+            page = page.child(div().text_color(secondary).child(error.to_string()));
+        }
+        for (index, ((label, _), association)) in default_apps::TYPES
+            .iter()
+            .zip(&self.default_apps)
+            .enumerate()
+        {
+            let catalog = &self.shell.read(cx).app_catalog;
+            let app_name = |id: &str| {
+                catalog
+                    .get(id.strip_suffix(".desktop").unwrap_or(id))
+                    .map_or_else(|| id.to_owned(), |entry| entry.name.clone())
+            };
+            let open = self.default_apps_open == Some(index);
+            let (current, choices) = match association {
+                Ok(value) => (
+                    value
+                        .default
+                        .as_deref()
+                        .map(app_name)
+                        .unwrap_or_else(|| "No default".into()),
+                    value
+                        .applications
+                        .iter()
+                        .map(|id| (id.clone(), app_name(id), value.default.as_ref() == Some(id)))
+                        .collect::<Vec<_>>(),
+                ),
+                Err(error) => (format!("Unavailable · {error}"), Vec::new()),
+            };
+            let row = materials::control(("default-app", index), tokens, ControlState::Resting)
+                .w_full()
+                .justify_between()
+                .gap_2()
+                .child(*label)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(secondary)
+                        .child(current),
+                );
+            page = page.child(if choices.is_empty() || self.default_apps_pending {
+                row
+            } else {
+                row.on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.default_apps_open = (!open).then_some(index);
+                    panel.default_apps_error = None;
+                    cx.notify();
+                }))
+            });
+            if open {
+                for (id, name, selected) in choices {
+                    let style = if selected {
+                        ControlState::Focused
+                    } else {
+                        ControlState::Resting
+                    };
+                    let choice =
+                        materials::control(format!("default-app-choice-{id}"), tokens, style)
+                            .ml_3()
+                            .child(name);
+                    page = page.child(if selected || self.default_apps_pending {
+                        choice
+                    } else {
+                        choice.on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.set_default_app(index, id.clone(), cx);
+                        }))
+                    });
+                }
+            }
+        }
+        page
     }
 
     fn night_light_row(
@@ -270,10 +427,17 @@ impl Render for SettingsPanel {
             cx.notify();
         });
 
+        let on_page_default_apps = cx.listener(|panel, _, _, cx| {
+            panel.page = SettingsPage::DefaultApps;
+            panel.status = None;
+            panel.refresh_default_apps(cx);
+        });
+
         let body: gpui_kit::AnyElement = match self.page {
             SettingsPage::Wallpaper => self.wallpaper_page(&tokens, cx).into_any_element(),
             SettingsPage::Appearance => self.appearance_page(&tokens, cx).into_any_element(),
             SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
+            SettingsPage::DefaultApps => self.default_apps_page(&tokens, cx).into_any_element(),
         };
 
         div()
@@ -284,6 +448,7 @@ impl Render for SettingsPanel {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(choice_button(
                         "page-wallpaper",
@@ -306,6 +471,14 @@ impl Render for SettingsPanel {
                         "Shell",
                         self.page == SettingsPage::Shell,
                         on_page_shell,
+                        ink,
+                        &tokens,
+                    ))
+                    .child(choice_button(
+                        "page-default-apps",
+                        "Default Apps",
+                        self.page == SettingsPage::DefaultApps,
+                        on_page_default_apps,
                         ink,
                         &tokens,
                     )),

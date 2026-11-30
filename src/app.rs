@@ -3914,8 +3914,7 @@ impl Render for OverviewPanel {
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
         let content = div()
             .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .font_features(materials::tabular_numbers())
+            .font(materials::ui_font(cx))
             .child(self.content(&tokens, cx));
         self.motion.panel(window, &tokens, content)
     }
@@ -5013,8 +5012,7 @@ impl gpui_kit::Render for LauncherView {
 
         let content = div()
             .size_full()
-            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-            .font_features(materials::tabular_numbers())
+            .font(materials::ui_font(cx))
             .bg(tint)
             .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
             .border_1()

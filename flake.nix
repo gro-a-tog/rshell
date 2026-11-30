@@ -23,6 +23,7 @@
           wayland
         ];
       intelVulkanManifest = pkgs: "${pkgs.mesa}/share/vulkan/icd.d/intel_icd.x86_64.json";
+      emojiFont = pkgs: "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf";
       cargoPackage = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
     in
     {
@@ -71,7 +72,8 @@
             runtimeDependencies = runtimeLibraryPaths pkgs;
             postInstall = ''
               wrapProgram $out/bin/rshell \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl pkgs.ddcutil ]} \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl pkgs.ddcutil pkgs.fontconfig.bin pkgs.glib.bin ]} \
+                --set-default RSHELL_EMOJI_FONT "${emojiFont pkgs}" \
                 --set VK_DRIVER_FILES "${intelVulkanManifest pkgs}"
             '';
             meta = {
@@ -136,6 +138,7 @@
               vulkan-loader
               wayland
             ];
+            RSHELL_EMOJI_FONT = emojiFont pkgs;
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibraryPaths pkgs);
             VK_DRIVER_FILES = intelVulkanManifest pkgs;
