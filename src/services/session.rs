@@ -186,14 +186,23 @@ enum Command {
     RefreshMonitors {
         session: u64,
     },
+    PreviewDragWindow {
+        session: u64,
+        drag: u64,
+        address: String,
+        elasticity: u8,
+        immediate: bool,
+    },
     ShrinkDragWindow {
         session: u64,
         drag: u64,
         address: String,
+        pointer: [f32; 2],
         progress: f32,
     },
     RestoreDragWindow {
         drag: u64,
+        pointer: Option<[f32; 2]>,
     },
     DropWindow {
         session: u64,
@@ -323,29 +332,57 @@ impl Session {
         })
     }
 
+    pub fn preview_drag_window(
+        &self,
+        session: u64,
+        drag: u64,
+        address: &str,
+        elasticity: u8,
+        immediate: bool,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::PreviewDragWindow {
+            session,
+            drag,
+            address: address.to_owned(),
+            elasticity,
+            immediate,
+        })
+    }
+
     pub fn set_drag_shrunk(
         &self,
         session: u64,
         drag: u64,
         address: &str,
+        pointer: [f32; 2],
         progress: f32,
     ) -> Result<(), CommandQueueError> {
         self.try_send(Command::ShrinkDragWindow {
             session,
             drag,
             address: address.to_owned(),
+            pointer,
             progress,
         })
     }
 
-    pub fn try_restore_drag_window(&self, drag: u64) -> Result<(), CommandQueueError> {
-        self.try_send(Command::RestoreDragWindow { drag })
+    pub fn try_restore_drag_window(
+        &self,
+        drag: u64,
+        pointer: Option<[f32; 2]>,
+    ) -> Result<(), CommandQueueError> {
+        self.try_send(Command::RestoreDragWindow { drag, pointer })
     }
 
     pub fn restore_drag_window(&self, drag: u64) -> impl Future<Output = ()> + use<> {
         let commands = self.commands.clone();
         async move {
-            let _ = commands.send(Command::RestoreDragWindow { drag }).await;
+            let _ = commands
+                .send(Command::RestoreDragWindow {
+                    drag,
+                    pointer: None,
+                })
+                .await;
         }
     }
 
@@ -653,6 +690,7 @@ fn command_worker(
     current_session: Arc<AtomicU64>,
     dispatch_syntax: Arc<AtomicU8>,
 ) {
+    let mut native_preview: Option<(u64, hyprland::NativeDragPreview)> = None;
     let mut drag_resize: Option<(u64, Option<hyprland::DragResize>)> = None;
     let mut border = None;
     loop {
@@ -741,10 +779,36 @@ fn command_worker(
                     return;
                 }
             }
+            Command::PreviewDragWindow {
+                session,
+                drag,
+                address,
+                elasticity,
+                immediate,
+            } => {
+                if live != session
+                    || native_preview
+                        .as_ref()
+                        .is_some_and(|(active, _)| *active == drag)
+                {
+                    continue;
+                }
+                drop(native_preview.take());
+                if let Some(paths) = config.paths.as_ref() {
+                    match hyprland::NativeDragPreview::start(paths, &address, elasticity, immediate)
+                    {
+                        Ok(preview) => native_preview = Some((drag, preview)),
+                        Err(error) => {
+                            warn!("could not start native drag preview: {error}")
+                        }
+                    }
+                }
+            }
             Command::ShrinkDragWindow {
                 session,
                 drag,
                 address,
+                pointer,
                 progress,
             } => {
                 if live != session {
@@ -761,29 +825,40 @@ fn command_worker(
                         .filter(|paths| {
                             resolve_dispatch_syntax(paths, &dispatch_syntax) == DispatchSyntax::Lua
                         })
-                        .and_then(|paths| match hyprland::DragResize::start(paths, &address) {
-                            Ok(resize) => resize,
-                            Err(error) => {
-                                warn!("could not prepare drag window resize: {error}");
-                                None
+                        .and_then(|paths| {
+                            match hyprland::DragResize::start(paths, &address, pointer) {
+                                Ok(resize) => resize,
+                                Err(error) => {
+                                    warn!("could not prepare drag window resize: {error}");
+                                    None
+                                }
                             }
                         });
                     drag_resize = Some((drag, resize));
                 }
                 if let Some((_, resize)) = &mut drag_resize
                     && let Some(active) = resize.as_mut()
-                    && let Err(error) = active.set_progress(progress)
+                    && let Err(error) = active.set_progress(progress, pointer)
                 {
                     warn!("could not shrink drag window: {error}");
                     *resize = None;
                 }
             }
-            Command::RestoreDragWindow { drag } => {
-                if drag_resize
+            Command::RestoreDragWindow { drag, pointer } => {
+                if native_preview
                     .as_ref()
                     .is_some_and(|(active, _)| *active == drag)
                 {
-                    drop(drag_resize.take());
+                    drop(native_preview.take());
+                }
+                if drag_resize
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == drag)
+                    && let Some((_, Some(mut resize))) = drag_resize.take()
+                    && let Some(pointer) = pointer
+                    && let Err(error) = resize.set_progress(0., pointer)
+                {
+                    warn!("could not restore drag window at the pointer: {error}");
                 }
             }
             Command::DropWindow {
@@ -791,6 +866,7 @@ fn command_worker(
                 address,
                 workspace,
             } => {
+                drop(native_preview.take());
                 drop(drag_resize.take());
                 if live == session
                     && let Some(paths) = config.paths.as_ref()
@@ -1321,29 +1397,47 @@ mod tests {
     }
 
     #[test]
+    fn test_services_session_native_drag_preview_sends_one_target_and_one_reset() -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start()?;
+        let paths = fixture.paths();
+        // -- Exec & Check
+        assert!(hyprland::supports_native_drag_preview(&paths));
+        assert_eq!(fixture.next_request()?, "rshell-drag-preview-version");
+
+        let preview = hyprland::NativeDragPreview::start(&paths, "0xabc", 50, false)?;
+        assert_eq!(
+            fixture.next_request()?,
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+        drop(preview);
+        assert_eq!(fixture.next_request()?, "rshell-drag-preview 0xabc 1 0.5 0");
+        Ok(())
+    }
+
+    #[test]
     fn test_services_session_drag_resize_restores_size_before_window_moves() -> Result<()> {
         // -- Setup & Fixtures
         let fixture = Fixture::start_with_options("0.57.1", false, true)?;
         let paths = fixture.paths();
-
         // -- Exec & Check
-        let mut resized =
-            hyprland::DragResize::start(&paths, "0xabc")?.ok_or("Should start a drag resize")?;
+        let mut resized = hyprland::DragResize::start(&paths, "0xabc", [0., 0.])?
+            .ok_or("Should start a drag resize")?;
         assert_eq!(fixture.next_request()?, "j/clients");
-        resized.set_progress(0.5)?;
+        resized.set_progress(0.5, [100., 50.])?;
         assert_eq!(
             fixture.next_request()?,
-            r#"dispatch hl.dsp.window.resize({ x = 610, y = 366, window = "address:0xabc" })"#
+            r#"[[BATCH]]dispatch hl.dsp.window.resize({ x = 610, y = 366, window = "address:0xabc" });dispatch hl.dsp.window.move({ x = 100, y = 50, window = "address:0xabc" })"#
         );
-        resized.set_progress(1.05)?;
+        resized.set_progress(1.05, [100., 50.])?;
         assert_eq!(
             fixture.next_request()?,
-            r#"dispatch hl.dsp.window.resize({ x = 209, y = 125, window = "address:0xabc" })"#
+            r#"[[BATCH]]dispatch hl.dsp.window.resize({ x = 209, y = 125, window = "address:0xabc" });dispatch hl.dsp.window.move({ x = 100, y = 50, window = "address:0xabc" })"#
         );
-        resized.set_progress(1.0)?;
+        resized.set_progress(1.0, [100., 50.])?;
         assert_eq!(
             fixture.next_request()?,
-            r#"dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" })"#
+            r#"[[BATCH]]dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" });dispatch hl.dsp.window.move({ x = 100, y = 50, window = "address:0xabc" })"#
         );
 
         drop(resized);
@@ -1670,6 +1764,16 @@ mod tests {
                                 r#"{"address":"0xabc","workspace":{"id":1,"name":"1"}}"#.to_owned()
                             }
                             "j/activewindow" => ACTIVE_WINDOW.to_owned(),
+                            "rshell-drag-preview-version" => "1".to_owned(),
+                            request if request.starts_with("rshell-drag-preview ") => {
+                                "ok".to_owned()
+                            }
+                            request
+                                if request
+                                    .starts_with("[[BATCH]]dispatch hl.dsp.window.resize(") =>
+                            {
+                                "okok".to_owned()
+                            }
                             request if request.starts_with("dispatch hl.dsp.window.resize(") => {
                                 "ok".to_owned()
                             }

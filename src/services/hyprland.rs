@@ -359,6 +359,57 @@ pub fn cursor_position(paths: &SocketPaths) -> Result<[f32; 2], IpcError> {
     Ok([x, y])
 }
 
+pub fn supports_native_drag_preview(paths: &SocketPaths) -> bool {
+    request(paths, "rshell-drag-preview-version").is_ok_and(|reply| reply.trim() == "1")
+}
+
+pub struct NativeDragPreview {
+    paths: SocketPaths,
+    address: String,
+    elasticity: u8,
+    immediate: bool,
+}
+
+impl NativeDragPreview {
+    pub fn start(
+        paths: &SocketPaths,
+        address: &str,
+        elasticity: u8,
+        immediate: bool,
+    ) -> crate::Result<Self> {
+        let address = valid_address(address)
+            .ok_or_else(|| IpcError::Protocol("invalid drag window address".to_owned()))?;
+        let preview = Self {
+            paths: paths.clone(),
+            address,
+            elasticity,
+            immediate,
+        };
+        preview.set_scale(0.30)?;
+        Ok(preview)
+    }
+
+    fn set_scale(&self, scale: f32) -> crate::Result<()> {
+        let elasticity = f32::from(self.elasticity.min(100)) / 100.;
+        let immediate = u8::from(self.immediate);
+        dispatch_window_command(
+            &self.paths,
+            &format!(
+                "rshell-drag-preview {} {scale} {elasticity} {immediate}",
+                self.address
+            ),
+        )?;
+        Ok(())
+    }
+}
+
+impl Drop for NativeDragPreview {
+    fn drop(&mut self) {
+        // The compositor also resets the preview when the native drag ends.
+        let _ = self.set_scale(1.);
+    }
+}
+
 /// A temporary resize of a floating window. The command worker owns this so
 /// leaving the drag area, dropping, or stopping the worker restores the size.
 pub struct DragResize {
@@ -366,11 +417,17 @@ pub struct DragResize {
     address: String,
     original: [i64; 2],
     target: [i64; 2],
+    minimum: [i64; 2],
+    grab_offset: [f64; 2],
     current: [i64; 2],
 }
 
 impl DragResize {
-    pub fn start(paths: &SocketPaths, address: &str) -> Result<Option<Self>, IpcError> {
+    pub fn start(
+        paths: &SocketPaths,
+        address: &str,
+        pointer: [f32; 2],
+    ) -> Result<Option<Self>, IpcError> {
         let address = valid_address(address)
             .ok_or_else(|| IpcError::Protocol("invalid drag window address".to_owned()))?;
         let clients: Vec<RawClient> = query_json(paths, "clients")?;
@@ -384,7 +441,11 @@ impl DragResize {
         if width <= 0 || height <= 0 {
             return Ok(None);
         }
-        let scale = (220. / width as f64).min(145. / height as f64);
+        let minimum = drag_minimum_size(client.at, client.size, pointer);
+        let scale = (220. / width as f64)
+            .min(145. / height as f64)
+            .max(minimum[0] as f64 / width as f64)
+            .max(minimum[1] as f64 / height as f64);
         if scale >= 1. {
             return Ok(None);
         }
@@ -396,11 +457,15 @@ impl DragResize {
                 (width as f64 * scale).round().max(1.) as i64,
                 (height as f64 * scale).round().max(1.) as i64,
             ],
+            minimum,
+            grab_offset: std::array::from_fn(|axis| {
+                f64::from(pointer[axis]) - client.at[axis] as f64
+            }),
             current: client.size,
         }))
     }
 
-    pub fn set_progress(&mut self, progress: f32) -> Result<(), IpcError> {
+    pub fn set_progress(&mut self, progress: f32, pointer: [f32; 2]) -> Result<(), IpcError> {
         let size = std::array::from_fn(|axis| {
             let start = self.original[axis] as f64;
             let target = self.target[axis] as f64;
@@ -412,10 +477,32 @@ impl DragResize {
             } else {
                 target * (2. - progress)
             };
-            size.round().max(1.) as i64
+            (size.round() as i64).clamp(self.minimum[axis], self.original[axis])
         });
         if size != self.current {
-            self.apply(size)?;
+            // The resize dispatcher can change the origin. Restore the
+            // native drag's grab offset in the same compositor IPC batch.
+            let [x, y] = std::array::from_fn(|axis| {
+                (f64::from(pointer[axis]) - self.grab_offset[axis]).round() as i64
+            });
+            let [width, height] = size;
+            if size != self.original {
+                self.current = size;
+            }
+            let address = &self.address;
+            let reply = request(
+                &self.paths,
+                &format!(
+                    r#"[[BATCH]]dispatch hl.dsp.window.resize({{ x = {width}, y = {height}, window = "address:{address}" }});dispatch hl.dsp.window.move({{ x = {x}, y = {y}, window = "address:{address}" }})"#
+                ),
+            )?;
+            if !reply
+                .trim()
+                .strip_prefix("ok")
+                .is_some_and(|tail| tail.trim() == "ok")
+            {
+                return Err(IpcError::Protocol(reply));
+            }
             self.current = size;
         }
         Ok(())
@@ -430,6 +517,16 @@ impl DragResize {
             ),
         )
     }
+}
+
+// Hyprland's native drag keeps the initial offset from the top-left corner.
+// Keep some window content past that point even at the peak of the bounce.
+fn drag_minimum_size(origin: [i64; 2], size: [i64; 2], pointer: [f32; 2]) -> [i64; 2] {
+    const GRAB_MARGIN: f64 = 12.;
+    std::array::from_fn(|axis| {
+        let offset = f64::from(pointer[axis]) - origin[axis] as f64;
+        ((offset.max(0.) + GRAB_MARGIN).ceil() as i64).clamp(1, size[axis])
+    })
 }
 
 impl Drop for DragResize {
@@ -1152,6 +1249,20 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+
+    #[test]
+    fn test_services_hyprland_drag_minimum_size_keeps_pointer_inside_window() -> Result<()> {
+        // -- Exec & Check
+        assert_eq!(
+            drag_minimum_size([-900, 20], [800, 500], [-500., 270.]),
+            [412, 262]
+        );
+        assert_eq!(
+            drag_minimum_size([0, 0], [800, 500], [799., -10.]),
+            [800, 12]
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_services_hyprland_from_raw_snapshot_fixture_keeps_titles_with_commas() -> Result<()> {

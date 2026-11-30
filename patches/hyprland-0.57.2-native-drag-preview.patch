@@ -1,0 +1,279 @@
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+index fb12ee2..d56ba4e 100644
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -1,4 +1,6 @@
+ #include "Commands.hpp"
++#include "../../layout/LayoutManager.hpp"
++#include "../../layout/supplementary/DragController.hpp"
+ #include "../../desktop/view/window/WindowFullscreenPolicy.hpp"
+ #include "../../desktop/view/window/WindowGroupMembership.hpp"
+ #include "../../desktop/view/window/WindowPresentation.hpp"
+@@ -2071,6 +2073,23 @@ static std::string reloadShaders(eHyprCtlOutputFormat format, std::string reques
+         return format == FORMAT_JSON ? "{\"ok\": false}" : "error";
+ }
+
++static std::string dragPreviewRequest(eHyprCtlOutputFormat, std::string request) {
++    std::istringstream args(std::move(request));
++    std::string        command, address, extra;
++    float              scale = 1.F, elasticity = 0.F;
++    int                immediate = 0;
++    if (!(args >> command >> address >> scale >> elasticity >> immediate) || (args >> extra) || (immediate != 0 && immediate != 1))
++        return "invalid preview parameters";
++
++    const auto& drag   = g_layoutManager->dragController();
++    const auto  target = drag->target();
++    const auto  window = target ? target->window() : nullptr;
++    if (!window || std::format("0x{:x}", rc<uintptr_t>(window.get())) != address)
++        return "window is not the active drag target";
++
++    return drag->setPreview(scale, elasticity, immediate != 0) ? "ok" : "preview rejected";
++}
++
+ template <typename F>
+ static SCommand legacyCommand(std::string name, eCommandMatch match, F handler) {
+     return SCommand{
+@@ -2081,6 +2100,8 @@ static SCommand legacyCommand(std::string name, eCommandMatch match, F handler)
+ }
+
+ void IPC::Socket1::registerBuiltinCommands(CSocket1& socket) {
++    socket.registerCommand(legacyCommand("rshell-drag-preview-version", COMMAND_MATCH_EXACT, [](eHyprCtlOutputFormat, std::string) { return "1"; }));
++    socket.registerCommand(legacyCommand("rshell-drag-preview ", COMMAND_MATCH_PREFIX, dragPreviewRequest));
+     socket.registerCommand(legacyCommand("workspaces", COMMAND_MATCH_EXACT, workspacesRequest));
+     socket.registerCommand(legacyCommand("workspacerules", COMMAND_MATCH_EXACT, workspaceRulesRequest));
+     socket.registerCommand(legacyCommand("activeworkspace", COMMAND_MATCH_EXACT, activeWorkspaceRequest));
+diff --git a/src/layout/supplementary/DragController.cpp b/src/layout/supplementary/DragController.cpp
+index 5d64764..4785693 100644
+--- a/src/layout/supplementary/DragController.cpp
++++ b/src/layout/supplementary/DragController.cpp
+@@ -1,4 +1,6 @@
+ #include "DragController.hpp"
++#include "../../animation/AnimationManager.hpp"
++#include "../../event/EventBus.hpp"
+ #include "../../desktop/view/window/WindowEffectsController.hpp"
+ #include "../../desktop/view/window/WindowGroupMembership.hpp"
+ #include "../../desktop/view/window/WindowPresentation.hpp"
+@@ -19,6 +21,8 @@
+ #include "../../state/MonitorState.hpp"
+
+ #include <hyprutils/utils/ScopeGuard.hpp>
++#include <algorithm>
++#include <cmath>
+ #include <string_view>
+
+ using namespace Layout;
+@@ -60,6 +64,83 @@ SP<ITarget> CDragStateController::target() const {
+     return m_target.lock();
+ }
+
++bool CDragStateController::setPreview(float scale, float elasticity, bool immediate) {
++    const auto target = m_target.lock();
++    if (!target || !validMapped(target->window()) || m_dragMode != MBIND_MOVE || !m_dragThresholdReached)
++        return false;
++
++    if (!std::isfinite(scale) || scale < 0.1F || scale > 1.F || !std::isfinite(elasticity) || elasticity < 0.F || elasticity > 1.F)
++        return false;
++
++    tickPreview();
++    m_previewGoal    = scale;
++    m_previewDamping = 0.99 - 0.60 * elasticity;
++    m_previewTime    = Time::steadyNow();
++
++    if (immediate) {
++        m_previewPosition = scale;
++        m_previewVelocity = 0.;
++    }
++
++    if (!m_previewTick)
++        m_previewTick = Event::bus()->m_events.tick.listen([this] { tickPreview(); });
++
++    g_pHyprRenderer->damageWindow(target->window(), true);
++    if (!immediate)
++        Animation::mgr()->requestTick();
++    return true;
++}
++
++float CDragStateController::previewScale() const {
++    return sc<float>(std::clamp(m_previewPosition, 0.10, 1.0));
++}
++
++Vector2D CDragStateController::previewHotspot() const {
++    return m_dragHotspot.clamp(Vector2D{}, m_beginDragSizeXY);
++}
++
++void CDragStateController::tickPreview() {
++    if (m_previewPosition == m_previewGoal && m_previewVelocity == 0.)
++        return;
++
++    const auto target = m_target.lock();
++    if (!target || !validMapped(target->window())) {
++        resetPreview();
++        return;
++    }
++
++    // Analytic underdamped spring. Keep velocity when the target changes.
++    constexpr double FREQUENCY = 22.;
++    const auto       now       = Time::steadyNow();
++    const double     elapsed   = std::chrono::duration<double>(now - m_previewTime).count();
++    const double     decay     = FREQUENCY * m_previewDamping;
++    const double     omega     = FREQUENCY * std::sqrt(1. - m_previewDamping * m_previewDamping);
++    const double     a         = m_previewPosition - m_previewGoal;
++    const double     b         = (m_previewVelocity + decay * a) / omega;
++    const double     angle     = omega * elapsed;
++    const double     envelope  = std::exp(-decay * elapsed);
++    const double     wave      = a * std::cos(angle) + b * std::sin(angle);
++    m_previewPosition          = m_previewGoal + envelope * wave;
++    m_previewVelocity          = envelope * (omega * (b * std::cos(angle) - a * std::sin(angle)) - decay * wave);
++    m_previewTime              = now;
++
++    if (std::abs(m_previewPosition - m_previewGoal) < 0.001 && std::abs(m_previewVelocity) < 0.01) {
++        m_previewPosition = m_previewGoal;
++        m_previewVelocity = 0.;
++    } else
++        Animation::mgr()->requestTick();
++
++    g_pHyprRenderer->damageWindow(target->window(), true);
++}
++
++void CDragStateController::resetPreview() {
++    if (const auto target = m_target.lock(); target && validMapped(target->window()) && previewScale() != 1.F)
++        g_pHyprRenderer->damageWindow(target->window(), true);
++
++    m_previewGoal = m_previewPosition = 1.;
++    m_previewVelocity                 = 0.;
++}
++
+ eMouseBindMode CDragStateController::mode() const {
+     return m_dragMode;
+ }
+@@ -157,6 +238,7 @@ bool CDragStateController::updateDragWindow() {
+ }
+
+ void CDragStateController::dragBegin(SP<ITarget> target, eMouseBindMode mode, std::optional<eRectCorner> forcedEdge, bool exclusiveDeviceGrab) {
++    resetPreview();
+     m_target              = target;
+     m_dragMode            = mode;
+     m_draggingTiled       = false;
+@@ -250,6 +332,7 @@ void CDragStateController::dragBegin(SP<ITarget> target, eMouseBindMode mode, st
+         setClientResizingState(DRAGGINGTARGET, true);
+ }
+ bool CDragStateController::dragEnd() {
++    resetPreview();
+     auto draggingTarget = m_target.lock();
+
+     if (!draggingTarget)
+diff --git a/src/layout/supplementary/DragController.hpp b/src/layout/supplementary/DragController.hpp
+index 5352a2d..06bf6dd 100644
+--- a/src/layout/supplementary/DragController.hpp
++++ b/src/layout/supplementary/DragController.hpp
+@@ -3,6 +3,7 @@
+ #include "../target/Target.hpp"
+ #include "../../managers/input/InputManager.hpp"
+ #include "../../helpers/signal/Signal.hpp"
++#include "../../helpers/time/Time.hpp"
+
+ #include <optional>
+
+@@ -38,6 +39,9 @@ namespace Layout::Supplementary {
+         bool        updateDragWindow();
+
+         SP<ITarget> target() const;
++        bool        setPreview(float scale, float elasticity, bool immediate);
++        float       previewScale() const;
++        Vector2D    previewHotspot() const;
+
+         struct {
+             CSignalT<> motion;
+@@ -45,6 +49,16 @@ namespace Layout::Supplementary {
+         } m_events;
+
+       private:
++        void                               tickPreview();
++        void                               resetPreview();
++
++        CHyprSignalListener                m_previewTick;
++        Time::steady_tp                    m_previewTime;
++        double                             m_previewPosition = 1.;
++        double                             m_previewVelocity = 0.;
++        double                             m_previewGoal     = 1.;
++        double                             m_previewDamping  = 0.7;
++
+         WP<ITarget>                        m_target;
+
+         eMouseBindMode                     m_dragMode             = MBIND_INVALID;
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index 5ec6a1d..48ad3e0 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -643,7 +643,7 @@ static bool shouldRenderPopup(WP<Desktop::View::CPopup> popup, bool workspaceSce
+ }
+
+ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONITOR pMonitor, const SWindowRenderPresentation& presentation, const Time::steady_tp& time,
+-                                 bool decorate, eRenderPassMode mode, bool ignorePosition, bool standalone) {
++                                 bool decorate, eRenderPassMode mode, bool ignorePosition, bool standalone, bool dragOverlay) {
+     if (!ctx.shouldRenderContent(pWindow->m_ruleApplicator->noScreenShare().valueOrDefault()))
+         return;
+
+@@ -656,6 +656,12 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
+     if (!pWindow->mapped())
+         return;
+
++    if (!dragOverlay && !standalone && !ctx.readOnlyEffects() && !ctx.m_renderingSnapshot && !presentation.workspaceScene) {
++        const auto& drag = g_layoutManager->dragController();
++        if (drag->previewScale() != 1.F && drag->target() == pWindow->layoutTarget())
++            return;
++    }
++
+     TRACY_GPU_ZONE("RenderWindow");
+
+     const auto                       WORKSPACEOFFSET = presentation.workspaceOffset;
+@@ -732,7 +738,7 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
+     // render window decorations first, if not fullscreen full
+     if (mode == RENDER_PASS_ALL || mode == RENDER_PASS_MAIN) {
+
+-        const bool      TRANSFORMEDWINDOW = pWindow->effects().hasActiveTransformers();
++        const bool      TRANSFORMEDWINDOW = !dragOverlay && pWindow->effects().hasActiveTransformers();
+         UP<CRenderPass> transformedPass;
+         UP<CScopeGuard> passRedirect;
+         const bool      windowBlur         = renderdata.blur;
+@@ -1382,6 +1388,27 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
+     }
+     renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_POPUP, SHELL_WORKSPACE, mode);
+
++    if (mode == eSceneMode::MONITOR && !ctx.readOnlyEffects()) {
++        const auto& drag   = g_layoutManager->dragController();
++        const auto  scale  = drag->previewScale();
++        const auto  target = drag->target();
++        const auto  window = target ? target->window() : nullptr;
++        if (scale != 1.F && validMapped(window) && shouldRenderWindow(window, pMonitor)) {
++            const auto presentation = window->presentation().renderPresentation(mode);
++            const auto pivot        = (window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) + presentation.workspaceOffset + presentation.floatingOffset +
++                                       drag->previewHotspot() - pMonitor->m_position) *
++                pMonitor->m_scale;
++            SRenderModifData transform;
++            transform.modifs.emplace_back(SRenderModifData::RMOD_TYPE_SCALE, scale);
++            transform.modifs.emplace_back(SRenderModifData::RMOD_TYPE_TRANSLATE, pivot * (1.F - scale));
++            // The optimization pass sees untransformed bounds.
++            ctx.m_data.noSimplify = true;
++            addPassElement(ctx, makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{transform}));
++            renderWindow(ctx, window, pMonitor, presentation, time, true, RENDER_PASS_ALL, false, false, true);
++            addPassElement(ctx, makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{SRenderModifData{}}));
++        }
++    }
++
+     if (mode == eSceneMode::MONITOR)
+         renderDragIcon(ctx, pMonitor, time);
+ }
+diff --git a/src/render/Renderer.hpp b/src/render/Renderer.hpp
+index a5307fa..7df93c3 100644
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -294,7 +294,7 @@ namespace Render {
+         void renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, eSceneMode mode,
+                                           const Vector2D& translate = {0, 0}, const float& scale = 1.f);
+         void renderWindow(CRenderContext& ctx, PHLWINDOW, PHLMONITOR, const SWindowRenderPresentation&, const Time::steady_tp&, bool, eRenderPassMode, bool ignorePosition = false,
+-                          bool standalone = false);
++                          bool standalone = false, bool dragOverlay = false);
+         void renderLayer(CRenderContext& ctx, PHLLS, PHLMONITOR, const Time::steady_tp&, bool popups = false, bool lockscreen = false, bool workspaceScene = false);
+         void renderSessionLockSurface(CRenderContext& ctx, WP<SSessionLockSurface>, PHLMONITOR, const Time::steady_tp&);
+         void renderDragIcon(CRenderContext& ctx, PHLMONITOR, const Time::steady_tp&);

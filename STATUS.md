@@ -137,6 +137,8 @@ The owner desktop and unrelated session state remain untouched by the offline wo
 
 ## Deferred native integration
 
+See [Hyprland integration](docs/hyprland-integration.md) for the compositor patch inventory, stock protocol requirements, and the native window-drag spring.
+
 | Task | Scope | Status | Exit criterion |
 |---|---|---|---|
 | G01 | Native dependency and version selection | `NOT_STARTED` | A reviewed package worksheet records versions, sources, dependencies, and features. |

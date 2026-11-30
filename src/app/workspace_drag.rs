@@ -49,6 +49,10 @@ pub(super) struct WorkspaceDrag {
 }
 
 impl WorkspaceDrag {
+    pub(super) fn window(&self) -> Option<AnyWindowHandle> {
+        self.window
+    }
+
     pub(super) fn accepts(&self, generation: u64) -> bool {
         generation == self.generation && (self.pending.is_some() || self.window.is_some())
     }
@@ -94,6 +98,10 @@ impl ShellApp {
             .find(|route| target.monitor_name.as_deref() == Some(route.name()))
             .and_then(|route| route.origin());
         let display_id = target.display_id;
+        let refresh_interval = display
+            .refresh_interval()
+            .filter(|interval| !interval.is_zero())
+            .unwrap_or(Duration::from_secs_f64(1. / 60.));
         self.workspace_drag.address = address;
         let started = Instant::now();
         self.workspace_drag.started = (!self.tokens.preferences.reduced_motion).then_some(started);
@@ -149,27 +157,48 @@ impl ShellApp {
         let _ = self.session.refresh_drag_layout(session, generation);
         if let Some(paths) = hyprland::SocketPaths::from_env() {
             cx.spawn(async move |shell, cx| {
+                let probe = paths.clone();
+                let native_preview = cx
+                    .background_executor()
+                    .spawn(async move { hyprland::supports_native_drag_preview(&probe) })
+                    .await;
                 loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(32))
-                        .await;
+                    let sampled_at = Instant::now();
                     let paths = paths.clone();
                     let pointer = cx
                         .background_executor()
-                        .spawn(async move { hyprland::cursor_position(&paths).ok() })
+                        .spawn(async move { hyprland::cursor_position(&paths) })
                         .await;
                     let active = shell.update(cx, |shell, cx| {
                         if !shell.workspace_drag.accepts(generation) {
                             return false;
                         }
-                        let pointer = shell.workspace_drag.local_point(pointer);
+                        let Ok(global_pointer) = pointer else {
+                            return true;
+                        };
+                        let pointer = shell.workspace_drag.local_point(Some(global_pointer));
                         let drag = &mut shell.workspace_drag;
                         let inside = pointer.is_some_and(|[x, y]| {
                             (0. ..drag.pane_size[0]).contains(&x)
                                 && (0. ..drag.pane_size[1]).contains(&y)
                         });
                         if let Some(address) = drag.address.as_deref().filter(|_| inside) {
-                            if !drag.requested_shrink || drag.shrink_started.is_some() {
+                            if native_preview {
+                                if !drag.requested_shrink
+                                    && shell
+                                        .session
+                                        .preview_drag_window(
+                                            session,
+                                            generation,
+                                            address,
+                                            shell.drag_elasticity,
+                                            shell.tokens.preferences.reduced_motion,
+                                        )
+                                        .is_ok()
+                                {
+                                    drag.requested_shrink = true;
+                                }
+                            } else if !drag.requested_shrink || drag.shrink_started.is_some() {
                                 let started = drag.shrink_started.unwrap_or_else(Instant::now);
                                 let elapsed = started.elapsed().as_secs_f32();
                                 let finished = shell.tokens.preferences.reduced_motion
@@ -181,7 +210,13 @@ impl ShellApp {
                                 };
                                 if shell
                                     .session
-                                    .set_drag_shrunk(session, generation, address, progress)
+                                    .set_drag_shrunk(
+                                        session,
+                                        generation,
+                                        address,
+                                        global_pointer,
+                                        progress,
+                                    )
                                     .is_ok()
                                 {
                                     drag.requested_shrink = true;
@@ -189,13 +224,18 @@ impl ShellApp {
                                 }
                             }
                         } else if drag.requested_shrink
-                            && shell.session.try_restore_drag_window(generation).is_ok()
+                            && shell
+                                .session
+                                .try_restore_drag_window(generation, Some(global_pointer))
+                                .is_ok()
                         {
                             drag.requested_shrink = false;
                             drag.shrink_started = None;
                         }
-                        if shell.workspace_drag.pointer != pointer {
-                            shell.workspace_drag.pointer = pointer;
+                        let previous = std::mem::replace(&mut drag.pointer, pointer);
+                        if previous.and_then(|point| drag.hit(point))
+                            != pointer.and_then(|point| drag.hit(point))
+                        {
                             cx.notify();
                         }
                         true
@@ -203,6 +243,9 @@ impl ShellApp {
                     if !matches!(active, Ok(true)) {
                         break;
                     }
+                    cx.background_executor()
+                        .timer(refresh_interval.saturating_sub(sampled_at.elapsed()))
+                        .await;
                 }
             })
             .detach();
@@ -218,7 +261,7 @@ impl ShellApp {
         }
         if self.workspace_drag.requested_shrink {
             let generation = self.workspace_drag.generation;
-            if self.session.try_restore_drag_window(generation)
+            if self.session.try_restore_drag_window(generation, None)
                 == Err(crate::services::session::CommandQueueError::Full)
             {
                 cx.background_executor()
@@ -235,6 +278,7 @@ impl ShellApp {
         for (_, image) in self.workspace_drag.images.drain() {
             cx.drop_image(image, None);
         }
+        cx.notify();
     }
 
     pub(super) fn finish_workspace_drag(
@@ -262,11 +306,12 @@ impl ShellApp {
 
     pub(super) fn update_drag_rectangles(
         &mut self,
-        rectangles: Vec<WorkspaceRectangle>,
+        mut rectangles: Vec<WorkspaceRectangle>,
         cx: &mut Context<Self>,
     ) {
         let generation = self.workspace_drag.generation;
-        let mut addresses: Vec<_> = self.workspace_drag.address.iter().cloned().collect();
+        rectangles.retain(|rect| Some(&rect.address) != self.workspace_drag.address.as_ref());
+        let mut addresses = Vec::new();
         for rect in &rectangles {
             if addresses.len() == 12 {
                 break;
@@ -451,29 +496,20 @@ impl Render for DragStrip {
         }
         let drag = &shell.workspace_drag;
         let vertical_offset = slide_offset(self.height, progress);
-        if progress == 1. {
-            window.set_background_appearance(materials::glass_window_background(tokens));
-        }
-        let mut bar_fill = tint;
-        bar_fill.a = 1.;
+        // The native window is drawn below the layer surface. Keep the
+        // strip translucent so that window remains visible during the drag.
         let mut pane = div()
             .absolute()
             .top(px(vertical_offset))
             .left_0()
             .w(px(self.width))
             .h(px(self.height))
-            .bg(tint)
+            .bg(gpui_kit::Rgba {
+                a: tint.a.min(0.20),
+                ..tint
+            })
             .border_b_1()
-            .border_color(materials::bar_edge(tokens))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(top_bar::BAR_HEIGHT))
-                    .bg(bar_fill),
-            );
+            .border_color(materials::bar_edge(tokens));
 
         let hovered = drag.pointer.and_then(|point| drag.hit(point));
         for (id, card) in &drag.cards {
@@ -547,33 +583,6 @@ impl Render for DragStrip {
                             .child(label),
                     ),
             );
-        }
-        if let Some([x, y]) = drag.pointer
-            && (0. ..self.width).contains(&x)
-            && (0. ..self.height).contains(&y)
-            && let Some(address) = &drag.address
-        {
-            let preview = div()
-                .absolute()
-                .left(px((x + 12.).min((self.width - 106.).max(0.))))
-                .top(px(
-                    (y - vertical_offset + 10.).min((self.height - 70.).max(0.))
-                ))
-                .w(px(100.))
-                .h(px(64.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(materials::focus_color(tokens))
-                .bg(materials::to_rgba(tokens.paper.background))
-                .overflow_hidden()
-                .when_some(drag.images.get(address).cloned(), |preview, image| {
-                    preview.child(
-                        img(gpui_kit::ImageSource::Render(image))
-                            .size_full()
-                            .object_fit(gpui_kit::ObjectFit::Contain),
-                    )
-                });
-            pane = pane.child(preview);
         }
         div()
             .size_full()

@@ -286,6 +286,7 @@ pub struct ShellApp {
     /// frames and statuses from replaced workers.
     capture_instance: u64,
     bar_window: Option<AnyWindowHandle>,
+    drag_hidden_bar: Option<AnyWindowHandle>,
     bar_tooltip: bar_tooltip::BarTooltip,
     workspace_drag: workspace_drag::WorkspaceDrag,
     drag_elasticity: u8,
@@ -1176,6 +1177,7 @@ impl ShellApp {
             )),
             capture_instance: 0,
             bar_window: None,
+            drag_hidden_bar: None,
             bar_tooltip: Default::default(),
             workspace_drag: workspace_drag::WorkspaceDrag::default(),
             drag_elasticity: workspace_drag::DEFAULT_ELASTICITY,
@@ -1322,6 +1324,8 @@ impl ShellApp {
             self.close_launcher(cx);
         } else if self.overview_panel == Some(popup) {
             self.hide_overview(cx);
+        } else if self.workspace_drag.window() == Some(popup) {
+            self.close_workspace_drag(cx);
         }
     }
 
@@ -1338,6 +1342,7 @@ impl ShellApp {
                         shell.launcher_window,
                         shell.clipboard_window,
                         shell.overview_panel,
+                        shell.workspace_drag.window(),
                     ]
                     .into_iter()
                     .flatten()
@@ -3585,7 +3590,22 @@ impl ShellApp {
 
 impl Render for ShellApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        top_bar::render(self, window, cx)
+        let handle = window.window_handle();
+        let hidden = self.bar_window == Some(handle) && self.workspace_drag.window().is_some();
+        if hidden && self.drag_hidden_bar != Some(handle) {
+            self.drag_hidden_bar = Some(handle);
+            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+            window.set_input_region(Some(&[]));
+        } else if !hidden && self.drag_hidden_bar == Some(handle) {
+            self.drag_hidden_bar = None;
+            window.set_background_appearance(materials::glass_window_background(&self.tokens));
+            window.set_input_region(None);
+        }
+        if hidden {
+            div().size_full().into_any_element()
+        } else {
+            top_bar::render(self, window, cx).into_any_element()
+        }
     }
 }
 
