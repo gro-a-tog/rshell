@@ -1424,6 +1424,147 @@ mod tests {
     }
 
     #[test]
+    fn test_services_session_command_worker_preview_drag_window_starts_once_per_entry() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start()?;
+        let (commands, _updates) = spawn_command_worker(fixture.paths(), 1)?;
+
+        // -- Exec & Check
+        commands.send_blocking(preview_drag_window(1, 7))?;
+        assert_eq!(
+            fixture.next_request()?,
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+
+        // The pointer stays in the pane, so the worker sends nothing more
+        // until the pointer leaves.
+        commands.send_blocking(preview_drag_window(1, 7))?;
+        commands.send_blocking(Command::RestoreDragWindow {
+            drag: 7,
+            pointer: Some([10., 10.]),
+        })?;
+        assert_eq!(fixture.next_request()?, "rshell-drag-preview 0xabc 1 0.5 0");
+
+        // Entering the pane again starts a new preview.
+        commands.send_blocking(preview_drag_window(1, 7))?;
+        assert_eq!(
+            fixture.next_request()?,
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_preview_drag_window_ignores_stale_requests()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start()?;
+        let (commands, _updates) = spawn_command_worker(fixture.paths(), 1)?;
+
+        // -- Exec & Check
+        // A preview from an obsolete session never reaches the compositor.
+        commands.send_blocking(preview_drag_window(2, 7))?;
+        commands.send_blocking(Command::RefreshDragLayout {
+            session: 1,
+            drag: 7,
+        })?;
+        assert_eq!(fixture.next_request()?, "j/monitors");
+        assert_eq!(fixture.next_request()?, "j/clients");
+
+        // A restore for an earlier drag leaves the current preview alone.
+        commands.send_blocking(preview_drag_window(1, 8))?;
+        assert_eq!(
+            fixture.next_request()?,
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+        commands.send_blocking(Command::RestoreDragWindow {
+            drag: 7,
+            pointer: None,
+        })?;
+        commands.send_blocking(Command::RefreshDragLayout {
+            session: 1,
+            drag: 8,
+        })?;
+        assert_eq!(fixture.next_request()?, "j/monitors");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_drop_window_resets_preview_before_move() -> Result<()> {
+        // -- Setup & Fixtures
+        let fixture = Fixture::start_with_options("0.57.1", false, true)?;
+        let (commands, _updates) = spawn_command_worker(fixture.paths(), 1)?;
+        commands.send_blocking(preview_drag_window(1, 7))?;
+        assert_eq!(
+            fixture.next_request()?,
+            "rshell-drag-preview 0xabc 0.3 0.5 0"
+        );
+
+        // -- Exec
+        commands.send_blocking(Command::DropWindow {
+            session: 1,
+            address: "0xabc".to_owned(),
+            workspace: WorkspaceId::new(2),
+        })?;
+
+        // -- Check
+        assert_eq!(fixture.next_request()?, "rshell-drag-preview 0xabc 1 0.5 0");
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"dispatch hl.dsp.window.move({ workspace = "2", window = "address:0xabc", follow = false })"#
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_session_command_worker_restore_drag_window_keeps_grab_offset() -> Result<()> {
+        // -- Setup & Fixtures
+        // The window sits at the origin, and the drag holds it 100 × 50 px in.
+        let fixture = Fixture::start_with_options("0.57.1", false, true)?;
+        let (commands, _updates) = spawn_command_worker(fixture.paths(), 1)?;
+        commands.send_blocking(Command::ShrinkDragWindow {
+            session: 1,
+            drag: 7,
+            address: "0xabc".to_owned(),
+            pointer: [100., 50.],
+            progress: 1.,
+        })?;
+        assert_eq!(fixture.next_request()?, "j/version");
+        assert_eq!(fixture.next_request()?, "j/clients");
+        assert_eq!(
+            fixture.next_request()?,
+            r#"[[BATCH]]dispatch hl.dsp.window.resize({ x = 220, y = 132, window = "address:0xabc" });dispatch hl.dsp.window.move({ x = 0, y = 0, window = "address:0xabc" })"#
+        );
+
+        // -- Exec
+        commands.send_blocking(Command::RestoreDragWindow {
+            drag: 7,
+            pointer: Some([300., 150.]),
+        })?;
+        commands.send_blocking(Command::RefreshDragLayout {
+            session: 1,
+            drag: 7,
+        })?;
+
+        // -- Check
+        // The full size comes back with the window still 100 × 50 px from the
+        // pointer, and nothing restores it a second time.
+        assert_eq!(
+            fixture.next_request()?,
+            r#"[[BATCH]]dispatch hl.dsp.window.resize({ x = 1000, y = 600, window = "address:0xabc" });dispatch hl.dsp.window.move({ x = 200, y = 100, window = "address:0xabc" })"#
+        );
+        assert_eq!(fixture.next_request()?, "j/monitors");
+
+        Ok(())
+    }
+
+    #[test]
     fn test_services_session_drag_resize_restores_size_before_window_moves() -> Result<()> {
         // -- Setup & Fixtures
         let fixture = Fixture::start_with_options("0.57.1", false, true)?;
@@ -1870,6 +2011,42 @@ mod tests {
 
     fn recv(receiver: &Receiver<SessionUpdate>) -> Result<SessionUpdate> {
         Ok(receiver.recv_blocking()?)
+    }
+
+    /// Run a command worker against `paths` with session `live` current.
+    ///
+    /// Keep the update receiver alive: the worker stops when a send to it
+    /// fails.
+    fn spawn_command_worker(
+        paths: SocketPaths,
+        live: u64,
+    ) -> Result<(Sender<Command>, Receiver<SessionUpdate>)> {
+        let (command_tx, command_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        thread::Builder::new()
+            .name("rshell-test-commands".to_owned())
+            .spawn(move || {
+                command_worker(
+                    SessionConfig { paths: Some(paths) },
+                    command_rx,
+                    update_tx,
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(AtomicU64::new(live)),
+                    Arc::new(AtomicU8::new(SYNTAX_UNKNOWN)),
+                )
+            })?;
+        Ok((command_tx, update_rx))
+    }
+
+    /// The pointer entered the drag pane while dragging window `0xabc`.
+    fn preview_drag_window(session: u64, drag: u64) -> Command {
+        Command::PreviewDragWindow {
+            session,
+            drag,
+            address: "0xabc".to_owned(),
+            elasticity: 50,
+            immediate: false,
+        }
     }
 }
 
