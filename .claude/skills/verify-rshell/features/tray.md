@@ -7,6 +7,7 @@ The bar shows an icon for every application that registers a StatusNotifierItem.
 - `tray-register` lists an application that registers by object path, and draws its icon on the bar.
 - `tray-remove` drops the application and its icon when it leaves the bus.
 - `tray-stalled` keeps every registered application listed while one of them is slow to answer.
+- `tray-wait` waits for the watcher name while another program owns it, and acts as the watcher from the moment that program exits.
 
 ## How to get to it (user POV)
 
@@ -30,6 +31,8 @@ Preconditions:
 - **Late registrations.** Run `V run -- sh -c 'for i in 1 2 3 4 5; do sni-fixture late$i 30d050 >"$RSV_EVIDENCE/fixture-late$i.log" 2>&1 & sleep 0.37; done'` and wait for all five `registered` lines. The five applications register while scans are in flight.
 - **Everything still listed.** Wait six seconds, which spans about three scans, and run `W`. It lists six unique names: the one in `fixture-slow.log` and the five in the `fixture-late` logs.
 - **Proof.** Run `V shot tray-six` and `V contrast tray-six 0 0 1280 36 --ink ff3030 --ink 30d050`. It reports `289 px exact` for `#FF3030` and `1445 px exact` for `#30D050`, which is one red icon and five green ones. Keep `tray-six.png`, the `contrast` and `gdbus` `.run.txt` files, and the fixture logs.
+
+- **Waits for the name.** `features/notifications.md` has the steps: its `Restart` step hands both bus names to a second shell, and its `Waits for another program` step shows the `System tray` row of the Information page as `Pending`, then `Ready`. After either handover, run the `Register`, `Listed`, and `Icon on the bar` steps above against the shell that now owns the name. `W` lists the fixture and `contrast` reports `289 px exact`, so the shell that waited acts as the watcher.
 
 ## Gotchas
 
