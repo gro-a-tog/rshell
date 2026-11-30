@@ -113,7 +113,7 @@ pub enum SessionUpdate {
     /// The connection ended. `retrying` says whether another attempt follows.
     Disconnected {
         session: u64,
-        reason: String,
+        reason: Failure,
         retrying: bool,
     },
 
@@ -131,7 +131,7 @@ pub enum SessionUpdate {
     },
     WallpaperBorderFailed {
         session: u64,
-        reason: String,
+        reason: Failure,
     },
     WorkspaceFocus {
         session: u64,
@@ -145,7 +145,7 @@ pub enum SessionUpdate {
     },
     WorkspaceDropFailed {
         session: u64,
-        reason: String,
+        reason: Failure,
     },
 
     /// A refreshed monitor snapshot, or the reason the refresh failed.
@@ -501,7 +501,7 @@ fn event_worker(
         let Some(paths) = config.paths.clone() else {
             let _ = updates.send_blocking(SessionUpdate::Disconnected {
                 session,
-                reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                reason: Error::custom("HYPRLAND_INSTANCE_SIGNATURE is not set").into(),
                 retrying: false,
             });
             return;
@@ -515,7 +515,7 @@ fn event_worker(
                     &stop,
                     &current_session,
                     session,
-                    format!("event socket: {error}"),
+                    format!("event socket: {error}").into(),
                     &mut attempt,
                 ) {
                     return;
@@ -551,7 +551,7 @@ fn event_worker(
                     &stop,
                     &current_session,
                     session,
-                    format!("snapshot: {error}"),
+                    format!("snapshot: {error}").into(),
                     &mut attempt,
                 ) {
                     return;
@@ -561,8 +561,8 @@ fn event_worker(
         }
 
         let reason = match read_events(&stream, &updates, &stop, session) {
-            Ok(()) => "event stream closed".to_owned(),
-            Err(error) => format!("event stream: {error}"),
+            Ok(()) => Error::custom("event stream closed"),
+            Err(error) => Error::custom(format!("event stream: {error}")),
         };
 
         if !report_and_wait(
@@ -655,7 +655,7 @@ fn report_and_wait(
     stop: &AtomicBool,
     current_session: &AtomicU64,
     session: u64,
-    reason: String,
+    reason: Error,
     attempt: &mut u32,
 ) -> bool {
     // Invalidate the session before the view learns about the disconnect. Any
@@ -664,7 +664,7 @@ fn report_and_wait(
     let retrying = *attempt < MAX_RETRIES;
     let _ = updates.send_blocking(SessionUpdate::Disconnected {
         session,
-        reason,
+        reason: reason.into(),
         retrying,
     });
     *attempt = (*attempt).saturating_add(1);
@@ -880,7 +880,7 @@ fn command_worker(
                     ) && updates
                         .send_blocking(SessionUpdate::WorkspaceDropFailed {
                             session,
-                            reason: error.to_string(),
+                            reason: Error::from(error).into(),
                         })
                         .is_err()
                     {
@@ -950,17 +950,21 @@ fn command_worker(
                 if live == session
                     && let Some(paths) = config.paths.as_ref()
                 {
-                    let result = if resolve_dispatch_syntax(paths, &dispatch_syntax)
-                        == DispatchSyntax::Lua
+                    let result: crate::Result<()> = if resolve_dispatch_syntax(
+                        paths,
+                        &dispatch_syntax,
+                    ) == DispatchSyntax::Lua
                     {
                         hyprland::update_wallpaper_borders(paths, accent, &mut border)
-                            .map_err(|error| error.to_string())
+                            .map_err(Error::from)
                     } else {
                         Err("Wallpaper borders require Hyprland Lua configuration".into())
                     };
-                    if let Err(reason) = result {
-                        let _ = updates
-                            .try_send(SessionUpdate::WallpaperBorderFailed { session, reason });
+                    if let Err(error) = result {
+                        let _ = updates.try_send(SessionUpdate::WallpaperBorderFailed {
+                            session,
+                            reason: error.into(),
+                        });
                     }
                 }
                 if let Some(done) = done {
@@ -1294,7 +1298,7 @@ mod tests {
             SessionUpdate::Disconnected {
                 reason, retrying, ..
             } => {
-                assert!(reason.contains("HYPRLAND_INSTANCE_SIGNATURE"));
+                assert!(reason.to_string().contains("HYPRLAND_INSTANCE_SIGNATURE"));
                 assert!(!retrying);
             }
             other => panic!("expected an unavailable status, got {other:?}"),
@@ -1311,7 +1315,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let current_session = Arc::new(AtomicU64::new(1));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             command_worker(
                 SessionConfig { paths: None },
                 command_rx,
@@ -1320,7 +1324,7 @@ mod tests {
                 current_session,
                 dispatch_syntax,
             )
-        });
+        })?;
 
         // -- Exec
         command_tx.send_blocking(Command::FocusWorkspace {
@@ -1617,7 +1621,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let current_session = Arc::new(AtomicU64::new(1));
         let dispatch_syntax = Arc::new(AtomicU8::new(SYNTAX_UNKNOWN));
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             command_worker(
                 SessionConfig { paths: None },
                 command_rx,
@@ -1626,7 +1630,7 @@ mod tests {
                 current_session,
                 dispatch_syntax,
             )
-        });
+        })?;
 
         // -- Exec
         command_tx.send_blocking(Command::ActivateWindow {
@@ -1702,21 +1706,21 @@ mod tests {
 
             {
                 let stop = Arc::clone(&stop);
-                thread::spawn(move || {
+                thread::Builder::new().spawn(move || {
                     if let Ok((stream, _)) = event_listener.accept() {
                         let _ = accepted_tx.send(stream);
                     }
                     while !stop.load(Ordering::Acquire) {
                         thread::sleep(Duration::from_millis(20));
                     }
-                });
+                })?;
             }
 
             let version = version.to_owned();
             let (request_tx, request_rx) = mpsc::channel();
             {
                 let stop = Arc::clone(&stop);
-                thread::spawn(move || {
+                thread::Builder::new().spawn(move || {
                     let mut switched = false;
                     let mut minimized = false;
                     for connection in command_listener.incoming() {
@@ -1808,7 +1812,7 @@ mod tests {
                         let _ = connection.write_all(reply.as_bytes());
                         let _ = connection.flush();
                     }
-                });
+                })?;
             }
 
             Ok(Self {

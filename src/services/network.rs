@@ -90,34 +90,37 @@ fn wifi_strength(connection: &Connection, active: &Proxy<'_>) -> zbus::Result<u8
     .map(|strength| strength.min(100))
 }
 
-pub fn watch() -> async_channel::Receiver<NetworkStatus> {
+/// Watch the network status. Fails when the OS refuses the watcher thread.
+pub fn watch() -> crate::Result<async_channel::Receiver<NetworkStatus>> {
     let (tx, rx) = async_channel::bounded(1);
-    thread::spawn(move || {
-        let mut connection = None;
-        let mut previous = NetworkStatus::Unavailable;
-        while !tx.is_closed() {
-            if connection.is_none() {
-                connection = Builder::system()
-                    .and_then(|builder| builder.method_timeout(Duration::from_secs(1)).build())
-                    .ok();
-            }
-            let status = match connection.as_ref().map(read) {
-                Some(Ok(status)) => status,
-                _ => {
-                    connection = None;
-                    NetworkStatus::Unavailable
+    thread::Builder::new()
+        .name("rshell-network".into())
+        .spawn(move || {
+            let mut connection = None;
+            let mut previous = NetworkStatus::Unavailable;
+            while !tx.is_closed() {
+                if connection.is_none() {
+                    connection = Builder::system()
+                        .and_then(|builder| builder.method_timeout(Duration::from_secs(1)).build())
+                        .ok();
                 }
-            };
-            if status != previous {
-                previous = status.clone();
-                if tx.send_blocking(status).is_err() {
-                    break;
+                let status = match connection.as_ref().map(read) {
+                    Some(Ok(status)) => status,
+                    _ => {
+                        connection = None;
+                        NetworkStatus::Unavailable
+                    }
+                };
+                if status != previous {
+                    previous = status.clone();
+                    if tx.send_blocking(status).is_err() {
+                        break;
+                    }
                 }
+                thread::sleep(REFRESH);
             }
-            thread::sleep(REFRESH);
-        }
-    });
-    rx
+        })?;
+    Ok(rx)
 }
 
 // region:    --- Tests

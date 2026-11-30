@@ -184,18 +184,22 @@ fn hardware(root: &Path) -> (Option<f32>, Option<f32>, Option<u8>) {
     (cpu, gpu, gpu_busy)
 }
 
-pub fn watch() -> async_channel::Receiver<Sample> {
+/// Sample the system once per second. Fails when the OS refuses the sampling
+/// thread.
+pub fn watch() -> crate::Result<async_channel::Receiver<Sample>> {
     let (tx, rx) = async_channel::bounded(1);
-    thread::spawn(move || {
-        let mut counters = Counters::default();
-        while tx.send_blocking(counters.sample()).is_ok() {
-            thread::sleep(REFRESH);
-            if tx.is_closed() {
-                break;
+    thread::Builder::new()
+        .name("rshell-sensors".into())
+        .spawn(move || {
+            let mut counters = Counters::default();
+            while tx.send_blocking(counters.sample()).is_ok() {
+                thread::sleep(REFRESH);
+                if tx.is_closed() {
+                    break;
+                }
             }
-        }
-    });
-    rx
+        })?;
+    Ok(rx)
 }
 
 // region:    --- Tests

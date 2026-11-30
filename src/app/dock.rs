@@ -158,9 +158,10 @@ impl ShellApp {
             },
             |shell| {
                 shell.dock_request = None;
-                shell
-                    .failure_history
-                    .record("Open the dock", "could not open the layer surface");
+                shell.failure_history.record(
+                    "Open the dock",
+                    crate::Error::custom("could not open the layer surface"),
+                );
             },
         );
     }

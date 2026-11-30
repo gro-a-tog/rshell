@@ -83,12 +83,12 @@ pub enum CaptureStatus {
     ToplevelDiscovered,
     Warning(String),
     SourceClosed,
-    Error(String),
+    Error(crate::Failure),
 
     /// Capture cannot proceed because the compositor does not expose a usable
     /// per-window capture route or the selected toplevel is not available.
     Unavailable {
-        reason: String,
+        reason: crate::Failure,
     },
 }
 
@@ -130,7 +130,7 @@ impl CaptureController {
                     worker_visible,
                     worker_stop,
                 ) {
-                    let _ = status_sender.send(CaptureStatus::Error(error.to_string()));
+                    let _ = status_sender.send(CaptureStatus::Error(error.into()));
                 }
             })
             .map_err(|error| format!("failed to start the capture worker: {error}"))?;
@@ -267,7 +267,7 @@ impl CaptureTestApp {
                 cx.notify();
             }
             Err(error) => {
-                self.fail(error.to_string(), cx);
+                self.fail(&error, cx);
             }
         }
     }
@@ -330,9 +330,9 @@ impl CaptureTestApp {
         }
     }
 
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    fn fail(&mut self, error: &crate::Error, cx: &mut Context<Self>) {
         self.release_image(cx);
-        self.status = format!("Capture failed: {message}");
+        self.status = format!("Capture failed: {error}");
         eprintln!("rshell capture test: {}", self.status);
         self.failed.store(true, Ordering::Release);
         cx.notify();
@@ -610,12 +610,12 @@ mod tests {
         let (started_sender, started_receiver) = channel();
         let (release_sender, release_receiver) = channel();
         let (done_sender, done_receiver) = channel();
-        let worker = thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             // A failed step drops `done_sender`, so the final receive fails the test.
             if started_sender.send(()).is_ok() && release_receiver.recv().is_ok() {
                 let _ = done_sender.send(());
             }
-        });
+        })?;
         started_receiver.recv_timeout(Duration::from_secs(1))?;
         let mut controller = CaptureController {
             stop,
@@ -681,14 +681,14 @@ mod tests {
         // matched instead. The ShellApp-level handling is covered by the
         // accept_capture_status implementation and integration testing.
         let status = CaptureStatus::Unavailable {
-            reason: "no capture route".to_owned(),
+            reason: crate::Error::custom("no capture route").into(),
         };
 
         // -- Check
         assert!(matches!(
             &status,
             CaptureStatus::Unavailable { reason }
-            if reason == "no capture route"
+            if reason.to_string() == "no capture route"
         ));
 
         Ok(())
@@ -701,12 +701,12 @@ mod tests {
         let visible = Arc::new(AtomicBool::new(true));
         let (release_sender, release_receiver) = channel();
         let (done_sender, done_receiver) = channel();
-        let worker = thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             // A failed receive drops `done_sender`, so the final receive fails the test.
             if release_receiver.recv().is_ok() {
                 let _ = done_sender.send(());
             }
-        });
+        })?;
         let mut controller = CaptureController {
             stop,
             visible,

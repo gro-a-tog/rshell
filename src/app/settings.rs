@@ -41,7 +41,7 @@ pub(super) struct SettingsPanel {
     night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
     night_light_status: Option<Result<night_light::State, crate::Failure>>,
     night_light_pending: Option<bool>,
-    night_light_error: Option<String>,
+    night_light_error: Option<crate::Failure>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
 }
@@ -165,12 +165,15 @@ impl SettingsPanel {
         let target = state
             .and_then(State::toggle_target)
             .filter(|_| self.night_light_pending.is_none() && self.night_light_actions.is_some());
-        let error = self.night_light_error.clone().or_else(|| {
-            self.night_light_status
-                .as_ref()
-                .and_then(|status| status.as_ref().err())
-                .map(ToString::to_string)
-        });
+        let error = self
+            .night_light_error
+            .as_ref()
+            .or_else(|| {
+                self.night_light_status
+                    .as_ref()
+                    .and_then(|status| status.as_ref().err())
+            })
+            .map(ToString::to_string);
         let (_, _, secondary) = materials::frost_palette(tokens);
         div().flex().flex_col().gap_1().child(
             materials::control("settings-night-light", tokens, if target.is_none() {
@@ -196,7 +199,10 @@ impl SettingsPanel {
                                 panel.night_light_pending = Some(enabled);
                                 panel.night_light_error = None;
                             }
-                            Err(error) => panel.night_light_error = Some(error.to_string()),
+                            Err(error) => {
+                                panel.night_light_error =
+                                    Some(crate::Error::custom_from_err(error).into());
+                            }
                         }
                         cx.notify();
                     }

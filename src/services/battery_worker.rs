@@ -19,28 +19,31 @@ pub struct BatteryWorker {
 }
 
 impl BatteryWorker {
-    pub fn spawn() -> Self {
+    /// Spawn the worker. Fails when the OS refuses the worker thread.
+    pub fn spawn() -> crate::Result<Self> {
         Self::spawn_with(std::sync::Arc::new(crate::services::battery::SysfsBackend))
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
-    pub fn spawn_with(backend: crate::services::battery::SharedBackend) -> Self {
+    pub fn spawn_with(backend: crate::services::battery::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BatteryCommand>();
         let (res_tx, result_rx) = mpsc::channel::<BatteryResult>();
-        std::thread::spawn(move || {
-            loop {
-                match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                    Ok(BatteryCommand::Read) => {
-                        publish(&backend, &res_tx);
+        std::thread::Builder::new()
+            .name("rshell-battery".into())
+            .spawn(move || {
+                loop {
+                    match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                        Ok(BatteryCommand::Read) => {
+                            publish(&backend, &res_tx);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            publish(&backend, &res_tx);
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        publish(&backend, &res_tx);
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-        });
-        Self { cmd_tx, result_rx }
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 }
 
@@ -73,7 +76,7 @@ mod tests {
             charging: false,
             discharging: true,
         }));
-        let worker = BatteryWorker::spawn_with(backend.clone());
+        let worker = BatteryWorker::spawn_with(backend.clone())?;
 
         // -- Exec & Check
         worker.cmd_tx.send(BatteryCommand::Read)?;
@@ -103,7 +106,7 @@ mod tests {
     fn test_services_battery_worker_spawn_with_no_battery_reports_unavailable() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(None);
-        let worker = BatteryWorker::spawn_with(backend);
+        let worker = BatteryWorker::spawn_with(backend)?;
 
         // -- Exec
         worker.cmd_tx.send(BatteryCommand::Read)?;

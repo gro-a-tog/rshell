@@ -69,6 +69,12 @@ impl From<Error> for Failure {
     }
 }
 
+impl From<&Error> for Failure {
+    fn from(error: &Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl std::error::Error for Failure {}
 
 // endregion: --- Error Boilerplate

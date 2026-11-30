@@ -219,7 +219,7 @@ pub enum ConfigResult {
     Accepted(ShellConfig),
 
     /// The configuration was rejected.
-    Rejected(String),
+    Rejected(crate::Failure),
 }
 
 /// Runtime that persists configuration updates off the UI thread.
@@ -237,37 +237,40 @@ pub struct ShellConfigRuntime {
 impl ShellConfigRuntime {
     /// Build the runtime with the accepted configuration.
     ///
-    /// The updates are saved to the XDG config directory.
-    pub fn new(settings: ShellConfig) -> Self {
+    /// The updates are saved to the XDG config directory. Fails when the OS
+    /// refuses the worker thread.
+    pub fn new(settings: ShellConfig) -> crate::Result<Self> {
         Self::from_path(settings, config_path())
     }
 
     /// Build the runtime with an explicit save path. Fixture tests use this.
-    pub fn from_path(settings: ShellConfig, path: impl Into<PathBuf>) -> Self {
+    pub fn from_path(settings: ShellConfig, path: impl Into<PathBuf>) -> crate::Result<Self> {
         let path = path.into();
         let (work_tx, work_rx) = mpsc::channel::<(u64, ShellConfig)>();
         let (result_tx, result_rx) = mpsc::channel::<(u64, ConfigResult)>();
-        std::thread::spawn(move || {
-            while let Ok((generation, config)) = work_rx.recv() {
-                let result = match config.validate() {
-                    Err(message) => ConfigResult::Rejected(message.to_string()),
-                    Ok(()) => match save_to_path(&config, &path) {
-                        Ok(()) => ConfigResult::Accepted(config),
-                        Err(error) => ConfigResult::Rejected(error.to_string()),
-                    },
-                };
-                if result_tx.send((generation, result)).is_err() {
-                    break;
+        std::thread::Builder::new()
+            .name("rshell-shell-config".into())
+            .spawn(move || {
+                while let Ok((generation, config)) = work_rx.recv() {
+                    let result = match config.validate() {
+                        Err(error) => ConfigResult::Rejected(error.into()),
+                        Ok(()) => match save_to_path(&config, &path) {
+                            Ok(()) => ConfigResult::Accepted(config),
+                            Err(error) => ConfigResult::Rejected(error.into()),
+                        },
+                    };
+                    if result_tx.send((generation, result)).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
-        Self {
+            })?;
+        Ok(Self {
             accepted: settings,
             generation: 0,
             pending: None,
             result_rx,
             work_tx,
-        }
+        })
     }
 
     /// The accepted configuration.
@@ -362,7 +365,7 @@ mod tests {
         config.shell.dock_pins.push("org.example.Editor".to_owned());
 
         let path = temp_path("dock-favorites");
-        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone());
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone())?;
         let mut invalid = config.clone();
         invalid
             .shell
@@ -540,7 +543,7 @@ mod tests {
     fn test_services_shell_config_apply_rejects_invalid_update() -> Result<()> {
         // -- Setup & Fixtures
         let mut runtime =
-            ShellConfigRuntime::from_path(ShellConfig::default(), temp_path("runtime-invalid"));
+            ShellConfigRuntime::from_path(ShellConfig::default(), temp_path("runtime-invalid"))?;
         let mut config = ShellConfig::default();
         config.shell.dock_max_items = 0;
 
@@ -554,7 +557,7 @@ mod tests {
     fn test_services_shell_config_apply_accepts_valid_update() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("runtime-valid");
-        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone());
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path.clone())?;
         let mut config = ShellConfig::default();
         config.shell.show_tray = false;
 
@@ -590,7 +593,7 @@ mod tests {
         // A directory in place of the file makes the save fail.
         let path = dir.join("shell.json");
         std::fs::create_dir_all(&path)?;
-        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path);
+        let mut runtime = ShellConfigRuntime::from_path(ShellConfig::default(), path)?;
         let mut config = ShellConfig::default();
         config.shell.show_dock = false;
 

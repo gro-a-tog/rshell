@@ -21,10 +21,10 @@ pub enum ClipboardStatus {
     Ready,
 
     /// The compositor does not expose the required clipboard protocol.
-    Unavailable(String),
+    Unavailable(crate::Failure),
 
     /// The worker remains available, but one clipboard transfer failed.
-    TransferFailed(String),
+    TransferFailed(crate::Failure),
 }
 
 impl ClipboardStatus {
@@ -40,7 +40,7 @@ impl ClipboardStatus {
     }
 
     /// The detailed status, when one is available.
-    pub fn detail(&self) -> Option<&str> {
+    pub fn detail(&self) -> Option<&crate::Failure> {
         match self {
             Self::Unavailable(message) | Self::TransferFailed(message) => Some(message),
             _ => None,

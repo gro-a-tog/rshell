@@ -21,7 +21,10 @@ pub enum ConnectionStatus {
     Connected,
 
     /// No usable connection. `retrying` says whether the runtime keeps trying.
-    Unavailable { reason: String, retrying: bool },
+    Unavailable {
+        reason: crate::Failure,
+        retrying: bool,
+    },
 }
 
 impl ConnectionStatus {

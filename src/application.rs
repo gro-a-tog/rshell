@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 use derive_more::Display;
 
+use crate::Error;
+use crate::Failure;
 use crate::domain::{
     Action, ActionId, ActionRequest, ActionResult, SessionGeneration, ShellState, WindowId,
     WorkspaceId,
@@ -63,7 +65,7 @@ pub struct Coordinator {
     state: ShellState,
     pending: PendingActions,
     next_action_id: u64,
-    last_error: Option<String>,
+    last_error: Option<Failure>,
     last_failed_action: Option<Action>,
 }
 
@@ -94,8 +96,8 @@ impl Coordinator {
         self.pending.len()
     }
 
-    pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+    pub fn last_error(&self) -> Option<&Failure> {
+        self.last_error.as_ref()
     }
 
     /// The action associated with the last visible command failure.
@@ -104,7 +106,7 @@ impl Coordinator {
     }
 
     /// Record a command failure that happened before a request was pending.
-    pub fn record_failure(&mut self, action: Action, message: impl Into<String>) {
+    pub fn record_failure(&mut self, action: Action, message: impl Into<Failure>) {
         self.last_error = Some(message.into());
         self.last_failed_action = Some(action);
     }
@@ -112,8 +114,7 @@ impl Coordinator {
     /// Validate an action against confirmed state and register it as pending.
     pub fn begin_action(&mut self, action: Action) -> Result<ActionRequest, CommandError> {
         if let Err(error) = self.validate(&action) {
-            let message = error.to_string();
-            self.record_failure(action, message);
+            self.record_failure(action, Error::custom_from_err(error.clone()));
             return Err(error);
         }
 
@@ -158,7 +159,7 @@ impl Coordinator {
     ///
     /// A lost compositor session cannot confirm an older command. Confirmed
     /// state remains unchanged so the bar can keep showing the last snapshot.
-    pub fn fail_pending(&mut self, message: impl Into<String>) -> Vec<ActionRequest> {
+    pub fn fail_pending(&mut self, message: impl Into<Failure>) -> Vec<ActionRequest> {
         let requests = self.pending.take_all();
         if let Some(request) = requests.last() {
             let message = message.into();
@@ -246,13 +247,16 @@ mod tests {
         let applied = coordinator.apply_result(ActionResult::Failed {
             action: request.id,
             generation: request.generation,
-            message: "socket closed".to_owned(),
+            message: Error::custom("socket closed").into(),
         });
 
         // -- Check
         assert!(applied);
         assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), Some("socket closed"));
+        assert_eq!(
+            coordinator.last_error().map(ToString::to_string).as_deref(),
+            Some("socket closed")
+        );
         assert_eq!(
             coordinator.last_failed_action(),
             Some(&Action::FocusWorkspace(workspace))
@@ -271,7 +275,7 @@ mod tests {
         coordinator.apply_result(ActionResult::Failed {
             action: failed.id,
             generation: failed.generation,
-            message: "transient failure".to_owned(),
+            message: Error::custom("transient failure").into(),
         });
         assert!(coordinator.last_error().is_some());
         let confirmed = coordinator.begin_action(Action::FocusWorkspace(workspace))?;
@@ -302,7 +306,10 @@ mod tests {
         // -- Check
         assert_eq!(error, CommandError::Window(window.clone()));
         assert_eq!(coordinator.pending_len(), 0);
-        assert_eq!(coordinator.last_error(), Some("unknown window window-a"));
+        assert_eq!(
+            coordinator.last_error().map(ToString::to_string).as_deref(),
+            Some("unknown window window-a")
+        );
         assert_eq!(
             coordinator.last_failed_action(),
             Some(&Action::ActivateWindow(window.clone()))
@@ -339,13 +346,13 @@ mod tests {
         coordinator.begin_action(Action::FocusWorkspace(workspace))?;
 
         // -- Exec
-        let failed = coordinator.fail_pending("the compositor connection ended");
+        let failed = coordinator.fail_pending(Error::custom("the compositor connection ended"));
 
         // -- Check
         assert_eq!(failed.len(), 1);
         assert_eq!(coordinator.pending_len(), 0);
         assert_eq!(
-            coordinator.last_error(),
+            coordinator.last_error().map(ToString::to_string).as_deref(),
             Some("the compositor connection ended")
         );
         assert_eq!(

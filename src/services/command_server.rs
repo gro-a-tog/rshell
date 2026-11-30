@@ -391,7 +391,7 @@ mod tests {
         let listener = UnixListener::bind(&sock)?;
         listener.set_nonblocking(false)?;
 
-        let server_thread = thread::spawn(move || -> crate::Result<()> {
+        let server_thread = thread::Builder::new().spawn(move || -> crate::Result<()> {
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
             stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
@@ -403,7 +403,7 @@ mod tests {
             };
             write_message(&mut stream, &resp)?;
             Ok(())
-        });
+        })?;
 
         // -- Exec
         // Client
@@ -533,7 +533,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
 
         // -- Exec
-        let handle = std::thread::spawn(move || server.serve(&tx, shutdown_rx));
+        let handle = std::thread::Builder::new().spawn(move || server.serve(&tx, shutdown_rx))?;
         std::thread::sleep(std::time::Duration::from_millis(20));
         shutdown_tx.send(())?;
         handle

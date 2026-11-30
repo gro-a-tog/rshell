@@ -64,7 +64,7 @@ pub fn render(
     let chips = workspace_chips(shell);
     let (title, app_name) = focused_window(shell);
     let status = shell.status().clone();
-    let command_error = shell.command_error().map(str::to_owned);
+    let command_error = shell.command_error().cloned();
     let osd = shell.osd_message().map(str::to_owned);
     let media = shell
         .device_state()
@@ -381,7 +381,7 @@ fn render_media_label(
 /// Render the status cluster.
 fn render_status(
     status: ConnectionStatus,
-    command_error: Option<String>,
+    command_error: Option<crate::Failure>,
     osd: Option<String>,
     media: Option<(String, String, String, bool)>,
     tokens: &Tokens,
@@ -409,7 +409,7 @@ fn render_status(
             div()
                 .text_color(materials::to_rgba(tokens.accent_ink))
                 .text_size(px(BODY_SIZE))
-                .child(short_error(&error)),
+                .child(short_error(&error.to_string())),
         );
     }
     if let Some((player, title, artist, playing)) = media {

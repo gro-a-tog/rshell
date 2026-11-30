@@ -245,7 +245,7 @@ pub enum LauncherResult {
     /// The entry did not start.
     Failed {
         id: String,
-        message: String,
+        message: crate::Failure,
         request: u64,
     },
 }
@@ -315,41 +315,46 @@ pub struct LauncherWorker {
 }
 
 impl LauncherWorker {
-    /// Spawn a worker that discovers the catalog on its own thread.
-    pub fn spawn() -> Self {
+    /// Spawn a worker that discovers the catalog on its own thread. Fails
+    /// when the OS refuses the worker thread.
+    pub fn spawn() -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
-        std::thread::spawn(move || {
-            let refresh = CatalogRefresh::new(desktop_entry::application_dirs());
-            let catalog = AppCatalog::discover();
-            if result_tx
-                .send(LauncherResult::Catalog(catalog.clone()))
-                .is_err()
-            {
-                return;
-            }
-            run_worker(
-                catalog,
-                Arc::new(ProcessLaunchBackend::default()),
-                cmd_rx,
-                result_tx,
-                Some(refresh),
-            );
-        });
-        Self { cmd_tx, result_rx }
+        std::thread::Builder::new()
+            .name("rshell-launcher".into())
+            .spawn(move || {
+                let refresh = CatalogRefresh::new(desktop_entry::application_dirs());
+                let catalog = AppCatalog::discover();
+                if result_tx
+                    .send(LauncherResult::Catalog(catalog.clone()))
+                    .is_err()
+                {
+                    return;
+                }
+                run_worker(
+                    catalog,
+                    Arc::new(ProcessLaunchBackend::default()),
+                    cmd_rx,
+                    result_tx,
+                    Some(refresh),
+                );
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 
     /// Spawn a worker with an explicit catalog and backend. Fixture tests use
     /// this.
     #[cfg(test)]
-    pub fn spawn_with(catalog: AppCatalog, backend: Arc<dyn LaunchBackend>) -> Self {
+    pub fn spawn_with(catalog: AppCatalog, backend: Arc<dyn LaunchBackend>) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
-        std::thread::spawn(move || {
-            let _ = result_tx.send(LauncherResult::Catalog(catalog.clone()));
-            run_worker(catalog, backend, cmd_rx, result_tx, None);
-        });
-        Self { cmd_tx, result_rx }
+        std::thread::Builder::new()
+            .name("rshell-launcher".into())
+            .spawn(move || {
+                let _ = result_tx.send(LauncherResult::Catalog(catalog.clone()));
+                run_worker(catalog, backend, cmd_rx, result_tx, None);
+            })?;
+        Ok(Self { cmd_tx, result_rx })
     }
 }
 
@@ -382,17 +387,17 @@ fn run_worker(
             None => LauncherResult::Failed {
                 id: id.clone(),
                 request,
-                message: format!("unknown desktop entry: {id}"),
+                message: crate::Error::custom(format!("unknown desktop entry: {id}")).into(),
             },
             Some(entry) => match backend.launch(entry, &args) {
                 Ok(_) => LauncherResult::Started {
                     id: id.clone(),
                     request,
                 },
-                Err(message) => LauncherResult::Failed {
+                Err(error) => LauncherResult::Failed {
                     id: id.clone(),
                     request,
-                    message: message.to_string(),
+                    message: error.into(),
                 },
             },
         };
@@ -601,7 +606,7 @@ mod tests {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
         let backend = FakeBackend::new();
-        let worker = LauncherWorker::spawn_with(catalog, backend.clone());
+        let worker = LauncherWorker::spawn_with(catalog, backend.clone())?;
 
         // -- Exec
         worker.cmd_tx.send(LauncherCommand::Launch {
@@ -633,7 +638,7 @@ mod tests {
     fn test_services_app_launcher_spawn_with_reports_unknown_entry() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::new());
+        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::new())?;
 
         // -- Exec
         worker.cmd_tx.send(LauncherCommand::Launch {
@@ -652,7 +657,7 @@ mod tests {
             } => {
                 assert_eq!(request, 42);
                 assert_eq!(id, "missing");
-                assert!(message.contains("unknown desktop entry"));
+                assert!(message.to_string().contains("unknown desktop entry"));
             }
             other => panic!("unexpected result: {other:?}"),
         }
@@ -664,7 +669,7 @@ mod tests {
     fn test_services_app_launcher_spawn_with_reports_failed_start() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
-        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::failing());
+        let worker = LauncherWorker::spawn_with(catalog, FakeBackend::failing())?;
 
         // -- Exec
         worker.cmd_tx.send(LauncherCommand::Launch {
@@ -683,7 +688,7 @@ mod tests {
             } => {
                 assert_eq!(request, 42);
                 assert_eq!(id, "firefox");
-                assert_eq!(message, "spawn failed");
+                assert_eq!(message.to_string(), "spawn failed");
             }
             other => panic!("unexpected result: {other:?}"),
         }

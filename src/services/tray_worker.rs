@@ -30,7 +30,7 @@ pub enum TrayCommand {
 /// Result of one tray worker step.
 #[derive(Clone, Debug)]
 pub enum TrayResult {
-    RegistrationFailed(String),
+    RegistrationFailed(crate::Failure),
 
     /// The watcher registration result.
     Registered {
@@ -48,7 +48,7 @@ pub enum TrayResult {
     ),
 
     /// The activation failed.
-    ActivateFailed(String),
+    ActivateFailed(crate::Failure),
 }
 
 /// Tray state with ready-to-upload pixmap data.
@@ -93,7 +93,9 @@ impl TrayWorker {
                 let notifier = match StatusNotifier::register(&watcher_bus_name) {
                     Ok(notifier) => notifier,
                     Err(error) => {
-                        let _ = result_tx.send(TrayResult::RegistrationFailed(error.to_string()));
+                        let _ = result_tx.send(TrayResult::RegistrationFailed(
+                            crate::Error::from(error).into(),
+                        ));
                         return;
                     }
                 };
@@ -106,7 +108,7 @@ impl TrayWorker {
                         Ok(TrayCommand::Activate(identity)) => {
                             let result = match notifier.activate(&identity) {
                                 Ok(()) => TrayResult::Activated,
-                                Err(message) => TrayResult::ActivateFailed(message.to_string()),
+                                Err(error) => TrayResult::ActivateFailed(error.into()),
                             };
                             if result_tx.send(result).is_err() {
                                 break;
@@ -118,8 +120,7 @@ impl TrayWorker {
                         }
                         Ok(TrayCommand::Choose(item, id)) => {
                             if let Err(error) = notifier.choose_menu(&item, id) {
-                                let _ =
-                                    result_tx.send(TrayResult::ActivateFailed(error.to_string()));
+                                let _ = result_tx.send(TrayResult::ActivateFailed(error.into()));
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {

@@ -182,7 +182,7 @@ fn apply(bus: &Connection, action: RadioOrPower) -> zbus::Result<()> {
     Ok(())
 }
 
-pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>)> {
+pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<crate::Error>)> {
     let action = match action {
         Some(Action::Session(action)) => return session_action(action).map(|()| (None, None)),
         Some(Action::RadioOrPower(action)) => Some(action),
@@ -192,7 +192,7 @@ pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<String>)> {
         .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build())?;
     let error = action
         .and_then(|action| apply(&bus, action).err())
-        .map(|error| error.to_string());
+        .map(crate::Error::from);
     Ok((Some(read(&bus)), error))
 }
 

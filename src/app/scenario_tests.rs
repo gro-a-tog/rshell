@@ -24,7 +24,7 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("ipc-feedback");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         // -- Exec & Check
         cx.update(|cx| {
@@ -32,15 +32,25 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
                 let workspace = crate::domain::WorkspaceId::new(1);
                 shell.coordinator.record_failure(
                     crate::domain::Action::FocusWorkspace(workspace),
-                    "protocol error",
+                    crate::Error::custom("protocol error"),
                 );
                 shell.record_last_coordinator_failure();
-                assert_eq!(shell.command_error(), Some("protocol error"));
+                assert_eq!(
+                    shell.command_error().map(ToString::to_string).as_deref(),
+                    Some("protocol error")
+                );
                 assert_eq!(shell.failed_workspace(), Some(workspace));
                 shell.command_feedback_until = Some(std::time::Instant::now());
                 assert_eq!(shell.command_error(), None);
                 assert_eq!(shell.failed_workspace(), None);
-                assert_eq!(shell.coordinator.last_error(), Some("protocol error"));
+                assert_eq!(
+                    shell
+                        .coordinator
+                        .last_error()
+                        .map(ToString::to_string)
+                        .as_deref(),
+                    Some("protocol error")
+                );
             })
         });
         remove_scenario_files(&config_path);
@@ -55,7 +65,7 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("startup");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         cx.update(|cx| {
             shell.update(cx, |shell, _cx| {
@@ -72,7 +82,8 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
                 shell.handle_update(
                     SessionUpdate::Disconnected {
                         session: 0,
-                        reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                        reason: crate::Error::custom("HYPRLAND_INSTANCE_SIGNATURE is not set")
+                            .into(),
                         retrying: false,
                     },
                     cx,
@@ -82,7 +93,7 @@ fn test_app_handle_update_startup_without_compositor_stays_fail_closed(cx: &mut 
             assert_eq!(
                 shell.status(),
                 &ConnectionStatus::Unavailable {
-                    reason: "HYPRLAND_INSTANCE_SIGNATURE is not set".to_owned(),
+                    reason: crate::Error::custom("HYPRLAND_INSTANCE_SIGNATURE is not set").into(),
                     retrying: false,
                 }
             );
@@ -102,7 +113,7 @@ fn test_app_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppCont
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("settings");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         // -- Exec & Check
         let opened = cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
@@ -169,7 +180,7 @@ fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_r
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("external-popup-close");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         cx.update(|cx| shell.update(cx, |_, cx| ShellApp::observe_popup_closes(cx)));
 
         // -- Exec & Check
@@ -217,7 +228,7 @@ fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppCon
 
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
-        let shell = create_shell(cx, &scenario_path("output-brightness"));
+        let shell = create_shell(cx, &scenario_path("output-brightness"))?;
 
         // -- Exec & Check
         cx.update(|cx| {
@@ -268,7 +279,7 @@ fn test_app_dispatch_command_request_cli_ping_and_settings_through_local_socket(
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("cli");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         // -- Exec & Check
         let ping_dir =
@@ -276,8 +287,8 @@ fn test_app_dispatch_command_request_cli_ping_and_settings_through_local_socket(
         let ping_path = ping_dir.join("ping.sock");
         let (ping_tx, _ping_rx) = async_channel::bounded(1);
         let ping_server = CommandServer::bind_at(ping_path.clone())?;
-        let ping_thread =
-            std::thread::spawn(move || ping_server.accept_one_with_dispatch(&ping_tx));
+        let ping_thread = std::thread::Builder::new()
+            .spawn(move || ping_server.accept_one_with_dispatch(&ping_tx))?;
         let ping = connect_and_send_at(&ping_path, &CommandMessage::new(1, b"ping"))?;
         assert_eq!(ping.payload, b"pong");
         ping_thread
@@ -290,12 +301,12 @@ fn test_app_dispatch_command_request_cli_ping_and_settings_through_local_socket(
         let settings_path = settings_dir.join("settings.sock");
         let (dispatch_tx, dispatch_rx) = async_channel::bounded(1);
         let settings_server = CommandServer::bind_at(settings_path.clone())?;
-        let settings_thread =
-            std::thread::spawn(move || settings_server.accept_one_with_dispatch(&dispatch_tx));
+        let settings_thread = std::thread::Builder::new()
+            .spawn(move || settings_server.accept_one_with_dispatch(&dispatch_tx))?;
         let client_path = settings_path.clone();
-        let client = std::thread::spawn(move || {
+        let client = std::thread::Builder::new().spawn(move || {
             connect_and_send_at(&client_path, &CommandMessage::new(1, b"settings"))
-        });
+        })?;
 
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let (command, reply_tx) = loop {
@@ -346,7 +357,7 @@ fn test_app_toggle_system_menu_notification_history_survives_close_and_reopen(
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("notifications");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         let id = NotificationId::new("scenario-app", 1);
 
         cx.update(|cx| -> Result<()> {
@@ -421,7 +432,7 @@ fn test_app_toggle_settings_stale_child_window_request_is_cancelled(cx: &mut Tes
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("stale-window");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         // -- Exec
         let (first, second) = cx.update(|cx| {
@@ -456,7 +467,7 @@ fn test_app_dispatch_command_request_child_windows_open_and_close_without_nested
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("child-windows");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         let (launcher_reply, launcher_result) = mpsc::channel();
 
         // -- Exec & Check
@@ -510,7 +521,7 @@ fn test_app_toggle_settings_teardown_closes_windows_and_releases_command_socket(
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("teardown");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
 
         // -- Exec & Check
         cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
@@ -552,7 +563,7 @@ fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAp
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("wallpaper-failure");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         let image_path = config_path.with_extension("png");
         image::RgbImage::from_pixel(3, 2, image::Rgb([200, 40, 40])).save(&image_path)?;
         cx.update(|cx| {
@@ -625,7 +636,7 @@ fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wp
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("volume-unavailable");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         start_volume_worker(
             cx,
             &shell,
@@ -671,7 +682,7 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
         // -- Setup & Fixtures
         cx.update(gpui_kit::init);
         let config_path = scenario_path("volume-change-failed");
-        let shell = create_shell(cx, &config_path);
+        let shell = create_shell(cx, &config_path)?;
         start_volume_worker(
             cx,
             &shell,
@@ -701,7 +712,7 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
             report
                 .failures
                 .iter()
-                .any(|failure| shows_wpctl_stderr(&failure.message)),
+                .any(|failure| shows_wpctl_stderr(&failure.message.to_string())),
             "{:?}",
             report.failures
         );
@@ -773,8 +784,9 @@ fn scenario_path(name: &str) -> PathBuf {
     ))
 }
 
-fn create_shell(cx: &TestAppContext, config_path: &Path) -> Entity<ShellApp> {
-    cx.update(|cx| cx.new(|cx| ShellApp::new_for_test(cx, config_path.to_path_buf())))
+fn create_shell(cx: &TestAppContext, config_path: &Path) -> Result<Entity<ShellApp>> {
+    let runtimes = StartupRuntimes::start_for_test(config_path)?;
+    Ok(cx.update(|cx| cx.new(|cx| ShellApp::new_for_test(cx, runtimes))))
 }
 
 /// Polls the wallpaper worker until it returns the result of the latest apply.
@@ -830,7 +842,7 @@ fn start_volume_worker(
 ) -> Result<()> {
     use crate::services::volume_worker::{VolumeCommand, VolumeWorker};
 
-    let worker = VolumeWorker::spawn_with(std::sync::Arc::new(wpctl));
+    let worker = VolumeWorker::spawn_with(std::sync::Arc::new(wpctl))?;
     worker.cmd_tx.send(VolumeCommand::Read)?;
     cx.update(|cx| shell.update(cx, |shell, _| shell.volume_worker = Some(worker)));
     Ok(())

@@ -58,13 +58,13 @@ pub enum ClipboardWorkerResult {
     Text(String),
 
     /// One transfer failed, but the worker remains available.
-    TransferFailed(String),
+    TransferFailed(crate::Failure),
 
     /// The worker acknowledged a history clear.
     Cleared,
 
     /// The compositor does not expose a supported clipboard selection path.
-    Unavailable(String),
+    Unavailable(crate::Failure),
 }
 
 /// Clipboard selection worker.
@@ -79,23 +79,26 @@ pub struct ClipboardWorker {
 }
 
 impl ClipboardWorker {
-    /// Spawn the worker on its own thread.
-    pub fn spawn() -> Self {
+    /// Spawn the worker on its own thread. Fails when the OS refuses the
+    /// worker thread.
+    pub fn spawn() -> crate::Result<Self> {
         let (result_tx, result_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
-        let thread = std::thread::spawn(move || {
-            if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
-                let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.to_string()));
-            }
-        });
-        Self {
+        let thread = std::thread::Builder::new()
+            .name("rshell-clipboard".into())
+            .spawn(move || {
+                if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
+                    let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.into()));
+                }
+            })?;
+        Ok(Self {
             cmd_tx,
             result_rx,
             stop,
             _thread: Some(thread),
-        }
+        })
     }
 }
 
@@ -161,7 +164,7 @@ impl ClipboardState {
             Err(error) => {
                 let _ = self
                     .results
-                    .send(ClipboardWorkerResult::TransferFailed(error.to_string()));
+                    .send(ClipboardWorkerResult::TransferFailed(error.into()));
             }
         }
     }

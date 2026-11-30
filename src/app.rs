@@ -270,7 +270,7 @@ pub struct ShellApp {
         std::sync::Arc<std::sync::Mutex<crate::services::diagnostics::RuntimeStatus>>,
 
     /// The last volume service error.
-    volume_error: Option<String>,
+    volume_error: Option<crate::Error>,
 
     /// Whether the battery service confirmed that no battery is available.
     battery_unavailable: bool,
@@ -328,10 +328,55 @@ impl StartupSettings {
     }
 }
 
+/// The background runtimes that the shell cannot run without.
+///
+/// They start before the shell entity, so a failure stops startup the way a
+/// failed [`Session::start`] does.
+struct StartupRuntimes {
+    shell_config: crate::services::shell_config::ShellConfigRuntime,
+    wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime,
+}
+
+impl StartupRuntimes {
+    /// Start the runtimes with the saved settings. Fails when the OS refuses a
+    /// worker thread.
+    fn start(settings: &StartupSettings) -> crate::Result<Self> {
+        Ok(Self {
+            shell_config: crate::services::shell_config::ShellConfigRuntime::new(
+                settings.shell.clone(),
+            )?,
+            wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime::new(
+                settings.wallpaper.clone(),
+            )?,
+        })
+    }
+
+    /// Start the runtimes with default settings for an offline scenario. The
+    /// shell configuration runtime saves to `config_path`. Fails when the OS
+    /// refuses a worker thread.
+    #[cfg(test)]
+    fn start_for_test(config_path: impl Into<std::path::PathBuf>) -> crate::Result<Self> {
+        Ok(Self {
+            shell_config: crate::services::shell_config::ShellConfigRuntime::from_path(
+                crate::services::shell_config::ShellConfig::default(),
+                config_path,
+            )?,
+            wallpaper: crate::services::wallpaper_runtime::WallpaperRuntime::new(
+                Default::default(),
+            )?,
+        })
+    }
+}
+
 impl ShellApp {
     /// Build the application state on a started session and start the
     /// background runtime.
-    fn new(cx: &mut Context<Self>, startup: StartupSettings, session: Session) -> Self {
+    fn new(
+        cx: &mut Context<Self>,
+        startup: StartupSettings,
+        session: Session,
+        runtimes: StartupRuntimes,
+    ) -> Self {
         let shell_config = &startup.shell;
         let mut tokens = Tokens::from_environment();
         // The saved appearance settings win over the environment defaults.
@@ -416,23 +461,27 @@ impl ShellApp {
         })
         .detach();
 
-        let sensor_updates = crate::services::sensors::watch();
-        cx.spawn(async move |weak, cx| {
-            while let Ok(sample) = sensor_updates.recv().await {
-                if weak
-                    .update(cx, |shell, cx| {
-                        if shell.sensors != sample {
-                            shell.sensors = sample;
-                            cx.notify();
+        match crate::services::sensors::watch() {
+            Ok(sensor_updates) => {
+                cx.spawn(async move |weak, cx| {
+                    while let Ok(sample) = sensor_updates.recv().await {
+                        if weak
+                            .update(cx, |shell, cx| {
+                                if shell.sensors != sample {
+                                    shell.sensors = sample;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+                    }
+                })
+                .detach();
             }
-        })
-        .detach();
+            Err(error) => error!("failed to start the sensors thread: {error}"),
+        }
 
         cx.spawn(async move |weak, cx| {
             let mut next_weather = None;
@@ -530,8 +579,7 @@ impl ShellApp {
         let (saved, save_results) = async_channel::unbounded();
         let mut save_worker = Some(cx.background_executor().spawn(async move {
             while let Ok((generation, settings)) = save_requests.recv().await {
-                let result = crate::services::wallpaper::save_settings(&settings)
-                    .map_err(|error| error.to_string());
+                let result = crate::services::wallpaper::save_settings(&settings);
                 let _ = saved.try_send((generation, result));
             }
         }));
@@ -554,7 +602,7 @@ impl ShellApp {
                         if let Err(error) = &result {
                             shell
                                 .failure_history
-                                .record("Persist wallpaper settings", error.clone());
+                                .record("Persist wallpaper settings", error);
                         }
                         if shell.wallpaper_user_apply_generation == Some(generation)
                             && let Some(entity) = &shell.settings_entity
@@ -584,26 +632,42 @@ impl ShellApp {
                 let coord = shell.notification_coordinator.clone();
                 let status = shell.notification_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
-                let handle = std::thread::spawn(move || {
-                    match crate::services::dbus_notification::NotificationServer::from_coordinator(
-                        coord,
-                    ) {
-                        Ok(server) => {
-                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                crate::services::diagnostics::RuntimeStatus::Ready;
-                            if let Err(error) = server.run_scheduler(rx) {
-                                error!("notification scheduler failed: {error}");
+                let spawned = std::thread::Builder::new()
+                    .name("rshell-notifications".into())
+                    .spawn(move || {
+                        match crate::services::dbus_notification::NotificationServer::from_coordinator(
+                            coord,
+                        ) {
+                            Ok(server) => {
+                                *status.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    crate::services::diagnostics::RuntimeStatus::Ready;
+                                if let Err(error) = server.run_scheduler(rx) {
+                                    error!("notification scheduler failed: {error}");
+                                }
+                            }
+                            Err(e) => {
+                                let e = crate::Error::from(e);
+                                *status.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    crate::services::diagnostics::RuntimeStatus::Unavailable((&e).into());
+                                error!("notification server failed: {e}");
                             }
                         }
-                        Err(e) => {
-                            *status.lock().unwrap_or_else(PoisonError::into_inner) =
-                                crate::services::diagnostics::RuntimeStatus::Unavailable(e.to_string());
-                            error!("notification server failed: {e}");
-                        }
+                    });
+                match spawned {
+                    Ok(handle) => {
+                        shell.notification_shutdown_tx = Some(tx);
+                        shell.notification_server_thread = Some(handle);
                     }
-                });
-                shell.notification_shutdown_tx = Some(tx);
-                shell.notification_server_thread = Some(handle);
+                    Err(error) => {
+                        let error = crate::Error::from(error);
+                        error!("failed to start the notification server thread: {error}");
+                        *shell
+                            .notification_status
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) =
+                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.into());
+                    }
+                }
             });
 
             // Startup: spawn tray worker.
@@ -615,9 +679,9 @@ impl ShellApp {
                     }
                     Err(error) => {
                         shell.tray_status =
-                            crate::services::diagnostics::RuntimeStatus::Unavailable(error.to_string());
+                            crate::services::diagnostics::RuntimeStatus::Unavailable((&error).into());
                         shell.failure_history
-                            .record("Register system tray", error.to_string());
+                            .record("Register system tray", error);
                     }
                 }
             });
@@ -625,8 +689,10 @@ impl ShellApp {
             // Startup: spawn the launcher worker. It discovers the desktop
             // entries on its own thread and publishes the catalog.
             let _ = weak.update(cx, |shell, _cx| {
-                shell.launcher_worker =
-                    Some(crate::services::app_launcher::LauncherWorker::spawn());
+                match crate::services::app_launcher::LauncherWorker::spawn() {
+                    Ok(worker) => shell.launcher_worker = Some(worker),
+                    Err(error) => error!("failed to start the launcher worker: {error}"),
+                }
             });
 
             // Startup: spawn the clipboard worker only when the user opted in.
@@ -636,53 +702,73 @@ impl ShellApp {
                 }
             });
 
-            let network_updates = crate::services::network::watch();
-            let network_shell = weak.clone();
-            cx.spawn(async move |cx| {
-                while let Ok(status) = network_updates.recv().await {
-                    if network_shell.update(cx, |shell, cx| {
-                        shell.network_status = status;
-                        cx.notify();
-                    }).is_err() {
-                        break;
-                    }
+            match crate::services::network::watch() {
+                Ok(network_updates) => {
+                    let network_shell = weak.clone();
+                    cx.spawn(async move |cx| {
+                        while let Ok(status) = network_updates.recv().await {
+                            if network_shell.update(cx, |shell, cx| {
+                                shell.network_status = status;
+                                cx.notify();
+                            }).is_err() {
+                                break;
+                            }
+                        }
+                    }).detach();
                 }
-            }).detach();
+                Err(error) => error!("failed to start the network watcher: {error}"),
+            }
 
             // Startup: spawn media worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::mpris_worker::MediaWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::mpris_worker::MediaCommand::Refresh);
-                shell.media_worker = Some(worker);
+                match crate::services::mpris_worker::MediaWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::mpris_worker::MediaCommand::Refresh);
+                        shell.media_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the media worker: {error}"),
+                }
             });
 
             // Startup: spawn battery worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::battery_worker::BatteryWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::battery_worker::BatteryCommand::Read);
-                shell.battery_worker = Some(worker);
+                match crate::services::battery_worker::BatteryWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::battery_worker::BatteryCommand::Read);
+                        shell.battery_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the battery worker: {error}"),
+                }
             });
 
             // Startup: spawn backlight worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::backlight_worker::BacklightWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::backlight_worker::BacklightCommand::Read);
-                shell.backlight_worker = Some(worker);
+                match crate::services::backlight_worker::BacklightWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::backlight_worker::BacklightCommand::Read);
+                        shell.backlight_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the backlight worker: {error}"),
+                }
             });
 
             // Startup: spawn serialized volume worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let worker = crate::services::volume_worker::VolumeWorker::spawn();
-                let _ = worker
-                    .cmd_tx
-                    .send(crate::services::volume_worker::VolumeCommand::Read);
-                shell.volume_worker = Some(worker);
+                match crate::services::volume_worker::VolumeWorker::spawn() {
+                    Ok(worker) => {
+                        let _ = worker
+                            .cmd_tx
+                            .send(crate::services::volume_worker::VolumeCommand::Read);
+                        shell.volume_worker = Some(worker);
+                    }
+                    Err(error) => error!("failed to start the volume worker: {error}"),
+                }
             });
 
             // Startup: apply saved static wallpaper if configured.
@@ -728,8 +814,10 @@ impl ShellApp {
                                         crate::services::diagnostics::RuntimeStatus::Ready
                                     } else {
                                         crate::services::diagnostics::RuntimeStatus::Unavailable(
-                                            "another StatusNotifierWatcher owns the bus name"
-                                                .to_owned(),
+                                            crate::Error::custom(
+                                                "another StatusNotifierWatcher owns the bus name",
+                                            )
+                                            .into(),
                                         )
                                     };
                                 }
@@ -908,7 +996,7 @@ impl ShellApp {
                                     error,
                                 ) => {
                                     shell.failure_history
-                                        .record("Control media playback", error.clone());
+                                        .record("Control media playback", &error);
                                     shell.osd.set(format!("Media error: {error}"));
                                     cx.notify();
                                 }
@@ -959,7 +1047,7 @@ impl ShellApp {
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
                                     shell.failure_history
-                                        .record("Adjust screen brightness", e.clone());
+                                        .record("Adjust screen brightness", &e);
                                     shell.osd.set(format!("Brightness error: {e}"));
                                     cx.notify();
                                 }
@@ -1022,40 +1110,28 @@ impl ShellApp {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .or_else(|| shell_config.shell.bar_output.clone());
-        let shell_config_runtime =
-            crate::services::shell_config::ShellConfigRuntime::new(shell_config.clone());
 
-        Self::build_state(
-            cx,
-            tokens,
-            startup,
-            shell_config_runtime,
-            session,
-            preferred_output,
-        )
+        Self::build_state(cx, tokens, startup, runtimes, session, preferred_output)
     }
 
-    /// Build the shell state without starting runtime services.
+    /// Build the shell state on `runtimes` without starting runtime services.
     ///
     /// The production constructor starts each service after this state is
     /// built. Offline scenario tests use this path so they never contact a
-    /// compositor, session bus, audio device, or power service.
+    /// compositor, session bus, audio device, or power service. They start
+    /// `runtimes` with [`StartupRuntimes::start_for_test`].
     #[cfg(test)]
-    fn new_for_test(cx: &mut Context<Self>, config_path: std::path::PathBuf) -> Self {
-        let shell_config = crate::services::shell_config::ShellConfig::default();
-        let shell_config_runtime = crate::services::shell_config::ShellConfigRuntime::from_path(
-            shell_config.clone(),
-            config_path,
-        );
+    fn new_for_test(cx: &mut Context<Self>, runtimes: StartupRuntimes) -> Self {
+        let startup = StartupSettings {
+            shell: runtimes.shell_config.settings().clone(),
+            wallpaper: runtimes.wallpaper.settings().clone(),
+            clock: chrono::Local::now(),
+        };
         Self::build_state(
             cx,
             Tokens::built_in(),
-            StartupSettings {
-                shell: shell_config,
-                wallpaper: Default::default(),
-                clock: chrono::Local::now(),
-            },
-            shell_config_runtime,
+            startup,
+            runtimes,
             Session::disabled(),
             None,
         )
@@ -1066,14 +1142,14 @@ impl ShellApp {
         cx: &mut Context<Self>,
         tokens: Tokens,
         startup: StartupSettings,
-        shell_config_runtime: crate::services::shell_config::ShellConfigRuntime,
+        runtimes: StartupRuntimes,
         session: Session,
         preferred_output: Option<String>,
     ) -> Self {
         let StartupSettings {
             shell: shell_config,
-            wallpaper: wallpaper_settings,
             clock,
+            ..
         } = startup;
         let offline_mode = session.is_inert();
         let subscription = if offline_mode {
@@ -1115,9 +1191,7 @@ impl ShellApp {
             clipboard_window: None,
             clipboard_entity: None,
             clipboard_window_request: None,
-            wallpaper_runtime: crate::services::wallpaper_runtime::WallpaperRuntime::new(
-                wallpaper_settings,
-            ),
+            wallpaper_runtime: runtimes.wallpaper,
             wallpaper_user_apply_generation: None,
             brightness_level: None,
             display_brightness: Default::default(),
@@ -1157,7 +1231,7 @@ impl ShellApp {
             dock_target: None,
             dock_reveal: dock::EdgeReveal::default(),
             shell_config: shell_config.clone(),
-            shell_config_runtime,
+            shell_config_runtime: runtimes.shell_config,
             keyboard_name: None,
             last_notification_revision: 0,
             last_notification_arrival: 0,
@@ -1210,7 +1284,7 @@ impl ShellApp {
     }
 
     /// The most recent command failure shown in the status cluster.
-    pub fn command_error(&self) -> Option<&str> {
+    pub fn command_error(&self) -> Option<&crate::Failure> {
         self.command_feedback_until
             .filter(|until| std::time::Instant::now() < *until)
             .and(self.coordinator.last_error())
@@ -1234,7 +1308,7 @@ impl ShellApp {
             .map(|(action, message)| {
                 (
                     crate::services::diagnostics::action_label(action),
-                    message.to_owned(),
+                    message.clone(),
                 )
             });
         if let Some((action, message)) = failure {
@@ -1269,7 +1343,7 @@ impl ShellApp {
         let Some(runtime_session) = self.availability.command_session() else {
             self.coordinator.record_failure(
                 Action::ActivateWindow(id.clone()),
-                "the compositor snapshot is not live",
+                crate::Error::custom("the compositor snapshot is not live"),
             );
             self.record_last_coordinator_failure();
             return false;
@@ -1297,7 +1371,7 @@ impl ShellApp {
                 self.coordinator.apply_result(ActionResult::Failed {
                     action: request.id,
                     generation: request.generation,
-                    message: error.to_string(),
+                    message: crate::Error::custom_from_err(error).into(),
                 });
                 self.record_last_coordinator_failure();
                 false
@@ -1493,8 +1567,18 @@ impl ShellApp {
         if self.clipboard_worker.is_some() {
             return;
         }
-        self.clipboard_worker = Some(crate::services::clipboard_worker::ClipboardWorker::spawn());
-        self.clipboard_status = crate::services::clipboard_history::ClipboardStatus::Starting;
+        match crate::services::clipboard_worker::ClipboardWorker::spawn() {
+            Ok(worker) => {
+                self.clipboard_worker = Some(worker);
+                self.clipboard_status =
+                    crate::services::clipboard_history::ClipboardStatus::Starting;
+            }
+            Err(error) => {
+                error!("failed to start the clipboard worker: {error}");
+                self.clipboard_status =
+                    crate::services::clipboard_history::ClipboardStatus::Unavailable(error.into());
+            }
+        }
         self.clipboard_clear_pending = false;
     }
 
@@ -1629,9 +1713,10 @@ impl ShellApp {
                 .send(crate::services::clipboard_worker::ClipboardWorkerCommand::Clear)
             {
                 Ok(()) => self.clipboard_clear_pending = true,
-                Err(error) => self
-                    .failure_history
-                    .record("Clear clipboard history", error.to_string()),
+                Err(error) => self.failure_history.record(
+                    "Clear clipboard history",
+                    crate::Error::custom_from_err(error),
+                ),
             }
         }
         if let Some(entity) = &self.clipboard_entity {
@@ -1667,13 +1752,15 @@ impl ShellApp {
                         delta,
                     ))
             {
-                self.failure_history
-                    .record("Adjust screen brightness", error.to_string());
+                self.failure_history.record(
+                    "Adjust screen brightness",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
             self.failure_history.record(
                 "Adjust screen brightness",
-                "the brightness worker is not running",
+                crate::Error::custom("the brightness worker is not running"),
             );
         }
     }
@@ -1754,17 +1841,14 @@ impl ShellApp {
                 // The volume indicator and Diagnostics show this state. The
                 // worker reports it on every poll, so it never reaches the OSD.
                 crate::services::volume_worker::VolumeResult::Unavailable(error) => {
-                    let message = error.to_string();
                     self.device_state.remove_volume("@DEFAULT_AUDIO_SINK@");
-                    self.failure_history
-                        .record("Read or adjust volume", message.clone());
-                    self.volume_error = Some(message);
+                    self.failure_history.record("Read or adjust volume", &error);
+                    self.volume_error = Some(error);
                     cx.notify();
                 }
                 // The backend's own output stays in Diagnostics.
                 crate::services::volume_worker::VolumeResult::AdjustFailed(error) => {
-                    self.failure_history
-                        .record("Read or adjust volume", error.to_string());
+                    self.failure_history.record("Read or adjust volume", &error);
                     self.osd.set("Volume error");
                     cx.notify();
                 }
@@ -1779,11 +1863,13 @@ impl ShellApp {
                 .send(crate::services::volume_worker::VolumeCommand::Adjust(delta))
             {
                 self.failure_history
-                    .record("Adjust volume", error.to_string());
+                    .record("Adjust volume", crate::Error::custom_from_err(error));
             }
         } else {
-            self.failure_history
-                .record("Adjust volume", "the volume worker is not running");
+            self.failure_history.record(
+                "Adjust volume",
+                crate::Error::custom("the volume worker is not running"),
+            );
         }
     }
 
@@ -1797,12 +1883,16 @@ impl ShellApp {
                         player,
                     ))
             {
-                self.failure_history
-                    .record("Control media playback", error.to_string());
+                self.failure_history.record(
+                    "Control media playback",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
-            self.failure_history
-                .record("Control media playback", "the media worker is not running");
+            self.failure_history.record(
+                "Control media playback",
+                crate::Error::custom("the media worker is not running"),
+            );
         }
     }
 
@@ -1917,9 +2007,8 @@ impl ShellApp {
                 match result {
                     Ok(inhibitor) => shell.keep_awake = Some(inhibitor),
                     Err(error) => {
-                        shell
-                            .failure_history
-                            .record("Keep Awake", error.to_string());
+                        let error = crate::Error::from(error);
+                        shell.failure_history.record("Keep Awake", &error);
                         shell.osd.set(format!("Keep Awake failed: {error}"));
                     }
                 }
@@ -1954,9 +2043,7 @@ impl ShellApp {
         match result {
             Ok(()) if from_picker => self.pending_picker_launch = Some(request),
             Ok(()) => {}
-            Err(error) => self
-                .failure_history
-                .record("Launch application", error.to_string()),
+            Err(error) => self.failure_history.record("Launch application", error),
         }
     }
 
@@ -1974,13 +2061,15 @@ impl ShellApp {
                         identity,
                     ))
             {
-                self.failure_history
-                    .record("Activate system tray item", error.to_string());
+                self.failure_history.record(
+                    "Activate system tray item",
+                    crate::Error::custom_from_err(error),
+                );
             }
         } else {
             self.failure_history.record(
                 "Activate system tray item",
-                "the system tray worker is not running",
+                crate::Error::custom("the system tray worker is not running"),
             );
         }
     }
@@ -2053,11 +2142,15 @@ impl ShellApp {
                 FeatureReport::new(
                     "Clipboard history",
                     Availability::Unavailable,
-                    reason.clone(),
+                    reason.to_string(),
                 )
             }
             crate::services::clipboard_history::ClipboardStatus::TransferFailed(reason) => {
-                FeatureReport::new("Clipboard history", Availability::Degraded, reason.clone())
+                FeatureReport::new(
+                    "Clipboard history",
+                    Availability::Degraded,
+                    reason.to_string(),
+                )
             }
         };
         features.push(clipboard);
@@ -2086,9 +2179,11 @@ impl ShellApp {
                 Availability::Ready,
                 format!("{tracked} tracked, {unread} unread"),
             ),
-            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
-                FeatureReport::new("Notifications", Availability::Unavailable, reason)
-            }
+            crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => FeatureReport::new(
+                "Notifications",
+                Availability::Unavailable,
+                reason.to_string(),
+            ),
         };
         features.push(notification_feature);
 
@@ -2106,7 +2201,7 @@ impl ShellApp {
                     format!("{visible_trays} visible items"),
                 ),
                 crate::services::diagnostics::RuntimeStatus::Unavailable(reason) => {
-                    FeatureReport::new("System tray", Availability::Unavailable, reason.clone())
+                    FeatureReport::new("System tray", Availability::Unavailable, reason.to_string())
                 }
             };
             features.push(tray_feature);
@@ -2174,7 +2269,7 @@ impl ShellApp {
                 features.push(FeatureReport::new(
                     "Volume",
                     Availability::Unavailable,
-                    error.clone(),
+                    error.to_string(),
                 ));
             } else {
                 features.push(FeatureReport::new(
@@ -2310,8 +2405,7 @@ impl ShellApp {
         match self.shell_config_runtime.apply(config) {
             Ok(generation) => Ok(generation),
             Err(error) => {
-                self.failure_history
-                    .record("Apply shell settings", error.to_string());
+                self.failure_history.record("Apply shell settings", &error);
                 Err(error)
             }
         }
@@ -2560,9 +2654,10 @@ impl ShellApp {
         {
             match self.session.set_wallpaper_border(session, accent) {
                 Ok(()) => self.wallpaper_border_queued = true,
-                Err(error) => self
-                    .failure_history
-                    .record("Apply wallpaper border", error.to_string()),
+                Err(error) => self.failure_history.record(
+                    "Apply wallpaper border",
+                    crate::Error::custom_from_err(error),
+                ),
             };
         }
     }
@@ -2605,7 +2700,7 @@ impl ShellApp {
             }
             Err(error) => {
                 self.failure_history
-                    .record("Apply wallpaper slideshow", error.to_string());
+                    .record("Apply wallpaper slideshow", &error);
                 Err(error)
             }
         }
@@ -2831,7 +2926,7 @@ impl ShellApp {
                     .await;
                 let terminal = statuses.try_iter().find_map(|status| match status {
                     CaptureStatus::Error(reason) | CaptureStatus::Unavailable { reason } => {
-                        Some(reason)
+                        Some(reason.to_string())
                     }
                     CaptureStatus::SourceClosed => Some("The window closed".into()),
                     _ => None,
@@ -2919,7 +3014,7 @@ impl ShellApp {
         let Some(runtime_session) = self.availability.command_session() else {
             self.coordinator.record_failure(
                 Action::FocusWorkspace(id),
-                "the compositor snapshot is not live",
+                crate::Error::custom("the compositor snapshot is not live"),
             );
             self.record_last_coordinator_failure();
             return false;
@@ -2942,7 +3037,7 @@ impl ShellApp {
                 self.coordinator.apply_result(ActionResult::Failed {
                     action: request.id,
                     generation: request.generation,
-                    message: error.to_string(),
+                    message: crate::Error::custom_from_err(error).into(),
                 });
                 self.record_last_coordinator_failure();
                 false
@@ -3123,13 +3218,12 @@ impl ShellApp {
                 // Keep the last visible snapshot, but mark it stale and stop
                 // accepting commands until a new snapshot arrives.
                 self.status = ConnectionStatus::Unavailable { reason, retrying };
-                let failed_requests = self
-                    .coordinator
-                    .fail_pending("the compositor connection ended");
+                let connection_ended = crate::Error::custom("the compositor connection ended");
+                let failed_requests = self.coordinator.fail_pending(&connection_ended);
                 for request in failed_requests {
                     self.failure_history.record(
                         crate::services::diagnostics::action_label(&request.action),
-                        "the compositor connection ended",
+                        &connection_ended,
                     );
                 }
                 self.monitor_refresh_in_flight = false;
@@ -3169,7 +3263,7 @@ impl ShellApp {
                     Err(failure) => ActionResult::Failed {
                         action,
                         generation,
-                        message: failure.to_string(),
+                        message: failure,
                     },
                 };
                 let applied = self.coordinator.apply_result(outcome);
@@ -3215,7 +3309,7 @@ impl ShellApp {
                         }
                         Err(error) => {
                             self.failure_history
-                                .record("Refresh compositor outputs", error.to_string());
+                                .record("Refresh compositor outputs", error.clone());
                             warn!("failed to refresh compositor monitors: {error}");
                         }
                     }
@@ -3246,8 +3340,10 @@ impl ShellApp {
         self.monitor_refresh_in_flight = true;
         if let Err(error) = self.session.refresh_monitors(runtime_session) {
             self.monitor_refresh_in_flight = false;
-            self.failure_history
-                .record("Refresh compositor outputs", error.to_string());
+            self.failure_history.record(
+                "Refresh compositor outputs",
+                crate::Error::custom_from_err(error),
+            );
             warn!("failed to queue a compositor monitor refresh: {error}");
         }
     }
@@ -3975,7 +4071,14 @@ pub fn open_shell(
                 std::process::exit(1);
             }
         };
-        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup, session)));
+        let runtimes = match StartupRuntimes::start(&startup) {
+            Ok(runtimes) => runtimes,
+            Err(error) => {
+                error!("failed to start the shell runtimes: {error}");
+                std::process::exit(1);
+            }
+        };
+        let shell = cx.update(|cx| cx.new(|cx| ShellApp::new(cx, startup, session, runtimes)));
         while let Ok((command, reply)) = commands.recv().await {
             shell.update(cx, |shell, cx| {
                 shell.dispatch_command_request(&command, reply, cx);
@@ -4013,9 +4116,16 @@ pub fn open_smoke_window(cx: &mut App, seconds: u64) {
                 std::process::exit(1);
             }
         };
+        let runtimes = match StartupRuntimes::start(&startup) {
+            Ok(runtimes) => runtimes,
+            Err(error) => {
+                eprintln!("failed to start the shell runtimes: {error}");
+                std::process::exit(1);
+            }
+        };
         cx.update(|cx| {
             if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| {
-                cx.new(|cx| ShellApp::new(cx, startup, session))
+                cx.new(|cx| ShellApp::new(cx, startup, session, runtimes))
             }) {
                 eprintln!("failed to open rshell window: {error:#}");
                 std::process::exit(1);
@@ -4260,7 +4370,7 @@ impl Render for DiagnosticsView {
                             div()
                                 .text_color(accent)
                                 .text_size(px(11.0))
-                                .child(failure.message.clone()),
+                                .child(failure.message.to_string()),
                         ),
                 );
             }
@@ -4577,8 +4687,7 @@ impl Render for ClipboardHistoryView {
                 div().text_color(secondary).text_size(px(11.0)).child(
                     status
                         .detail()
-                        .unwrap_or("Stored only in memory")
-                        .to_owned(),
+                        .map_or_else(|| "Stored only in memory".to_owned(), ToString::to_string),
                 ),
             )
             .child(list)
