@@ -35,14 +35,15 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[glass]` | `tint`, `opacity`, `utility_tint`, `utility_opacity`, `hairline`, `rim = { light, dark }`, `edge = { light, dark }` |
 | `[paper]` | `edge`, `shadow` |
 | `[frost]` | `tint`, `menu_opacity`, `popover_opacity`, `see_through_opacity`, `rim = { light, dark }`, `shadow`, `nub = { width, height }` |
-| `[dark_frost]` | `tint`, `opacity`, `rim = { light, dark }` |
+| `[dark_frost]` | `tint`, `opacity`, `rim = { light, dark }`: the tooltip's material. Its opacity rises until `colors.ink_inverse` reads over the lightest backdrop |
 | `[osd]` | `height`, `gap`, `padding`, `icon_gap`, `max_width`: the OSD pill under the bar. Its radius is half its height, and `max_width` is at least `height` |
+| `[tooltip]` | `height`, `gap`, `padding`, `max_width`: the tooltip next to its control. Its radius is `radii.chip`, so `height` is at least twice that, and `max_width` is at least `height` |
 | `[droplet]` | `body`, `underlay`, `gradient = { top, bottom }`, `hover_gradient = { top, bottom }`, `wash`, `tone_wash`, `hover_wash_scale`, `sheen = { inset, opacity, hover }`, `glint = { x, y, opacity, rotation, hover_scale }`, `caustic = { offset, width, opacity }`, `rim_light = { width, top, bottom, hairline }`, `refraction = { inset, opacity }`, `shadow`, `pressed = { width, height, wash_scale, glint_x, glint_y, shadow }`, `disabled`, `sizes = { large, medium, small, pill_min_width }`, `label = { size, icon, gap, spinner, spinner_stroke }` |
 | `[fallback]` | `glass`, `utility`, `frost`, `edge`: the solid fills for reduced transparency and high contrast |
 | `[radii]` | `chip`, `button`, `field`, `group`, `container`, `minimum` |
 | `[spacing]` | `scale` (eight growing steps), `panel_padding` |
 | `[controls]` | `target` (the least height of a target, 28 or more), `selection = { tint, opacity, border }` (the hug of a selected row or tab, and the accent's opacity in its border), `focus = { width, gap, opacity }` (the keyboard focus ring), `toggle = { width, height, inset, off }` (the pill track, the knob's gap to its edge, and the track's colour while off), `segmented = { padding }` |
-| `[motion]` | `micro`, `small`, `medium`, `large`, `hero`, `reduced`, `ease_in_out`, `ease_out`, `overshoot`, `overshoot_soft`, `press_spring`, `tooltip_delay`, `popover = { open, close, seed, trigger_spring, page_blob_opacity, page_fade_end }`, `drag = { slide, settle, spring }`, `dock = { reveal_delay, hide_delay, enter_timeout }`, `marquee = { pause, speed }` |
+| `[motion]` | `micro`, `small`, `medium`, `large`, `hero`, `reduced`, `ease_in_out`, `ease_out`, `overshoot`, `overshoot_soft`, `press_spring`, `tooltip_delay`, `tooltip = { fade, rise }` (`rise` is at most `tooltip.gap`), `popover = { open, close, seed, trigger_spring, page_blob_opacity, page_fade_end }`, `drag = { slide, settle, spring }`, `dock = { reveal_delay, hide_delay, enter_timeout }`, `marquee = { pause, speed }` |
 | `[contrast]` | `darkest`, `lightest`: the range of colours assumed behind a translucent surface where rshell cannot know them. `measure_wallpaper`: a switch, on unless set to `false`, that checks a surface with only the wallpaper behind it against the wallpaper's colours instead |
 
 A `shadow` is `{ key = { sigma, y, color }, contact = { sigma, y, color } }`, and the pressed droplet's `shadow` is one `{ sigma, y, color }` layer.
@@ -81,6 +82,8 @@ popover = { open = 400 }
 Text keeps its designed colour: `#4B5052` and `#6E7274` on glass, `#2E3436` and `#656769` on frost. Each translucent surface starts at its opacity floor and rises one percent at a time until every ink on it reaches 4.5:1 over the darkest and the lightest colour that can be behind it. Controls are checked resting, hovered, focused, and pressed. With the built-in tokens and the assumed backdrop of black to white, glass rises from 52% to 99% and frost from 54% to 93%. Over wallpaper that rshell has measured, the tint can stop lower, as the next section describes.
 
 With reduced transparency or high contrast on, each surface is its solid fallback instead. If an ink does not read on that fill, the surface's tint is laid over it until the ink reads. Solid glass `#ECEEF2` gets this treatment, because `#6E7274` reads on it at only 4.18:1.
+
+A tooltip is dark frost, `#2E3436` at 90%, with white text, `colors.ink_inverse`. Light text is hardest to read over a light backdrop, and the same rule covers it: at 90% it reads at 9.3:1 over white and 13.6:1 over black, so the built-in tint never rises. With reduced transparency or high contrast on, the tint itself is the solid fill.
 
 The pane of workspace miniatures shown while you drag a window keeps thinner frost, `frost.see_through_opacity` (20%), so the window you drag shows through it. Its labels and window titles sit on frost raised like any other, and the pane turns solid with frost.
 
