@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_macros,
-    reason = "this module is the --layer-shell-test tool and prints what it observes"
-)]
-
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{
@@ -148,6 +143,10 @@ impl LayerShellAdapter {
             .collect()
     }
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     pub fn remove_display(&mut self, display_id: DisplayId) -> Vec<AnyWindowHandle> {
         let mut removed = Vec::new();
         let outputs: Vec<_> = self
@@ -211,6 +210,10 @@ impl LayerShellTestApp {
         Ok(())
     }
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn open_underlay(
         &mut self,
         display: Rc<dyn PlatformDisplay>,
@@ -254,6 +257,10 @@ impl LayerShellTestApp {
         Ok(())
     }
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn reconcile_outputs(&mut self, cx: &mut Context<Self>) {
         let displays = cx.displays();
 
@@ -282,6 +289,10 @@ impl LayerShellTestApp {
         }
     }
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn open_layer_surface(
         &mut self,
         display: Rc<dyn PlatformDisplay>,
@@ -338,6 +349,10 @@ impl LayerShellTestApp {
         Ok(())
     }
 
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn handle_display_event(&mut self, event: DisplayEvent, cx: &mut Context<Self>) {
         eprintln!("rshell layer-shell test: display event={event:?}");
         // GPUI 0.3.11 does not expose compositor connection lifecycle events.
@@ -405,6 +420,10 @@ impl Focusable for UnderlayView {
 }
 
 impl Render for UnderlayView {
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_click = cx.listener(|view, _, _, cx| {
             view.clicks += 1;
@@ -460,6 +479,10 @@ impl LayerSurfaceView {
 }
 
 impl Render for LayerSurfaceView {
+    #[expect(
+        clippy::disallowed_macros,
+        reason = "the --layer-shell-test tool prints what it observes"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
         if self.last_bounds != Some(bounds) {
