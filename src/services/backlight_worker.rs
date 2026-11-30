@@ -40,7 +40,7 @@ impl BacklightWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BacklightCommand>();
         let (res_tx, result_rx) = mpsc::channel::<BacklightResult>();
         std::thread::Builder::new()
-            .name("rshell-backlight".into())
+            .name(crate::services::thread_name::BACKLIGHT.into())
             .spawn(move || {
                 let mut last: Option<crate::services::backlight::BacklightDevice> = None;
                 let mut displays = super::display_brightness::DisplayBrightness::from_env();

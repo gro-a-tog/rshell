@@ -88,7 +88,7 @@ impl TrayWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();
         let (result_tx, result_rx) = mpsc::channel::<TrayResult>();
         std::thread::Builder::new()
-            .name("rshell-tray".into())
+            .name(crate::services::thread_name::TRAY.into())
             .spawn(move || {
                 let notifier = match StatusNotifier::register(&watcher_bus_name) {
                     Ok(notifier) => notifier,

@@ -25,7 +25,7 @@ impl PopupBackdrop {
         let (cancel, wait) = UnixStream::pair()?;
         let (dismiss, events) = async_channel::bounded(1);
         std::thread::Builder::new()
-            .name("rshell-popup-backdrop".to_owned())
+            .name(crate::services::thread_name::POPUP_BACKDROP.to_owned())
             .spawn(move || {
                 if let Err(error) = run(wait, dismiss) {
                     warn!("popup backdrop unavailable: {error}");

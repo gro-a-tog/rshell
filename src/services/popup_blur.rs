@@ -82,7 +82,7 @@ impl PopupBlur {
         let pending = PendingMask::default();
         let worker_pending = pending.clone();
         std::thread::Builder::new()
-            .name("rshell-popup-blur".to_owned())
+            .name(crate::services::thread_name::POPUP_BLUR.to_owned())
             .spawn(move || {
                 if let Err(error) = run(worker, placement, worker_pending) {
                     warn!("popup blur unavailable: {error}");

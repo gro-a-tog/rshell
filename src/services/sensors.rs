@@ -189,7 +189,7 @@ fn hardware(root: &Path) -> (Option<f32>, Option<f32>, Option<u8>) {
 pub fn watch() -> crate::Result<async_channel::Receiver<Sample>> {
     let (tx, rx) = async_channel::bounded(1);
     thread::Builder::new()
-        .name("rshell-sensors".into())
+        .name(crate::services::thread_name::SENSORS.into())
         .spawn(move || {
             let mut counters = Counters::default();
             while tx.send_blocking(counters.sample()).is_ok() {

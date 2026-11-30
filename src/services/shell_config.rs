@@ -346,7 +346,7 @@ impl ShellConfigRuntime {
         let (work_tx, work_rx) = mpsc::channel::<(u64, ShellConfig)>();
         let (result_tx, result_rx) = mpsc::channel::<(u64, ConfigResult)>();
         std::thread::Builder::new()
-            .name("rshell-shell-config".into())
+            .name(crate::services::thread_name::SHELL_CONFIG.into())
             .spawn(move || {
                 while let Ok((generation, config)) = work_rx.recv() {
                     let result = match config.validate() {

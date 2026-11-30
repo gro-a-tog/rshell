@@ -29,7 +29,7 @@ impl BatteryWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BatteryCommand>();
         let (res_tx, result_rx) = mpsc::channel::<BatteryResult>();
         std::thread::Builder::new()
-            .name("rshell-battery".into())
+            .name(crate::services::thread_name::BATTERY.into())
             .spawn(move || {
                 loop {
                     match cmd_rx.recv_timeout(std::time::Duration::from_secs(2)) {

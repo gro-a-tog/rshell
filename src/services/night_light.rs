@@ -124,7 +124,7 @@ fn watch_with(
     let (actions, commands) = mpsc::sync_channel(1);
     let (updates, receiver) = async_channel::unbounded();
     std::thread::Builder::new()
-        .name("rshell-night-light".into())
+        .name(crate::services::thread_name::NIGHT_LIGHT.into())
         .spawn(move || {
             let mut previous = backend.read();
             if updates

@@ -87,7 +87,7 @@ impl ClipboardWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let thread = std::thread::Builder::new()
-            .name("rshell-clipboard".into())
+            .name(crate::services::thread_name::CLIPBOARD.into())
             .spawn(move || {
                 if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
                     let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.into()));

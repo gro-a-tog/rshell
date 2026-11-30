@@ -286,7 +286,7 @@ impl Session {
             let stop = Arc::clone(&session.stop);
             let current_session = Arc::clone(&current_session);
             thread::Builder::new()
-                .name("rshell-hyprland-events".to_owned())
+                .name(crate::services::thread_name::HYPRLAND_EVENTS.to_owned())
                 .spawn(move || event_worker(config, update_tx, stop, current_session))?;
         }
 
@@ -297,7 +297,7 @@ impl Session {
             let current_session = Arc::clone(&current_session);
             let dispatch_syntax = Arc::clone(&dispatch_syntax);
             thread::Builder::new()
-                .name("rshell-hyprland-commands".to_owned())
+                .name(crate::services::thread_name::HYPRLAND_COMMANDS.to_owned())
                 .spawn(move || {
                     command_worker(
                         config,

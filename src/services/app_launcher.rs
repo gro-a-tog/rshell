@@ -321,7 +321,7 @@ impl LauncherWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
         std::thread::Builder::new()
-            .name("rshell-launcher".into())
+            .name(crate::services::thread_name::LAUNCHER.into())
             .spawn(move || {
                 let refresh = CatalogRefresh::new(desktop_entry::application_dirs());
                 let catalog = AppCatalog::discover();
@@ -349,7 +349,7 @@ impl LauncherWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<LauncherCommand>();
         let (result_tx, result_rx) = mpsc::channel::<LauncherResult>();
         std::thread::Builder::new()
-            .name("rshell-launcher".into())
+            .name(crate::services::thread_name::LAUNCHER.into())
             .spawn(move || {
                 let _ = result_tx.send(LauncherResult::Catalog(catalog.clone()));
                 run_worker(catalog, backend, cmd_rx, result_tx, None);

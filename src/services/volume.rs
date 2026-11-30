@@ -49,8 +49,14 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let out_handle = read_to_end_on_thread("rshell-child-stdout", child.stdout.take());
-    let err_handle = read_to_end_on_thread("rshell-child-stderr", child.stderr.take());
+    let out_handle = read_to_end_on_thread(
+        crate::services::thread_name::CHILD_STDOUT,
+        child.stdout.take(),
+    );
+    let err_handle = read_to_end_on_thread(
+        crate::services::thread_name::CHILD_STDERR,
+        child.stderr.take(),
+    );
     let (out_handle, err_handle) = match (out_handle, err_handle) {
         (Ok(out_handle), Ok(err_handle)) => (out_handle, err_handle),
         (Err(error), _) | (_, Err(error)) => {

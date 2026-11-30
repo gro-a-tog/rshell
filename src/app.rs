@@ -669,7 +669,7 @@ impl ShellApp {
                 let status = shell.notification_status.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 let spawned = std::thread::Builder::new()
-                    .name("rshell-notifications".into())
+                    .name(crate::services::thread_name::NOTIFICATIONS.into())
                     .spawn(move || {
                         match crate::services::dbus_notification::NotificationServer::from_coordinator(
                             coord,
