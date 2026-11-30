@@ -18,16 +18,20 @@ use wayland_client::{
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+use super::display_socket::DisplaySocket;
+
 pub struct PopupBackdrop(UnixStream);
 
 impl PopupBackdrop {
-    pub fn start() -> std::io::Result<(Self, async_channel::Receiver<()>)> {
+    /// Put a click target on every output of `display`. The receiver gets a
+    /// message for each press on one.
+    pub fn start(display: DisplaySocket) -> std::io::Result<(Self, async_channel::Receiver<()>)> {
         let (cancel, wait) = UnixStream::pair()?;
         let (dismiss, events) = async_channel::bounded(1);
         std::thread::Builder::new()
             .name(crate::services::thread_name::POPUP_BACKDROP.to_owned())
             .spawn(move || {
-                if let Err(error) = run(wait, dismiss) {
+                if let Err(error) = run(&display, wait, dismiss) {
                     warn!("popup backdrop unavailable: {error}");
                 }
             })?;
@@ -51,8 +55,12 @@ struct Backdrop {
     dismiss: async_channel::Sender<()>,
 }
 
-fn run(cancel: UnixStream, dismiss: async_channel::Sender<()>) -> crate::Result<()> {
-    let connection = Connection::connect_to_env()?;
+fn run(
+    display: &DisplaySocket,
+    cancel: UnixStream,
+    dismiss: async_channel::Sender<()>,
+) -> crate::Result<()> {
+    let connection = display.connect()?;
     let (globals, mut queue) = registry_queue_init::<Backdrop>(&connection)?;
     let qh = queue.handle();
     let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 3..=4, ())?;
