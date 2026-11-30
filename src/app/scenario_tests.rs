@@ -615,6 +615,145 @@ fn test_app_show_wallpaper_result_failed_apply_keeps_shown_image(cx: &mut TestAp
     });
 }
 
+#[gpui_kit::test]
+fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wpctl_out_of_bar(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::services::diagnostics::Availability;
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("volume-unavailable");
+        let shell = create_shell(cx, &config_path);
+        start_volume_worker(
+            cx,
+            &shell,
+            FakeWpctl {
+                failing: &["get-volume", "set-volume"],
+            },
+        )?;
+
+        // -- Exec
+        let volume_unavailable = |shell: &ShellApp| {
+            shell.diagnostics_report().features.iter().any(|feature| {
+                feature.name == "Volume" && feature.availability == Availability::Unavailable
+            })
+        };
+        poll_volume_until(cx, &shell, volume_unavailable)?;
+
+        // -- Check
+        let (osd, volume, report) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            (
+                shell.osd_message().map(str::to_owned),
+                shell.device_state().volumes().next().cloned(),
+                shell.diagnostics_report(),
+            )
+        });
+        assert_eq!(osd, None);
+        assert_eq!(volume, None);
+        let volume_row = report
+            .features
+            .iter()
+            .find(|feature| feature.name == "Volume")
+            .ok_or("Should report volume in Diagnostics")?;
+        assert!(shows_wpctl_stderr(&volume_row.detail), "{volume_row:?}");
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("volume-change-failed");
+        let shell = create_shell(cx, &config_path);
+        start_volume_worker(
+            cx,
+            &shell,
+            FakeWpctl {
+                failing: &["set-volume"],
+            },
+        )?;
+        let volume = |shell: &ShellApp| shell.device_state().volumes().next().map(|v| v.volume);
+        poll_volume_until(cx, &shell, |shell| volume(shell) == Some(50))?;
+
+        // -- Exec
+        cx.update(|cx| shell.update(cx, |shell, _| shell.adjust_volume(5)));
+        poll_volume_until(cx, &shell, |shell| shell.osd_message().is_some())?;
+
+        // -- Check
+        let (osd, volume, report) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            (
+                shell.osd_message().unwrap_or_default().to_owned(),
+                volume(shell),
+                shell.diagnostics_report(),
+            )
+        });
+        assert!(!shows_wpctl_stderr(&osd), "{osd:?}");
+        assert_eq!(volume, Some(50));
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| shows_wpctl_stderr(&failure.message)),
+            "{:?}",
+            report.failures
+        );
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let panel = size(px(520.), px(440.));
+        let window = cx.update(|cx| -> Result<_> {
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui_kit::point(px(240.), px(160.)),
+                    panel,
+                ))),
+                ..Default::default()
+            };
+            let display = cx.primary_display().ok_or("Should have a test display")?;
+            let motion =
+                emerge::Emerge::centered(&mut options, &*display, size(px(1280.), px(720.)))
+                    .without_blur();
+            let window = cx.open_window(options, |_, cx| {
+                cx.new(|_| EmptyPanel {
+                    motion,
+                    tokens: Tokens::built_in(),
+                })
+            })?;
+            Ok(AnyWindowHandle::from(window))
+        })?;
+        let surface_size =
+            |cx: &mut TestAppContext| cx.update_window(window, |_, window, _| window.bounds().size);
+        assert_eq!(surface_size(cx)?, panel);
+
+        // -- Exec
+        // Hyprland configures a layer with the output's whole usable area
+        // when another layer maps before this one's first commit arrives.
+        cx.simulate_window_resize(window, size(px(1280.), px(684.)));
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(surface_size(cx)?, panel);
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.
@@ -657,6 +796,84 @@ fn wait_for_wallpaper_result(
 fn remove_scenario_files(path: &Path) {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("json.tmp"));
+}
+
+/// What `wpctl` prints on stderr when no PipeWire server is running.
+const WPCTL_WITHOUT_PIPEWIRE: &str = "W 17:51:40.851884       mod.rt ../pipewire-1.6.9/src/modules/module-rt.c:975:rtkit_get_bus: Realtime scheduling disabled: insufficient realtime privileges\nCould not connect to PipeWire";
+
+/// A `wpctl` stand-in run through the same bounded runner as the real one.
+///
+/// Reads report 50%. Each command in `failing` exits 1 and prints
+/// `WPCTL_WITHOUT_PIPEWIRE` on stderr instead.
+struct FakeWpctl {
+    failing: &'static [&'static str],
+}
+
+impl crate::services::volume::VolumeBackend for FakeWpctl {
+    fn run(&self, args: &[String]) -> crate::Result<String> {
+        let command = args.first().map(String::as_str).unwrap_or_default();
+        let script = if self.failing.contains(&command) {
+            r#"printf '%s\n' "$1" >&2; exit 1"#
+        } else {
+            "echo 'Volume: 0.50'"
+        };
+        let args = ["-c", script, "wpctl", WPCTL_WITHOUT_PIPEWIRE].map(str::to_owned);
+        crate::services::volume::run_bounded("sh", &args, crate::services::volume::COMMAND_TIMEOUT)
+    }
+}
+
+/// Starts the volume worker the way startup does, against a fake `wpctl`.
+fn start_volume_worker(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    wpctl: FakeWpctl,
+) -> Result<()> {
+    use crate::services::volume_worker::{VolumeCommand, VolumeWorker};
+
+    let worker = VolumeWorker::spawn_with(std::sync::Arc::new(wpctl));
+    worker.cmd_tx.send(VolumeCommand::Read)?;
+    cx.update(|cx| shell.update(cx, |shell, _| shell.volume_worker = Some(worker)));
+    Ok(())
+}
+
+/// Applies volume worker results until `done` holds.
+fn poll_volume_until(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    done: impl Fn(&ShellApp) -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let finished = cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.poll_volume_results(cx);
+                done(shell)
+            })
+        });
+        if finished {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("the volume worker did not publish the expected result".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn shows_wpctl_stderr(text: &str) -> bool {
+    text.contains("rtkit_get_bus") || text.contains("Could not connect to PipeWire")
+}
+
+/// A frost panel window with nothing inside.
+struct EmptyPanel {
+    motion: emerge::Emerge,
+    tokens: Tokens,
+}
+
+impl Render for EmptyPanel {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.motion.panel(window, &self.tokens, gpui_kit::div())
+    }
 }
 
 // endregion: --- Test Support

@@ -12,7 +12,12 @@ pub enum VolumeCommand {
 pub enum VolumeResult {
     Reading(crate::services::volume::VolumeReading),
     Adjusted(crate::services::volume::VolumeReading),
-    Error(String),
+
+    /// Reading the default sink failed, so volume is unavailable.
+    Unavailable(crate::Error),
+
+    /// Setting the volume the user asked for failed.
+    AdjustFailed(crate::Error),
 }
 
 pub struct VolumeWorker {
@@ -41,7 +46,7 @@ impl VolumeWorker {
                             }
                             Err(e) => {
                                 last = None;
-                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
+                                let _ = res_tx.send(VolumeResult::Unavailable(e));
                             }
                         }
                     }
@@ -50,14 +55,15 @@ impl VolumeWorker {
                             match crate::services::volume::read_default_with(&*backend) {
                                 Ok(r) => last = Some(r),
                                 Err(e) => {
-                                    let _ = res_tx.send(VolumeResult::Error(e.to_string()));
+                                    let _ = res_tx.send(VolumeResult::Unavailable(e));
                                     continue;
                                 }
                             }
                         }
                         let Some(base_reading) = last.as_ref() else {
-                            let _ =
-                                res_tx.send(VolumeResult::Error("no current reading".to_owned()));
+                            let _ = res_tx.send(VolumeResult::Unavailable(crate::Error::custom(
+                                "no current reading",
+                            )));
                             continue;
                         };
                         let base = base_reading.volume;
@@ -70,11 +76,11 @@ impl VolumeWorker {
                                 }
                                 Err(e) => {
                                     last = None;
-                                    let _ = res_tx.send(VolumeResult::Error(e.to_string()));
+                                    let _ = res_tx.send(VolumeResult::Unavailable(e));
                                 }
                             },
                             Err(e) => {
-                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
+                                let _ = res_tx.send(VolumeResult::AdjustFailed(e));
                             }
                         }
                     }
@@ -86,7 +92,7 @@ impl VolumeWorker {
                             }
                             Err(e) => {
                                 last = None;
-                                let _ = res_tx.send(VolumeResult::Error(e.to_string()));
+                                let _ = res_tx.send(VolumeResult::Unavailable(e));
                             }
                         }
                     }
@@ -145,7 +151,9 @@ mod tests {
 
         // -- Check
         match recv_result(&worker)? {
-            VolumeResult::Error(message) => assert!(message.contains("write denied")),
+            VolumeResult::AdjustFailed(error) => {
+                assert!(error.to_string().contains("write denied"))
+            }
             other => panic!("expected error, got {other:?}"),
         }
 
@@ -184,7 +192,10 @@ mod tests {
         // -- Exec & Check
         backend.set_available(false);
         worker.cmd_tx.send(VolumeCommand::Read)?;
-        assert!(matches!(recv_result(&worker)?, VolumeResult::Error(_)));
+        assert!(matches!(
+            recv_result(&worker)?,
+            VolumeResult::Unavailable(_)
+        ));
 
         backend.set_available(true);
         worker.cmd_tx.send(VolumeCommand::Read)?;
