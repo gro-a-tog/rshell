@@ -21,9 +21,9 @@
 //! focus ring, and exposes its role and state to assistive technology.
 
 use gpui_kit::{
-    BorderStyle, Bounds, BoxShadow, Corners, Div, ElementId, FontWeight, Hsla, Pixels, Rgba, Role,
-    SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px, quad,
-    transparent_black,
+    AnyWindowHandle, App, BorderStyle, Bounds, BoxShadow, Corners, Div, ElementId, FontWeight,
+    Global, Hsla, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Toggled,
+    WeakFocusHandle, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
 };
 
 use crate::theme::materials::{bar_edge, resolve_style, to_rgba};
@@ -89,6 +89,25 @@ struct RingQuad {
     width: Pixels,
     color: Rgba,
 }
+
+/// What brings the control with keyboard focus into view.
+///
+/// GPUI moves focus without scrolling, and a control knows neither the
+/// container that scrolls it nor its own focus handle. So a scrolling
+/// container names itself here while it paints ([`reveal_focus`]), and the
+/// rings of the focused control, which paint inside it, move its contents.
+#[derive(Default)]
+struct Reveal {
+    /// The scrolling container whose contents are being painted, and its
+    /// window.
+    container: Option<(AnyWindowHandle, ScrollHandle)>,
+
+    /// The focus that was last brought into view. A control is revealed
+    /// once, when the keyboard reaches it, so the page scrolls freely after.
+    revealed: Option<WeakFocusHandle>,
+}
+
+impl Global for Reveal {}
 
 /// A toggle's resolved look.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,6 +235,28 @@ pub fn focus_room(shape: FocusShape, tokens: &Tokens) -> f32 {
 pub fn ring_room<E: Styled>(container: E, shape: FocusShape, tokens: &Tokens) -> E {
     let room = px(focus_room(shape, tokens));
     container.m(-room).p(room)
+}
+
+/// Make `container`, which scrolls, bring a control into view when the
+/// keyboard reaches it. `scroll` is the handle the view keeps for the
+/// container.
+///
+/// Call it before the container's children are added: the element that
+/// names the container must paint before them. It becomes the container's
+/// first child, so the children's indexes in `scroll` start at 1.
+pub fn reveal_focus(container: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+    let handle = scroll.clone();
+    container.track_scroll(scroll).child(
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                cx.default_global::<Reveal>().container =
+                    Some((window.window_handle(), handle.clone()));
+            },
+        )
+        .absolute()
+        .size_0(),
+    )
 }
 
 /// Pure resolution of a toggle's track and knob.
@@ -537,7 +578,9 @@ fn ring_quads(canvas: Bounds<Pixels>, radius: f32, rings: &[Ring]) -> Vec<RingQu
 }
 
 /// The element that draws `rings` around its parent, a control with a 1 px
-/// edge and corners of `radius`, in the frames where `shown` holds.
+/// edge and corners of `radius`, in the frames where `shown` holds. Those
+/// are the frames in which its control has the keyboard, so it also brings
+/// the control into view.
 fn rings(
     rings: Vec<Ring>,
     radius: f32,
@@ -547,10 +590,11 @@ fn rings(
     let outset = px(-(reach(&rings) + EDGE));
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, _| {
+        move |bounds, (), window, cx| {
             if !shown(window) {
                 return;
             }
+            reveal(bounds, window, cx);
             for ring in ring_quads(bounds, radius, &rings) {
                 window.paint_quad(quad(
                     ring.bounds,
@@ -568,6 +612,64 @@ fn rings(
     .bottom(outset)
     .left(outset)
     .right(outset)
+}
+
+/// Scroll the container that is being painted so that `target`, the focused
+/// control with its rings, is inside it. It acts once for each control the
+/// keyboard reaches, and only on a control that the container holds.
+fn reveal(target: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let focused = window.focused(cx).map(|handle| handle.downgrade());
+    let reveal = cx.default_global::<Reveal>();
+    if reveal.revealed == focused {
+        return;
+    }
+    reveal.revealed = focused;
+    let Some((owner, scroll)) = reveal.container.clone() else {
+        return;
+    };
+    let viewport = scroll.bounds();
+    // What the container holds is clipped to it. A control painted after
+    // the container, beside it, is not.
+    let clip = window.content_mask().bounds;
+    let slack = px(0.5);
+    let held = owner == window.window_handle()
+        && clip.left() >= viewport.left() - slack
+        && clip.right() <= viewport.right() + slack
+        && clip.top() >= viewport.top() - slack
+        && clip.bottom() <= viewport.bottom() + slack;
+    if !held {
+        return;
+    }
+    let Some(shift) = scroll_shift(
+        f32::from(target.top()),
+        f32::from(target.bottom()),
+        f32::from(viewport.top()),
+        f32::from(viewport.bottom()),
+    ) else {
+        return;
+    };
+    let offset = scroll.offset();
+    let y = (offset.y + px(shift)).clamp(-scroll.max_offset().y, px(0.));
+    if y != offset.y {
+        scroll.set_offset(point(offset.x, y));
+        // The contents were placed before this ran, so the move shows in the
+        // next frame.
+        window.defer(cx, |window, _| window.refresh());
+    }
+}
+
+/// How far a scrolling container moves its contents, in px, to bring the
+/// span from `top` to `bottom` inside its view from `view_top` to
+/// `view_bottom`. Positive moves them down. `None` when the span is inside.
+/// A span taller than the view is placed at its top.
+fn scroll_shift(top: f32, bottom: f32, view_top: f32, view_bottom: f32) -> Option<f32> {
+    if top >= view_top && bottom <= view_bottom {
+        None
+    } else if top < view_top || bottom - top > view_bottom - view_top {
+        Some(view_top - top)
+    } else {
+        Some(view_bottom - bottom)
+    }
 }
 
 /// The droplet's contact shadow, the tight one that seats a knob or a mini
@@ -751,6 +853,21 @@ mod tests {
         };
         assert_eq!(quad.radius, px(14.));
         assert_eq!(quad.bounds, control.dilate(px(5.)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_controls_scroll_shift_brings_a_hidden_span_into_view() -> Result<()> {
+        // -- Exec & Check
+        // Inside the view: nothing moves.
+        assert_eq!(scroll_shift(110., 140., 100., 300.), None);
+        // Below it: the contents move up until the span's bottom is in.
+        assert_eq!(scroll_shift(290., 330., 100., 300.), Some(-30.));
+        // Above it: they move down until its top is in.
+        assert_eq!(scroll_shift(80., 120., 100., 300.), Some(20.));
+        // Taller than the view: its top is what shows.
+        assert_eq!(scroll_shift(150., 400., 100., 300.), Some(-50.));
 
         Ok(())
     }

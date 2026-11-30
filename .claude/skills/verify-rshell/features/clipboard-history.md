@@ -41,5 +41,6 @@ Preconditions:
 - The history holds what was copied while it was on. Entries copied before `Apply Shell` are not listed.
 - Copying an entry moves it to the top of the list. The ring stays on the same row, which then holds another entry.
 - The focus ring shows only after a key press. A click on an entry copies it and draws no ring.
+- Up and Down give the selected entry the keyboard, so the ring moves with the selection. A list longer than its panel scrolls to the entry that takes the keyboard.
 - Opened from the bar, the system menu sits 4 pixels lower than when `rshell settings` opened it, so add 4 to each y.
 - `wl-copy` keeps a process alive to serve the selection. Cleanup stops it, because it inherits the run marker.

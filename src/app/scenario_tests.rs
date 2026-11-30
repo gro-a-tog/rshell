@@ -3230,6 +3230,142 @@ fn test_app_toggle_overview_tab_reaches_the_last_window_and_enter_activates_it(
 }
 
 #[gpui_kit::test]
+fn test_app_toggle_settings_tab_scrolls_the_control_it_reaches_into_view(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-tab-scroll");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        // The page's viewport and how far its contents are scrolled.
+        let page = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                let scroll = &panel.read(cx).scroll;
+                (scroll.bounds(), scroll.offset().y)
+            })
+        };
+        let last = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.debug_bounds("apply-slideshow")
+                .ok_or("Should draw Apply Slideshow")
+        };
+        // The Wallpaper page is taller than the panel, so its last control
+        // starts below the fold.
+        menu.run_until_parked();
+        let (viewport, offset) = page(&mut menu);
+        assert_eq!(offset, px(0.));
+        assert!(last(&mut menu)?.bottom() > viewport.bottom());
+        assert_eq!(menu.read(|cx| panel.read(cx).status.clone()), None);
+
+        // -- Exec
+        // Two buttons in the title bar, four tabs, and eleven controls on
+        // the page: the last is Apply Slideshow.
+        for _ in 0..17 {
+            press_key(&mut menu, "tab");
+        }
+
+        // -- Check
+        // The page scrolled, and the control and its rings are inside it.
+        let (viewport, offset) = page(&mut menu);
+        let shown = last(&mut menu)?;
+        let tokens = menu.read(|cx| shell.read(cx).tokens().clone());
+        let rings = px(controls::focus_room(controls::FocusShape::Droplet, &tokens));
+        assert!(offset < px(0.));
+        assert!(shown.top() >= viewport.top());
+        assert!(shown.bottom() + rings <= viewport.bottom() + px(1.));
+        // It is the control that has the keyboard: Space applies the
+        // slideshow.
+        press_key(&mut menu, "space");
+        assert!(menu.read(|cx| panel.read(cx).status.is_some()));
+
+        // Shift+Tab back to the page's first control scrolls it into view
+        // again, and the last control leaves.
+        let first = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.debug_bounds("fit-fill")
+                .ok_or("Should draw the Fill segment")
+        };
+        assert!(first(&mut menu)?.top() < viewport.top());
+        for _ in 0..10 {
+            press_key(&mut menu, "shift-tab");
+        }
+        let (viewport, back) = page(&mut menu);
+        let shown = first(&mut menu)?;
+        assert!(back > offset);
+        assert!(shown.top() >= viewport.top() && shown.bottom() <= viewport.bottom());
+        assert!(last(&mut menu)?.bottom() > viewport.bottom());
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_clipboard_history_tab_and_arrows_scroll_the_entry_into_view(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-scroll");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                for entry in 0..24 {
+                    shell.clipboard_history.insert(format!("entry {entry}"));
+                }
+                shell.toggle_clipboard_history(None, cx);
+            })
+        });
+        cx.run_until_parked();
+        let (handle, page) = cx.read(|cx| {
+            let shell = shell.read(cx);
+            (shell.clipboard_window, shell.clipboard_entity.clone())
+        });
+        let handle = handle.ok_or("Should open the clipboard history window")?;
+        let page = page.ok_or("Should hold the clipboard history page")?;
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        let viewport =
+            |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| page.read(cx).scroll.bounds());
+        let inside = |cx: &mut gpui_kit::VisualTestContext, entry: &'static str| -> Result<bool> {
+            let bounds = cx
+                .debug_bounds(entry)
+                .ok_or_else(|| format!("Should draw {entry}"))?;
+            let viewport = viewport(cx);
+            Ok(bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom())
+        };
+        // The list is longer than its panel.
+        window.run_until_parked();
+        assert!(inside(&mut window, "clipboard-entry-0")?);
+        assert!(!inside(&mut window, "clipboard-entry-23")?);
+
+        // -- Exec & Check
+        // Tab walks down the entries, and the list follows.
+        for _ in 0..24 {
+            press_key(&mut window, "tab");
+        }
+        assert_eq!(
+            window.update(|window, cx| page.read(cx).rows.focused(window)),
+            Some(23)
+        );
+        assert!(inside(&mut window, "clipboard-entry-23")?);
+        assert!(!inside(&mut window, "clipboard-entry-0")?);
+
+        // Down wraps to the first entry, and the list follows it back.
+        press_key(&mut window, "down");
+        assert_eq!(window.read(|cx| page.read(cx).selected_index), 0);
+        assert!(inside(&mut window, "clipboard-entry-0")?);
+
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_clipboard_history(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_toggle_settings_focused_droplet_draws_two_rings_and_other_controls_one(
     cx: &mut TestAppContext,
 ) {

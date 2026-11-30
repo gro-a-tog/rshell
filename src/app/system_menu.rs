@@ -582,7 +582,20 @@ pub(super) struct SystemMenu {
     confirm_logout: bool,
     motion: emerge::Emerge,
     page_motion: emerge::Emerge,
+
+    /// Where each of the menu's own scrolling pages is scrolled to.
+    scrolls: Scrolls,
     _observe_shell: Subscription,
+}
+
+/// The scroll handles of the menu's own pages. Each page brings the control
+/// that takes the keyboard into view.
+#[derive(Default)]
+struct Scrolls {
+    home: gpui_kit::ScrollHandle,
+    quick_controls: gpui_kit::ScrollHandle,
+    notifications: gpui_kit::ScrollHandle,
+    tray_menu: gpui_kit::ScrollHandle,
 }
 
 impl emerge::EmergeView for SystemMenu {
@@ -617,6 +630,7 @@ impl SystemMenu {
             confirm_logout: false,
             motion,
             page_motion: emerge::Emerge::settled(),
+            scrolls: Scrolls::default(),
             _observe_shell: observe_shell,
         };
         if entry == MenuEntry::Settings {
@@ -809,8 +823,10 @@ impl SystemMenu {
             .flex_col()
             .gap_2();
         // A scrolling list clips its rows, so it keeps a focus ring's room
-        // around them.
-        let mut list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        // around them, and it brings the row that takes the keyboard into
+        // view.
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.quick_controls);
         if let Some(state) = &self.quick_controls {
             let pending = self.quick_pending;
             for (id, label, enabled) in [
@@ -1013,7 +1029,8 @@ impl SystemMenu {
             .flex()
             .flex_col()
             .gap_2();
-        let mut list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.notifications);
         if entries.is_empty() {
             list = list.child(div().p_3().text_color(secondary).child("No notifications"));
         }
@@ -1261,7 +1278,8 @@ impl SystemMenu {
             .flex()
             .flex_col()
             .gap_1();
-        let mut list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens).child(
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, tokens);
+        let mut list = controls::reveal_focus(list, &self.scrolls.tray_menu).child(
             materials::control("tray-menu-back", tokens, ControlState::Resting)
                 .child(icon(IconName::ArrowLeft, ink))
                 .child("Back")
@@ -1721,38 +1739,37 @@ impl Render for SystemMenu {
                     .flex_col()
                     .gap_3();
                 let controls_page =
-                    controls::ring_room(controls_page, controls::FocusShape::Rectangle, &tokens)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_color(secondary)
-                                .child(icon(IconName::Calendar, secondary))
-                                .children(
-                                    self.shell
-                                        .read(cx)
-                                        .date(crate::services::shell_config::DateDisplay::Long),
-                                ),
-                        )
-                        .children(show_volume.then(|| self.row(Control::Volume, None, &tokens, cx)))
-                        .children(
-                            outputs
-                                .iter()
-                                .map(|output| {
-                                    self.row(Control::Brightness, Some(output), &tokens, cx)
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                        .children(self.system_status(&tokens, cx))
-                        .child(self.network_status(&tokens, cx))
-                        .child(self.shortcuts_and_tray(&tokens, cx))
-                        .children((show_volume || !outputs.is_empty()).then(|| {
-                            div()
-                                .text_color(secondary)
-                                .text_size(px(12.))
-                                .child("Scroll over a control to adjust it")
-                        }));
+                    controls::ring_room(controls_page, controls::FocusShape::Rectangle, &tokens);
+                let controls_page = controls::reveal_focus(controls_page, &self.scrolls.home)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_color(secondary)
+                            .child(icon(IconName::Calendar, secondary))
+                            .children(
+                                self.shell
+                                    .read(cx)
+                                    .date(crate::services::shell_config::DateDisplay::Long),
+                            ),
+                    )
+                    .children(show_volume.then(|| self.row(Control::Volume, None, &tokens, cx)))
+                    .children(
+                        outputs
+                            .iter()
+                            .map(|output| self.row(Control::Brightness, Some(output), &tokens, cx))
+                            .collect::<Vec<_>>(),
+                    )
+                    .children(self.system_status(&tokens, cx))
+                    .child(self.network_status(&tokens, cx))
+                    .child(self.shortcuts_and_tray(&tokens, cx))
+                    .children((show_volume || !outputs.is_empty()).then(|| {
+                        div()
+                            .text_color(secondary)
+                            .text_size(px(12.))
+                            .child("Scroll over a control to adjust it")
+                    }));
                 menu.child(controls_page)
             });
         let page_size = self.motion.content_size(window.viewport_size());

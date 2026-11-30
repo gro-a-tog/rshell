@@ -65,6 +65,10 @@ pub(super) struct SettingsPanel {
 
     /// The Default Apps page, which owns its own state and worker.
     pub(super) default_apps: Entity<DefaultAppsPage>,
+
+    /// Where the page is scrolled to. The page brings the control that
+    /// takes the keyboard into view.
+    pub(super) scroll: gpui_kit::ScrollHandle,
 }
 
 impl SettingsPanel {
@@ -154,6 +158,7 @@ impl SettingsPanel {
             pending_browse_path: None,
             pending_bar_output: None,
             default_apps,
+            scroll: gpui_kit::ScrollHandle::new(),
             page: SettingsPage::Wallpaper,
         }
     }
@@ -421,15 +426,18 @@ impl Render for SettingsPanel {
                     )),
             )
             .child(
-                div()
-                    .id("settings-body")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .mx(-rings)
-                    .mt(-rings)
-                    .p(rings)
-                    .overflow_y_scroll()
-                    .child(body),
+                controls::reveal_focus(
+                    div()
+                        .id("settings-body")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .mx(-rings)
+                        .mt(-rings)
+                        .p(rings)
+                        .overflow_y_scroll(),
+                    &self.scroll,
+                )
+                .child(body),
             )
             .child(
                 div()
@@ -686,6 +694,7 @@ impl SettingsPanel {
                     .child(text_field(&self.interval_state, tokens, window, cx))
                     .child(
                         materials::primary_control("apply-slideshow", tokens)
+                            .debug_selector(|| "apply-slideshow".to_owned())
                             .self_start()
                             .on_click(on_apply_slideshow)
                             .child("Apply Slideshow"),

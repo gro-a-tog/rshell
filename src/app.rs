@@ -3038,6 +3038,7 @@ impl ShellApp {
                     OverviewPanel {
                         shell: shell_entity.clone(),
                         focus_handle,
+                        scroll: gpui_kit::ScrollHandle::new(),
                         frame: None,
                         motion,
                         preview: preview.clone(),
@@ -3891,6 +3892,10 @@ impl Render for ShellApp {
 pub struct OverviewPanel {
     shell: Entity<ShellApp>,
     focus_handle: FocusHandle,
+
+    /// Where the list is scrolled to. The list brings the control that
+    /// takes the keyboard into view.
+    scroll: gpui_kit::ScrollHandle,
     frame: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     motion: emerge::Emerge,
     preview: Option<WindowId>,
@@ -3915,7 +3920,7 @@ impl OverviewPanel {
             controls::FocusShape::Rectangle,
             tokens,
         ));
-        let mut list = div()
+        let list = div()
             .id("overview-workspaces")
             .size_full()
             .overflow_y_scroll()
@@ -3925,6 +3930,7 @@ impl OverviewPanel {
             .pl(room)
             .py(room)
             .pr_2();
+        let mut list = controls::reveal_focus(list, &self.scroll);
         for workspace in state.workspaces() {
             let id = workspace.id();
             let label = workspace
@@ -4753,7 +4759,8 @@ pub struct ClipboardHistoryView {
     /// The focus handles of the listed entries.
     rows: RowFocus,
 
-    /// Scrolls the entry that takes the keyboard into view.
+    /// Where the list is scrolled to. The list brings the entry that takes
+    /// the keyboard into view.
     scroll: gpui_kit::ScrollHandle,
 
     /// Keeps the keyboard interception alive while the page is shown.
@@ -4825,15 +4832,13 @@ impl ClipboardHistoryView {
         }
     }
 
-    /// Select the entry `delta` entries on. The keyboard goes with the
-    /// selection when an entry has it.
+    /// Select the entry `delta` entries on, and give it the keyboard, which
+    /// brings it into view.
     fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let len = self.shell.read(cx).clipboard_history().len();
         self.selected_index = next_selection_index(self.selected_index, len, delta);
-        self.scroll.scroll_to_item(self.selected_index);
-        if self.rows.focused(window).is_some()
-            && let Some(handle) = self.rows.handles.get(self.selected_index)
-        {
+        self.rows.resize(len, cx);
+        if let Some(handle) = self.rows.handles.get(self.selected_index) {
             handle.focus(window, cx);
         }
     }
@@ -4896,11 +4901,8 @@ impl Render for ClipboardHistoryView {
         self.rows.resize(entries.len(), cx);
         // The entry Tab stops on becomes the selection, so the arrow keys go
         // on from it.
-        if let Some(row) = self.rows.focused(window)
-            && self.selected_index != row
-        {
+        if let Some(row) = self.rows.focused(window) {
             self.selected_index = row;
-            self.scroll.scroll_to_item(row);
         }
         if self.selected_index >= entries.len() {
             self.selected_index = entries.len().saturating_sub(1);
@@ -4911,14 +4913,14 @@ impl Render for ClipboardHistoryView {
         let list = div()
             .id("clipboard-history-list")
             .role(Role::ListBox)
-            .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1();
-        let mut list = controls::ring_room(list, controls::FocusShape::Rectangle, &tokens);
+        let list = controls::ring_room(list, controls::FocusShape::Rectangle, &tokens);
+        let mut list = controls::reveal_focus(list, &self.scroll);
         if !enabled {
             list = list.child(
                 div()
