@@ -1177,10 +1177,10 @@ fn validate_scales(tokens: &Meniscus) -> Result<()> {
         ("osd.height", tokens.osd.height),
         ("osd.max_width", tokens.osd.max_width),
     ])?;
-    // A tooltip's corners fit in its height, and it is at least as wide as
-    // it is tall. §7
+    // A tooltip is at least as wide as it is tall. No rule ties its height
+    // to `radii.chip`: the tooltip draws its corners at half its height
+    // where the chip radius is larger. §7
     ordered([
-        ("radii.chip", tokens.radii.chip * 2.),
         ("tooltip.height", tokens.tooltip.height),
         ("tooltip.max_width", tokens.tooltip.max_width),
     ])?;
@@ -1595,14 +1595,16 @@ mod tests {
         assert_eq!(tokens.dark_frost.opacity, Opacity::from_percent(95));
         // The delay keeps its own key.
         assert_eq!(tokens.motion.tooltip_delay, Duration::from_millis(450));
-        // A tooltip's 8 px corners need 16 px of height.
+        // A tooltip is at least as wide as it is tall.
         assert!(matches!(
-            parse("[tooltip]\nheight = 12\n"),
+            parse("[tooltip]\nheight = 40\nmax_width = 32\n"),
             Err(Error::OutOfOrder {
-                lesser: "radii.chip",
-                greater: "tooltip.height"
+                lesser: "tooltip.height",
+                greater: "tooltip.max_width"
             })
         ));
+        // Its height is free of `radii.chip`, whose corners it clamps.
+        assert_eq!(parse("[tooltip]\nheight = 12\n")?.tooltip.height, 12.);
         // It rises no further than the gap to its trigger's surface.
         assert!(matches!(
             parse("[motion.tooltip]\nrise = 9\n"),
@@ -2068,6 +2070,42 @@ mod tests {
 
         // -- Check
         assert_eq!(tokens?.radii.container, 16.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_load_from_path_every_radius_at_16_loads_as_it_did_at_0_10_1()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // The file obeys every rule 0.10.1 had, so no rule on a key that is
+        // new since then may reject it.
+        let path = temp_path("radii-16");
+        fs::write(
+            &path,
+            "[radii]\nchip = 16\nbutton = 16\nfield = 16\ngroup = 16\ncontainer = 16\n\
+             minimum = 16\n\n[colors]\naccent = \"#2A7AE2\"\n",
+        )?;
+
+        // -- Exec
+        let tokens = load_from_path(&path);
+        let _ = fs::remove_file(&path);
+
+        // -- Check
+        let tokens = tokens?;
+        let radii = tokens.radii;
+        assert_eq!(
+            [
+                radii.chip,
+                radii.button,
+                radii.field,
+                radii.group,
+                radii.container,
+                radii.minimum
+            ],
+            [16.; 6]
+        );
+        assert_eq!(tokens.colors.accent, Color::from_rgb(0x2A, 0x7A, 0xE2));
 
         Ok(())
     }

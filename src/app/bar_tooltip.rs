@@ -503,7 +503,7 @@ impl Render for Tooltip {
         // once the card is in place, because the blur region does not move.
         if presence == 1. && viewport == surface {
             window.set_client_inset(rise);
-            window.set_client_corner_radii(px(tokens.dark_frost.radius).into());
+            window.set_client_corner_radii(px(corner_radius(&tokens)).into());
             window.set_background_appearance(materials::glass_window_background(&tokens));
         } else {
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
@@ -547,7 +547,7 @@ fn card(label: SharedString, tokens: &Tokens, cx: &App) -> Div {
     );
     materials::rimmed(
         tint,
-        tokens.dark_frost.radius,
+        corner_radius(tokens),
         rim,
         div()
             .id("tooltip")
@@ -564,6 +564,16 @@ fn card(label: SharedString, tokens: &Tokens, cx: &App) -> Div {
             .text_color(ink)
             .child(div().min_w(px(0.)).truncate().child(label)),
     )
+}
+
+/// The radius of the card's corners: dark frost's, or half the tooltip's
+/// height where that is less, so the corners always fit. No token rule ties
+/// `radii.chip` to `tooltip.height`.
+fn corner_radius(tokens: &Tokens) -> f32 {
+    tokens
+        .dark_frost
+        .radius
+        .min(tokens.meniscus().tooltip.height / 2.)
 }
 
 /// The card's size for `label`: it hugs its line, is never narrower than it
@@ -711,6 +721,23 @@ mod tests {
         // -- Check
         assert_eq!(left.left(), px(0.));
         assert_eq!(right.right(), px(1280.));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_bar_tooltip_corner_radius_never_exceeds_half_the_height() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut wide_corners = Meniscus::default();
+        wide_corners.radii.chip = 16.;
+
+        // -- Exec & Check
+        // The built-in 8 px chip radius fits the 30 px tooltip.
+        assert_eq!(corner_radius(&Tokens::default()), 8.);
+        // A 16 px chip radius would need 32 px, so the tooltip is a pill.
+        let tokens = Tokens::new(wide_corners, Preferences::default());
+        assert_eq!(tokens.dark_frost.radius, 16.);
+        assert_eq!(corner_radius(&tokens), 15.);
 
         Ok(())
     }
