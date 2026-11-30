@@ -9,10 +9,10 @@
 //!
 //! The set holds the token tables of sections 2 to 6. It leaves out three
 //! kinds of value on purpose: the glass and frost blur and saturation, which
-//! belong to the compositor (Hyprland's `decoration:blur`); the notebook tab
-//! and the anchored-popover nub, which belong to components rshell does not
-//! draw yet; and the motion studies of section 6.3, which are choreography
-//! for the motion sheet rather than tokens.
+//! belong to the compositor (Hyprland's `decoration:blur`); the notebook tab,
+//! which belongs to a component rshell does not draw yet; and the motion
+//! studies of section 6.3, which are choreography for the motion sheet
+//! rather than tokens.
 
 use crate::theme::color::{Color, Opacity};
 use crate::theme::contrast::Backdrop;
@@ -180,6 +180,20 @@ pub struct Frost {
 
     /// σ 16, y +12, black 20%, plus σ 3, y +2, black 16%.
     pub shadow: Shadow,
+
+    /// Anchoring: the 22×9 nub of a popover opened from a control on an edge.
+    pub nub: Nub,
+}
+
+/// The nub that points from an anchored popover at its control. *(rcodE)* §2.3
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct Nub {
+    /// The width along the popover's edge in px, 22.
+    pub width: f32,
+
+    /// How far the nub stands out of the edge in px, 9.
+    pub height: f32,
 }
 
 /// Dark frost, for tooltips. *(rcodE)* §2.3
@@ -570,6 +584,10 @@ impl Default for Frost {
                     y: 2.,
                     color: black(16),
                 },
+            },
+            nub: Nub {
+                width: 22.,
+                height: 9.,
             },
         }
     }

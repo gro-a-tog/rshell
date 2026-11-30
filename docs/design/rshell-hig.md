@@ -72,7 +72,7 @@ Frost draws the two-stage shadow (σ 16, y +12, black 20%, plus σ 3, y +2, blac
 - **Why.** Without a shadow, the system menu almost vanishes over a bright wallpaper.
 - **Do.** Draw the shadow and both rims on every frost surface.
 - **Don't.** Stand in for them with one 1 px border.
-- **Today.** `src/app/emerge.rs`, `src/app/toast.rs`, and `src/app/dock.rs` draw only a 1 px `materials::bar_edge` border.
+- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) still draw only a 1 px `materials::bar_edge` border, and no paper surface draws its shadow.
 
 ### 1.4 Leave the blur to the compositor
 
@@ -162,7 +162,7 @@ A popover emerges from its trigger and returns into it (study 3). A popover anch
 - **Why.** A thing that appears comes from somewhere (§6.1), and the nub ties a popover to its control (§2.3).
 - **Do.** Emerge from the clock, with the nub over it.
 - **Don't.** Float a card under the bar with nothing tying it to its trigger.
-- **Today.** `src/app/emerge.rs` emerges from the trigger, but nothing draws a nub. `Blob::outline` shows a neck only during the animation.
+- **Today.** `src/app/emerge.rs` emerges from the trigger, and the settled popover carries the nub under the centre of its bar control, or over it when it opens upward from the dock. The nub stays on the straight part of the popover's edge, so it stops 25 px short of a corner. The emerge itself draws a neck in place of the nub, and its blob has no shadow or rims.
 
 ### 3.2 Close frost with Escape or a click outside
 
@@ -570,7 +570,7 @@ The review ranks these lanes, and each assumes the tokens branch. Status on 30 N
 | # | Lane | Status |
 |---|---|---|
 | 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/app/osd.rs` and `src/app/mishap.rs` |
-| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | In progress |
+| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | Done for panels and the notification card. The dock and tooltips wait for lane 9 |
 | 3 | Control vocabulary in `theme::materials`, with `selected` apart from `focused` | In progress |
 | 4 | Type pass: Cantarell, the type scale, sentence case, no instruction text | Waiting for the owner |
 | 5 | System menu as a control centre (mockup M2) | Waiting for the owner |

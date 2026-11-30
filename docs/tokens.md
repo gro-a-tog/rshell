@@ -34,7 +34,7 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[colors]` | `paper`, `paper_tab`, `paper_empty`, `ink`, `ink_2`, `ink_3`, `ink_glass`, `ink_glass_2`, `ink_inverse`, `accent`, `accent_ink`, `selection`, `current_line`, `danger`, `danger_wash`, `success`, `warning`, `terminal`, `terminal_text` |
 | `[glass]` | `tint`, `opacity`, `utility_tint`, `utility_opacity`, `hairline`, `rim = { light, dark }`, `edge = { light, dark }` |
 | `[paper]` | `edge`, `shadow` |
-| `[frost]` | `tint`, `menu_opacity`, `popover_opacity`, `see_through_opacity`, `rim = { light, dark }`, `shadow` |
+| `[frost]` | `tint`, `menu_opacity`, `popover_opacity`, `see_through_opacity`, `rim = { light, dark }`, `shadow`, `nub = { width, height }` |
 | `[dark_frost]` | `tint`, `opacity`, `rim = { light, dark }` |
 | `[osd]` | `height`, `gap`, `padding`, `icon_gap`, `max_width`: the OSD pill under the bar. Its radius is half its height, and `max_width` is at least `height` |
 | `[droplet]` | `body`, `underlay`, `gradient = { top, bottom }`, `hover_gradient = { top, bottom }`, `wash`, `tone_wash`, `hover_wash_scale`, `sheen = { inset, opacity, hover }`, `glint = { x, y, opacity, rotation, hover_scale }`, `caustic = { offset, width, opacity }`, `rim_light = { width, top, bottom, hairline }`, `refraction = { inset, opacity }`, `shadow`, `pressed = { width, height, wash_scale, glint_x, glint_y, shadow }`, `disabled`, `sizes = { large, medium, small, pill_min_width }`, `label = { size, icon, gap, spinner, spinner_stroke }` |
@@ -46,7 +46,9 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 
 A `shadow` is `{ key = { sigma, y, color }, contact = { sigma, y, color } }`, and the pressed droplet's `shadow` is one `{ sigma, y, color }` layer.
 
-Some tokens describe things rshell does not draw yet. These are the droplet's layers other than its body and refraction edge, its sizes and pressed state, dark frost, the paper, frost, and droplet shadows, and palette colours such as `selection` and `terminal`. rshell checks them now, and they take effect when those surfaces are drawn.
+rshell draws `frost.shadow` and `frost.rim` around every frost panel and the notification card: the dark rim line just outside the card's outline and the light one just inside it. A panel that opened from a control on the bar or the dock carries the `frost.nub`, which points at that control and may not be taller than it is wide. Each of these layer surfaces is larger than its card by the room the shadow needs, which is two σ of the key layer on every side, moved down by its `y`. With the built-in σ 16 and y 12 that is 32 px at the sides, 20 px above, and 44 px below. The room takes no pointer input and is not blurred.
+
+Some tokens describe things rshell does not draw yet. These are the droplet's layers other than its body and refraction edge, its sizes and pressed state, dark frost, the paper and droplet shadows, and palette colours such as `selection` and `terminal`. rshell checks them now, and they take effect when those surfaces are drawn.
 
 ### Example
 

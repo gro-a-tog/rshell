@@ -613,7 +613,7 @@ fn test_app_activate_notification_toast_click_focuses_the_matched_sender(cx: &mu
         )?;
 
         // -- Exec
-        click_toast_body(cx, toast);
+        click_toast_body(cx, toast)?;
 
         // -- Check
         assert_eq!(queue.take_window_activations(), ["0x1"]);
@@ -642,7 +642,7 @@ fn test_app_activate_notification_toast_click_hides_an_unmatched_toast(cx: &mut 
         )?;
 
         // -- Exec
-        click_toast_body(cx, toast);
+        click_toast_body(cx, toast)?;
 
         // -- Check
         assert!(queue.take_window_activations().is_empty());
@@ -1270,9 +1270,13 @@ fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Tes
                 ..Default::default()
             };
             let display = cx.primary_display().ok_or("Should have a test display")?;
-            let motion =
-                emerge::Emerge::centered(&mut options, &*display, size(px(1280.), px(720.)))
-                    .without_blur();
+            let motion = emerge::Emerge::centered(
+                &mut options,
+                &*display,
+                size(px(1280.), px(720.)),
+                &Tokens::default(),
+            )
+            .without_blur();
             let window = cx.open_window(options, |_, cx| {
                 cx.new(|_| EmptyPanel {
                     motion,
@@ -1281,9 +1285,12 @@ fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Tes
             })?;
             Ok(AnyWindowHandle::from(window))
         })?;
+        // The surface is the panel with room for its shadow: 32 px at each
+        // side, 20 px above, and 44 px below.
+        let surface = size(px(584.), px(504.));
         let surface_size =
             |cx: &mut TestAppContext| cx.update_window(window, |_, window, _| window.bounds().size);
-        assert_eq!(surface_size(cx)?, panel);
+        assert_eq!(surface_size(cx)?, surface);
 
         // -- Exec
         // Hyprland configures a layer with the output's whole usable area
@@ -1292,7 +1299,165 @@ fn test_app_emerge_panel_configured_larger_shrinks_surface_to_panel(cx: &mut Tes
         cx.run_until_parked();
 
         // -- Check
-        assert_eq!(surface_size(cx)?, panel);
+        assert_eq!(surface_size(cx)?, surface);
+        let region = cx.update_window(window, |view, _, cx| -> Result<_> {
+            let panel = view
+                .downcast::<EmptyPanel>()
+                .map_err(|_| "Should hold the empty panel")?;
+            Ok(panel.read(cx).motion.input_region())
+        })??;
+        assert_eq!(
+            region,
+            Some(Bounds::new(gpui_kit::point(px(32.), px(20.)), panel))
+        );
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_system_menu_from_the_bar_is_a_card_with_a_nub_on_a_surface_with_shadow_room(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-depth");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        // A control toward the right end of a bar on the 1920 px test output.
+        let button = Bounds::new(gpui_kit::point(px(1500.), px(4.)), size(px(32.), px(28.)));
+        let bar = cx.update(|cx| -> Result<_> {
+            let bar = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| BlankPane))?;
+            Ok(AnyWindowHandle::from(bar))
+        })?;
+
+        // -- Exec
+        cx.update_window(bar, |_, window, cx| -> Result<()> {
+            let anchor = emerge::OverlayAnchor::new(button, window, cx, shell.read(cx))
+                .ok_or("Should anchor to the test display")?;
+            shell.update(cx, |shell, cx| shell.toggle_system_menu(Some(anchor), cx));
+            Ok(())
+        })??;
+        cx.run_until_parked();
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+        let menu = handle
+            .downcast::<super::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        let surfaces = cx.read(|cx| cx.windows().len());
+        let measure = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                menu.update(cx, |menu, window, _| {
+                    let motion = emerge::EmergeView::motion(menu);
+                    let card = motion.content_size(window.viewport_size());
+                    let tip = motion
+                        .input_region()
+                        .and_then(|card| motion.shape(card, &Tokens::default()).nub_tip());
+                    (window.bounds(), card, motion.input_region(), tip)
+                })
+            })
+        };
+
+        // -- Check
+        // The card is the menu's 384 px. The surface adds 32 px at each side
+        // and 44 px below for the shadow, and above it the 16 px gutter that
+        // ends at the bar control's edge.
+        let (surface, card, region, tip) = measure(cx)?;
+        assert_eq!(card.width, px(384.));
+        assert_eq!(surface.size, size(px(448.), card.height + px(60.)));
+        assert_eq!(surface.top(), button.bottom());
+        // Only the card takes input.
+        assert_eq!(
+            region,
+            Some(Bounds::new(gpui_kit::point(px(32.), px(16.)), card))
+        );
+        // The nub's tip is under the control's centre.
+        let tip = tip.ok_or("Should carry a nub")?;
+        assert_eq!(surface.left() + px(tip), button.center().x);
+
+        // A page opens on the same surface, which keeps its size.
+        cx.update(|cx| menu.update(cx, |menu, window, cx| menu.open_settings(window, cx)))?;
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), surfaces);
+        assert_eq!(measure(cx)?, (surface, card, region, Some(tip)));
+
+        // A press on the card keeps the menu open. A press in the room for
+        // the shadow closes it, as a press outside the surface does.
+        let mut menu_cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+        menu_cx.simulate_click(
+            gpui_kit::point(px(32. + 6.), px(16. + 6.)),
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| shell.read(cx).system_menu_window),
+            Some(handle)
+        );
+        let mut menu_cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+        menu_cx.simulate_mouse_down(
+            gpui_kit::point(px(10.), surface.size.height - px(10.)),
+            MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).system_menu_window), None);
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_sync_notification_toast_card_keeps_its_size_on_a_surface_with_shadow_room(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("toast-depth");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+
+        // -- Exec
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(NotificationId::new("Editor", 1), "Editor", "Saved", ""),
+        )?;
+
+        // -- Check
+        let (surface, card) = cx.update_window(toast, |view, window, cx| -> Result<_> {
+            let view = view
+                .downcast::<super::toast::ToastView>()
+                .map_err(|_| "Should hold the toast")?;
+            Ok((window.bounds(), view.read(cx).card()))
+        })??;
+        // The card is still 352 by 132, 12 px from the right edge of the
+        // 1920 px output and 8 px under the bar. Its surface adds 32 px on
+        // the left, the 12 px to the output's edge on the right, 20 px
+        // above, and 44 px below, and takes input only on the card.
+        assert_eq!(
+            card,
+            Some(Bounds::new(
+                gpui_kit::point(px(32.), px(20.)),
+                size(px(352.), px(132.))
+            ))
+        );
+        assert_eq!(
+            surface,
+            Bounds::new(
+                gpui_kit::point(
+                    px(1920. - 12. - 352. - 32.),
+                    px(top_bar::BAR_HEIGHT + 8. - 20.)
+                ),
+                size(px(396.), px(196.))
+            )
+        );
+
+        remove_scenario_files(&config_path);
 
         Ok(())
     });
@@ -1723,6 +1888,77 @@ fn test_app_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_
 }
 
 #[gpui_kit::test]
+fn test_app_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its_shadow_room(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("backdrop-card");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity.frost);
+        // The launcher's 520x440 card at 380,140, on a surface with 32 px at
+        // each side, 20 px above, and 44 px below for its shadow.
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell
+                    .backdrops
+                    .set_card_inset(LAUNCHER_NAMESPACE, [20, 32, 44, 32]);
+            })
+        });
+        let report = |cx: &mut TestAppContext, window: Area| {
+            let layout = SurfaceLayout {
+                outputs: vec![OutputSurfaces {
+                    name: "TEST-1".to_owned(),
+                    size: [1280, 720],
+                    windows: vec![window],
+                    layers: vec![
+                        (
+                            backdrop::WALLPAPER_NAMESPACE.to_owned(),
+                            Area::new(0, 0, 1280, 720),
+                        ),
+                        (LAUNCHER_NAMESPACE.to_owned(), Area::new(348, 120, 584, 504)),
+                    ],
+                }],
+                blur: Blur::Off,
+            };
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.handle_update(
+                        SessionUpdate::SurfaceLayout {
+                            layout: Some(layout),
+                        },
+                        cx,
+                    );
+                });
+            });
+        };
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+
+        // -- Exec & Check
+        // A window under the shadow at the card's left is not behind its text.
+        report(cx, Area::new(340, 300, 30, 60));
+        let beside = settled_tokens(cx, &shell, LAUNCHER_NAMESPACE)?
+            .opacity
+            .frost;
+        assert!(beside < assumed);
+        // A window under the card is.
+        report(cx, Area::new(400, 300, 100, 100));
+        assert_eq!(
+            settled_tokens(cx, &shell, LAUNCHER_NAMESPACE)?
+                .opacity
+                .frost,
+            assumed
+        );
+        let _ = std::fs::remove_file(&image_path);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
@@ -1913,13 +2149,20 @@ fn post_notification(
 }
 
 /// Clicks the summary text of the toast, away from its close button.
-fn click_toast_body(cx: &mut TestAppContext, toast: AnyWindowHandle) {
+fn click_toast_body(cx: &mut TestAppContext, toast: AnyWindowHandle) -> Result<()> {
+    let card = cx
+        .update_window(toast, |view, _, cx| {
+            let view = view.downcast::<super::toast::ToastView>().ok()?;
+            view.read(cx).card()
+        })?
+        .ok_or("Should have placed the toast's card")?;
     let mut toast_cx = gpui_kit::VisualTestContext::from_window(toast, cx);
     toast_cx.simulate_click(
-        gpui_kit::point(px(120.), px(40.)),
+        card.origin + gpui_kit::point(px(120.), px(40.)),
         gpui_kit::Modifiers::default(),
     );
     cx.run_until_parked();
+    Ok(())
 }
 
 fn assert_toast_hidden_and_history_kept(

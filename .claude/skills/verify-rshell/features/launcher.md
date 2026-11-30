@@ -29,7 +29,7 @@ Preconditions:
 - `V run -- hyprctl -j layers` lists only `rshell.wallpaper` and `rshell-bar`.
 
 - **Open.** Toggle the launcher from the CLI. Run `V run -- rshell launcher`. Exit code `0` and stdout `opened`.
-- **Surface mapped.** Run `V wait-layer rshell-launcher`. It reports 1 layer surface. `hyprctl -j layers` lists `rshell-launcher` and `rshell-popup-blur`, both 520x440 at 380,140 on the 1280x720 output, and `rshell-popup-backdrop` over the full output.
+- **Surface mapped.** Run `V wait-layer rshell-launcher`. It reports 1 layer surface. `hyprctl -j layers` lists `rshell-launcher` and `rshell-popup-blur`, both 584x504 at 348,120 on the 1280x720 output, and `rshell-popup-backdrop` over the full output. The panel itself is 520x440 at 380,140. The rest of the surface is the room for its shadow.
 - **Catalog visible.** Run `V shot launcher-open --settle rshell-launcher`. The screenshot shows the `Search applications` field, a list of installed applications with the first row highlighted, and the hint row `Enter launch · Right-click pin · Escape close`.
 - **Close.** Toggle again. Run `V run -- rshell launcher`. Exit code `0` and stdout `closed`.
 - **Surface gone.** Run `V wait-layer rshell-launcher --absent` and `V wait-layer rshell-popup-backdrop --absent`. Both report 0 layer surfaces.

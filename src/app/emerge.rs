@@ -1,7 +1,7 @@
 //! Meniscus Emerge for frost panels.
 
 use gpui_kit::{
-    AnimationExt, AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, DisplayId, Div,
+    AnimationExt, AnyElement, AnyWindowHandle, Bounds, ClickEvent, Context, DisplayId, Div, Edges,
     IntoElement, PathBuilder, Pixels, Point, Render, Size, SpringAnimation, SpringConfig, Stateful,
     Window, WindowBounds, WindowKind, WindowOptions, canvas, div, layer_shell::Anchor, point,
     prelude::*, px, size,
@@ -13,7 +13,12 @@ use std::{
 };
 
 use crate::services::popup_blur::{Mask as BlurMask, Placement as BlurPlacement, PopupBlur};
-use crate::theme::{CubicBezier, MaterialType, Tokens, materials};
+use crate::theme::materials::FrostDepth;
+use crate::theme::{Card, CubicBezier, Margin, MaterialType, Pointer, Tokens, materials};
+
+/// The gap between a panel and the edge of its output, and between a bar or
+/// dock control and the panel that opens from it.
+const GAP: Pixels = px(12.);
 
 /// How long an emerge takes, from the motion tokens and the reduced-motion
 /// preference.
@@ -42,17 +47,40 @@ impl Timing {
     }
 }
 
+/// The container of a frost panel's content, with frost's font and ink.
+/// [`Emerge::panel`] draws the frost itself behind it.
 pub(super) fn frost_surface(tokens: &Tokens, cx: &gpui_kit::App) -> Div {
-    let (tint, ink, _) = materials::frost_palette(tokens);
+    let (_, ink, _) = materials::frost_palette(tokens);
     div()
         .size_full()
         .font(materials::ui_font(cx))
-        .bg(tint)
         .text_color(ink)
         .text_size(px(13.))
-        .rounded(px(materials::radius(MaterialType::Frost, tokens)))
-        .border_1()
-        .border_color(materials::bar_edge(tokens))
+}
+
+/// The room frost's shadow needs around a card. §2.3
+fn shadow_room(tokens: &Tokens) -> Edges<Pixels> {
+    let Margin {
+        top,
+        right,
+        bottom,
+        left,
+    } = Margin::from_shadow(&tokens.meniscus().frost.shadow);
+    Edges {
+        top: px(top),
+        right: px(right),
+        bottom: px(bottom),
+        left: px(left),
+    }
+}
+
+/// The output a panel's blur surface goes on. Tests have no compositor to
+/// blur, and a blur surface would connect to the display the tests run in.
+fn blur_output(display: &dyn gpui_kit::PlatformDisplay) -> Option<uuid::Uuid> {
+    if cfg!(test) {
+        return None;
+    }
+    display.uuid().ok()
 }
 
 /// Use the laid-out control bounds for mouse and keyboard activation.
@@ -171,7 +199,7 @@ impl OverlayAnchor {
             button,
             display_id: display.id(),
             output,
-            output_uuid: display.uuid().ok(),
+            output_uuid: blur_output(&*display),
         })
     }
 
@@ -180,12 +208,12 @@ impl OverlayAnchor {
         self
     }
 
-    pub(super) fn place(self, options: &mut WindowOptions) -> Emerge {
+    pub(super) fn place(self, options: &mut WindowOptions, tokens: &Tokens) -> Emerge {
         let Some(bounds) = options.window_bounds else {
             return Emerge::new(None);
         };
         let desired = bounds.get_bounds().size;
-        let popover = PopoverPlacement::new(self.button, self.output, desired);
+        let popover = PopoverPlacement::new(self.button, self.output, desired, shadow_room(tokens));
         options.display_id = Some(self.display_id);
         popover.place(options);
         let mut motion = popover.motion();
@@ -224,22 +252,42 @@ pub(super) fn retract<V: EmergeView + 'static>(
 }
 
 pub(super) struct Emerge {
+    /// The control's centre on the edge the panel grows from, from the
+    /// corner of the stage: the card and the gutter that joins it to the
+    /// control.
     origin: Option<Point<Pixels>>,
+
+    /// The gutter between the control's edge and the card.
     top_inset: Pixels,
     opens_up: bool,
+
+    /// The space around the card on its surface: the room for its shadow,
+    /// and the gutter on the control's side.
+    margin: Edges<Pixels>,
     started: Rc<Cell<Option<Instant>>>,
     armed: bool,
     from: f32,
     target: f32,
     close_ready: bool,
-    input_size: Option<(Size<Pixels>, Size<Pixels>)>,
+
+    /// The viewport the input region was last set for, and that region.
+    region: Option<(Size<Pixels>, Bounds<Pixels>)>,
+
+    /// Set by a press that reaches the surface outside the card.
+    pressed_outside: Rc<Cell<bool>>,
     size_limit: Option<Size<Pixels>>,
     blur_origin: Option<(uuid::Uuid, Point<Pixels>)>,
     blur: Option<(BlurPlacement, PopupBlur, BlurMask)>,
+    depth: FrostDepth,
 }
 
-/// Includes the transparent space that joins the button to the panel.
+/// Where a frost card and the layer surface that carries it sit on their
+/// output.
 struct PopoverPlacement {
+    card: Bounds<Pixels>,
+
+    /// The card, the room for its shadow, and on the control's side the
+    /// transparent gutter that joins the control to the card.
     surface: Bounds<Pixels>,
     origin: Point<Pixels>,
     top_inset: Pixels,
@@ -247,10 +295,15 @@ struct PopoverPlacement {
 }
 
 impl PopoverPlacement {
-    fn new(button: Bounds<Pixels>, output: Size<Pixels>, desired: Size<Pixels>) -> Self {
+    fn new(
+        button: Bounds<Pixels>,
+        output: Size<Pixels>,
+        desired: Size<Pixels>,
+        shadow: Edges<Pixels>,
+    ) -> Self {
         let center = button.center().x;
-        let margin = if desired.width + px(24.) <= output.width {
-            px(12.)
+        let margin = if desired.width + GAP * 2. <= output.width {
+            GAP
         } else {
             px(0.)
         };
@@ -262,33 +315,74 @@ impl PopoverPlacement {
         let left = (center - width / 2.).clamp(margin, (output.width - width - margin).max(margin));
         let below = output.height - button.bottom();
         let above = button.top();
-        let opens_up = below < desired.height + px(24.) && above > below;
+        let opens_up = below < desired.height + GAP * 2. && above > below;
         let edge = if opens_up {
             button.top()
         } else {
             button.bottom()
         };
         let top_inset = if opens_up {
-            px(12.)
+            GAP
         } else {
-            px(crate::top_bar::BAR_HEIGHT).max(edge) + px(12.) - edge
+            px(crate::top_bar::BAR_HEIGHT).max(edge) + GAP - edge
         };
         let available = if opens_up { above } else { below };
         let height = desired
             .height
-            .min((available - top_inset - px(12.)).max(px(1.)));
-        let surface_height = top_inset + height;
+            .min((available - top_inset - GAP).max(px(1.)));
         let top = if opens_up {
-            edge - surface_height
+            edge - top_inset - height
         } else {
-            edge
+            edge + top_inset
+        };
+        let card = Bounds::new(point(left, top), size(width, height));
+        // The surface ends at the control's edge, where the emerge's seed
+        // hides, so on that side the gutter is all the room the shadow gets.
+        let room = if opens_up {
+            Edges {
+                bottom: top_inset,
+                ..shadow
+            }
+        } else {
+            Edges {
+                top: top_inset,
+                ..shadow
+            }
         };
         Self {
-            surface: Bounds::new(point(left, top), size(width, surface_height)),
+            card,
+            surface: Self::surface(card, output, room),
             origin: point(center - left, px(0.)),
             top_inset,
             opens_up,
         }
+    }
+
+    /// A card with no control to grow from.
+    fn unanchored(card: Bounds<Pixels>, output: Size<Pixels>, shadow: Edges<Pixels>) -> Self {
+        Self {
+            card,
+            surface: Self::surface(card, output, shadow),
+            origin: point(px(0.), px(0.)),
+            top_inset: px(0.),
+            opens_up: false,
+        }
+    }
+
+    /// The surface that carries `card`: the card with `room` around it, as
+    /// far as the output reaches.
+    fn surface(card: Bounds<Pixels>, output: Size<Pixels>, room: Edges<Pixels>) -> Bounds<Pixels> {
+        let within = |room: Pixels, space: Pixels| room.min(space).max(px(0.));
+        Bounds::from_corners(
+            point(
+                card.left() - within(room.left, card.left()),
+                card.top() - within(room.top, card.top()),
+            ),
+            point(
+                card.right() + within(room.right, output.width - card.right()),
+                card.bottom() + within(room.bottom, output.height - card.bottom()),
+            ),
+        )
     }
 
     fn place(&self, options: &mut WindowOptions) {
@@ -307,6 +401,12 @@ impl PopoverPlacement {
         Emerge {
             top_inset: self.top_inset,
             opens_up: self.opens_up,
+            margin: Edges {
+                top: self.card.top() - self.surface.top(),
+                right: self.surface.right() - self.card.right(),
+                bottom: self.surface.bottom() - self.card.bottom(),
+                left: self.card.left() - self.surface.left(),
+            },
             size_limit: Some(self.surface.size),
             ..Emerge::new(Some(self.origin))
         }
@@ -319,15 +419,18 @@ impl Emerge {
             origin,
             top_inset: px(0.),
             opens_up: false,
+            margin: Edges::default(),
             started: Rc::default(),
             armed: false,
             from: 0.,
             target: 1.,
             close_ready: false,
-            input_size: None,
+            region: None,
+            pressed_outside: Rc::default(),
             size_limit: None,
             blur_origin: None,
             blur: None,
+            depth: FrostDepth::default(),
         }
     }
 
@@ -338,40 +441,74 @@ impl Emerge {
         }
     }
 
+    /// A panel in the middle of its output, at the size `options` asks for.
     pub fn centered(
         options: &mut WindowOptions,
         display: &dyn gpui_kit::PlatformDisplay,
         output: Size<Pixels>,
+        tokens: &Tokens,
     ) -> Self {
         let Some(bounds) = options.window_bounds else {
             return Self::settled();
         };
         let desired = bounds.get_bounds().size;
         let panel = size(
-            desired.width.min((output.width - px(24.)).max(px(1.))),
-            desired.height.min((output.height - px(24.)).max(px(1.))),
+            desired.width.min((output.width - GAP * 2.).max(px(1.))),
+            desired.height.min((output.height - GAP * 2.).max(px(1.))),
         );
         let top_left = point(
             (output.width - panel.width) / 2.,
             (output.height - panel.height) / 2.,
         );
-        PopoverPlacement {
-            surface: Bounds::new(top_left, panel),
-            origin: point(px(0.), px(0.)),
-            top_inset: px(0.),
-            opens_up: false,
-        }
-        .place(options);
+        Self::placed(
+            options,
+            display,
+            output,
+            Bounds::new(top_left, panel),
+            tokens,
+        )
+    }
+
+    /// A panel whose card is at `card` on its output, on a layer surface
+    /// that also has room for the card's shadow. It has no control to grow
+    /// from, so it is shown settled.
+    pub fn placed(
+        options: &mut WindowOptions,
+        display: &dyn gpui_kit::PlatformDisplay,
+        output: Size<Pixels>,
+        card: Bounds<Pixels>,
+        tokens: &Tokens,
+    ) -> Self {
+        let placement = PopoverPlacement::unanchored(card, output, shadow_room(tokens));
+        placement.place(options);
         Self {
-            size_limit: Some(panel),
-            blur_origin: display.uuid().ok().map(|output| (output, top_left)),
-            ..Self::settled()
+            origin: None,
+            from: 1.,
+            blur_origin: blur_output(display).map(|output| (output, placement.surface.origin)),
+            ..placement.motion()
         }
+    }
+
+    /// Grow into place from the panel's top edge instead of showing settled.
+    pub(super) fn with_opening(mut self) -> Self {
+        self.from = 0.;
+        self
     }
 
     pub(super) fn without_blur(mut self) -> Self {
         self.blur_origin = None;
         self
+    }
+
+    /// The space around the card on its surface.
+    pub fn margin(&self) -> Edges<Pixels> {
+        self.margin
+    }
+
+    /// The region of the surface that takes input, once a frame has set it.
+    #[cfg(test)]
+    pub fn input_region(&self) -> Option<Bounds<Pixels>> {
+        self.region.map(|(_, region)| region)
     }
 
     pub fn anchored(&self) -> bool {
@@ -384,16 +521,9 @@ impl Emerge {
         self.target == 0.
     }
 
+    /// A point of the surface, from the card's corner.
     pub fn local_origin(&self, point: Point<Pixels>) -> Point<Pixels> {
-        point
-            - gpui_kit::point(
-                px(0.),
-                if self.opens_up {
-                    px(0.)
-                } else {
-                    self.top_inset
-                },
-            )
+        point - gpui_kit::point(self.margin.left, self.margin.top)
     }
 
     pub fn retract(&mut self, timing: Timing) {
@@ -454,13 +584,23 @@ impl Emerge {
         tokens: &Tokens,
         cx: &mut Context<V>,
     ) {
+        let handle = window.window_handle();
         if self.take_finished_retraction(Timing::new(tokens)) {
-            let handle = window.window_handle();
             let shell = shell.clone();
             cx.defer(move |cx| shell.update(cx, |shell, cx| shell.dismiss_popup(handle, cx)));
         }
+        // The compositor sends a press in the shadow's margin to whatever is
+        // behind the surface, the popup backdrop. One that reaches the
+        // surface all the same closes the popup the same way.
+        if self.pressed_outside.take() {
+            let shell = shell.clone();
+            cx.defer(move |cx| shell.update(cx, |shell, cx| shell.retract_popup(handle, cx)));
+        }
     }
 
+    /// Draw the panel on its surface: the frost card with its shadow, rims,
+    /// and nub, and `content` on the card. While the panel emerges, the card
+    /// is the blob that grows from its control.
     pub fn panel(
         &mut self,
         window: &mut Window,
@@ -468,65 +608,141 @@ impl Emerge {
         content: impl IntoElement,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        let size = self.panel_size(viewport);
+        let surface = self.panel_size(viewport);
+        let card = self.card(surface);
         let progress = self.frame(window, Timing::new(tokens));
-        let has_gutter = self.top_inset > px(0.);
-        let content_top = if self.opens_up {
-            px(0.)
-        } else {
-            self.top_inset
-        };
-        let content_bottom = if self.opens_up {
-            self.top_inset
-        } else {
-            px(0.)
-        };
-        if self.size_limit.is_some() && self.input_size != Some((viewport, size)) {
-            self.input_size = Some((viewport, size));
+        if self.size_limit.is_some() && self.region != Some((viewport, card)) {
+            self.region = Some((viewport, card));
             // Hyprland configures a layer with the usable area when another
             // layer maps before this one's first commit arrives. Layer shell
             // lets a client take a smaller size than configured.
-            if size != viewport {
-                window.resize(size);
+            if surface != viewport {
+                window.resize(surface);
             }
-            window.set_input_region(Some(&[Bounds::new(
-                point(px(0.), content_top),
-                gpui_kit::size(size.width, (size.height - self.top_inset).max(px(0.))),
-            )]));
+            // The room for the shadow and the gutter take no input, so a
+            // press there is a press outside the card.
+            window.set_input_region(Some(&[card]));
         }
-        // The panel's own Wayland surface includes the motion gutter.
-        // Only an unanchored panel can use GPUI's full-surface blur.
-        let outline = self.frame_outline(size, tokens, progress);
-        if has_gutter || self.blur_origin.is_some() {
-            self.sync_blur(size, content_top, tokens, progress, outline.as_deref());
+        let shape = self.shape(card, tokens);
+        let stage = self.stage(card);
+        let blob = self
+            .frame_outline(stage.size, tokens, progress)
+            .map(|outline| {
+                outline
+                    .into_iter()
+                    .map(|vertex| vertex + stage.origin)
+                    .collect::<Vec<_>>()
+            });
+        if self.size_limit.is_some() {
+            // The compositor blurs only behind the frost: the blob while the
+            // panel emerges, then the card and its nub.
+            let mask = match &blob {
+                Some(blob) => BlurMask::Outline(blob.clone()),
+                None if progress > 0. => BlurMask::Outline(
+                    shape
+                        .outline()
+                        .into_iter()
+                        .map(|[x, y]| point(px(x), px(y)))
+                        .collect(),
+                ),
+                None => BlurMask::Empty,
+            };
+            self.sync_blur(surface, tokens, mask);
         } else if self.armed {
+            // A panel the shell could not place fills its surface, so GPUI's
+            // full-surface blur fits it.
             if progress == 1. {
                 materials::set_frost_backdrop(window, tokens);
             } else {
                 window.set_background_appearance(gpui_kit::WindowBackgroundAppearance::Transparent);
             }
         }
+        let depth = self.depth.element(shape, surface, tokens, window);
+        // The content stays inside the inner rim, the card's outermost px.
         let content = div()
-            .size_full()
-            .pt(content_top)
-            .pb(content_bottom)
+            .absolute()
+            .left(card.left())
+            .top(card.top())
+            .w(card.size.width)
+            .h(card.size.height)
+            .p(px(1.))
+            .occlude()
             .child(content);
+        let pressed_outside = self.pressed_outside.clone();
+        let body = match blob {
+            Some(blob) => {
+                let (base, _, _) = materials::frost_palette(tokens);
+                div()
+                    .child(Self::paint_outline(blob, base))
+                    // Keep focused controls mounted so Escape still works mid-motion.
+                    .child(content.opacity(0.))
+            }
+            None => div().opacity(progress).child(depth).child(content),
+        };
         div()
-            .w(size.width)
-            .h(size.height)
+            .w(surface.width)
+            .h(surface.height)
             .overflow_hidden()
-            .child(self.draw(tokens, progress, outline, content))
+            .on_any_mouse_down(move |_, window, _| {
+                pressed_outside.set(true);
+                window.refresh();
+            })
+            .child(body.size_full().relative())
             .into_any_element()
     }
 
-    fn sync_blur(
-        &mut self,
-        size: Size<Pixels>,
-        inset: Pixels,
-        tokens: &Tokens,
-        progress: f32,
-        outline: Option<&[Point<Pixels>]>,
-    ) {
+    /// The card on a surface of `surface` px.
+    fn card(&self, surface: Size<Pixels>) -> Bounds<Pixels> {
+        let Edges {
+            top,
+            right,
+            bottom,
+            left,
+        } = self.margin;
+        Bounds::new(
+            point(left, top),
+            size(
+                (surface.width - left - right).max(px(0.)),
+                (surface.height - top - bottom).max(px(0.)),
+            ),
+        )
+    }
+
+    /// The card and the gutter that joins it to its control: the area the
+    /// emerge is drawn in.
+    fn stage(&self, card: Bounds<Pixels>) -> Bounds<Pixels> {
+        let top = if self.opens_up {
+            card.top()
+        } else {
+            card.top() - self.top_inset
+        };
+        Bounds::new(
+            point(card.left(), top),
+            size(card.size.width, card.size.height + self.top_inset),
+        )
+    }
+
+    /// The card's shape at rest. A panel that opened from a control on an
+    /// edge carries the nub that points at it. §2.3
+    pub(super) fn shape(&self, card: Bounds<Pixels>, tokens: &Tokens) -> Card {
+        let pointer = self.origin.filter(|_| self.anchored()).map(|origin| {
+            Pointer::new(
+                f32::from(origin.x),
+                tokens.meniscus().frost.nub,
+                self.opens_up,
+            )
+        });
+        Card {
+            left: f32::from(card.left()),
+            top: f32::from(card.top()),
+            width: f32::from(card.size.width),
+            height: f32::from(card.size.height),
+            radius: materials::radius(MaterialType::Frost, tokens),
+            pointer,
+        }
+    }
+
+    fn sync_blur(&mut self, size: Size<Pixels>, tokens: &Tokens, mask: BlurMask) {
         let Some((output, origin)) = self.blur_origin.filter(|_| {
             matches!(
                 materials::glass_window_background(tokens),
@@ -557,17 +773,6 @@ impl Emerge {
         }
         let Some((_, blur, current)) = &mut self.blur else {
             return;
-        };
-        let mask = if let Some(outline) = outline {
-            BlurMask::Outline(outline.to_vec())
-        } else if progress > 0. {
-            BlurMask::Rounded {
-                top: f32::from(inset) as i32,
-                height: f32::from(size.height - self.top_inset) as i32,
-                radius: materials::radius(MaterialType::Frost, tokens) as i32,
-            }
-        } else {
-            BlurMask::Empty
         };
         if *current != mask {
             current.clone_from(&mask);
@@ -617,9 +822,10 @@ impl Emerge {
         })
     }
 
+    /// The size of the card on a surface the compositor configured as
+    /// `viewport`.
     pub fn content_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
-        let panel = self.panel_size(viewport);
-        size(panel.width, (panel.height - self.top_inset).max(px(0.)))
+        self.card(self.panel_size(viewport)).size
     }
 
     fn frame(&mut self, window: &mut Window, timing: Timing) -> f32 {
@@ -697,31 +903,6 @@ impl Emerge {
         Some(blob.outline(neck, |x, y| {
             point(px(x), px(if self.opens_up { tall - y } else { y }))
         }))
-    }
-
-    fn draw(
-        &self,
-        tokens: &Tokens,
-        progress: f32,
-        outline: Option<Vec<Point<Pixels>>>,
-        content: impl IntoElement,
-    ) -> AnyElement {
-        let Some(outline) = outline else {
-            return div()
-                .size_full()
-                .opacity(progress)
-                .child(content)
-                .into_any_element();
-        };
-        let (base, _, _) = materials::frost_palette(tokens);
-        div()
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            .child(Self::paint_outline(outline, base))
-            // Keep focused controls mounted so Escape still works mid-motion.
-            .child(div().size_full().opacity(0.).child(content))
-            .into_any_element()
     }
 
     fn paint_outline(outline: Vec<Point<Pixels>>, fill: gpui_kit::Rgba) -> impl IntoElement {
@@ -900,6 +1081,11 @@ mod tests {
 
     use super::*;
 
+    /// The room the built-in frost shadow needs.
+    fn room() -> Edges<Pixels> {
+        shadow_room(&Tokens::default())
+    }
+
     #[test]
     fn test_app_emerge_popover_placement_new_bar_keeps_button_anchor_at_edge() -> Result<()> {
         // -- Setup & Fixtures
@@ -908,14 +1094,15 @@ mod tests {
         // -- Exec & Check
         for x in [px(44.), px(630.), px(1400.)] {
             let button = Bounds::new(point(x, px(4.)), size(px(32.), px(28.)));
-            let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
+            let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
             assert_eq!(
-                popover.surface.origin + popover.origin,
+                point(popover.card.left(), popover.surface.top()) + popover.origin,
                 button.bottom_center()
             );
             assert_eq!(popover.surface.origin.y + popover.top_inset, px(48.));
-            assert!(popover.surface.left() >= px(12.));
-            assert!(popover.surface.right() <= output.width - px(12.));
+            assert_eq!(popover.card.top(), px(48.));
+            assert!(popover.card.left() >= px(12.));
+            assert!(popover.card.right() <= output.width - px(12.));
         }
 
         Ok(())
@@ -928,12 +1115,12 @@ mod tests {
         let button = Bounds::new(point(px(780.), px(800.)), size(px(44.), px(44.)));
 
         // -- Exec
-        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)));
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
 
         // -- Check
         assert!(popover.opens_up);
         assert_eq!(popover.surface.bottom(), button.top());
-        assert_eq!(popover.surface.left() + popover.origin.x, button.center().x);
+        assert_eq!(popover.card.left() + popover.origin.x, button.center().x);
 
         Ok(())
     }
@@ -943,7 +1130,7 @@ mod tests {
         // -- Setup & Fixtures
         let display = size(px(1440.), px(900.));
         let button = Bounds::new(point(px(1020.), px(3.)), size(px(32.), px(28.)));
-        let popover = PopoverPlacement::new(button, display, size(px(520.), px(440.)));
+        let popover = PopoverPlacement::new(button, display, size(px(520.), px(440.)), room());
         let motion = popover.motion();
         let large_configure = size(px(1440.), px(864.));
 
@@ -953,6 +1140,89 @@ mod tests {
             motion.content_size(large_configure),
             size(px(520.), px(440.))
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_popover_placement_new_surface_is_the_card_plus_room_for_its_shadow()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let output = size(px(1536.), px(864.));
+        let button = Bounds::new(point(px(630.), px(4.)), size(px(32.), px(28.)));
+
+        // -- Exec
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
+        let motion = popover.motion();
+
+        // -- Check
+        // 32 px at the sides and 44 px below. Above, the surface still ends
+        // at the control's edge, 16 px over the card.
+        assert_eq!(popover.card.size, size(px(520.), px(440.)));
+        assert_eq!(
+            popover.surface,
+            Bounds::new(
+                point(popover.card.left() - px(32.), px(32.)),
+                size(px(584.), px(500.))
+            )
+        );
+        assert_eq!(
+            motion.card(popover.surface.size),
+            Bounds::new(point(px(32.), px(16.)), popover.card.size)
+        );
+        // A point of the surface maps onto the card for a page's emerge.
+        assert_eq!(
+            motion.local_origin(point(px(32.), px(16.))),
+            point(px(0.), px(0.))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_popover_placement_surface_stops_at_the_edge_of_the_output() -> Result<()> {
+        // -- Setup & Fixtures
+        let output = size(px(1536.), px(864.));
+        // A card 12 px from the right edge and 30 px from the bottom.
+        let card = Bounds::new(point(px(1004.), px(394.)), size(px(520.), px(440.)));
+
+        // -- Exec
+        let placement = PopoverPlacement::unanchored(card, output, room());
+
+        // -- Check
+        assert_eq!(placement.surface.right(), output.width);
+        assert_eq!(placement.surface.bottom(), output.height);
+        assert_eq!(placement.surface.left(), card.left() - px(32.));
+        assert_eq!(placement.surface.top(), card.top() - px(20.));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_shape_nub_points_at_the_control_only_when_anchored() -> Result<()> {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let output = size(px(1536.), px(864.));
+        let button = Bounds::new(point(px(1400.), px(4.)), size(px(32.), px(28.)));
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
+        let anchored = popover.motion();
+        let unanchored = PopoverPlacement::unanchored(popover.card, output, room()).motion();
+
+        // -- Exec
+        let shape = anchored.shape(anchored.card(popover.surface.size), &tokens);
+        let plain = unanchored.shape(unanchored.card(popover.surface.size), &tokens);
+
+        // -- Check
+        // The nub's tip is under the control's centre, in surface px.
+        let tip = shape.nub_tip().ok_or("Should carry a nub")?;
+        assert_eq!(
+            px(tip) + popover.surface.left(),
+            button.center().x,
+            "the nub should sit under its control"
+        );
+        let nub = shape.pointer.ok_or("Should point at its control")?;
+        assert_eq!((nub.width, nub.height, nub.below), (22., 9., false));
+        assert_eq!(plain.pointer, None);
 
         Ok(())
     }
@@ -1006,6 +1276,47 @@ mod tests {
         assert!(covers(50, 35));
         assert!(!covers(28, 5));
         assert!(!covers(12, 20));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_emerge_shape_blur_region_is_the_card_and_its_nub_without_the_margin() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+        let output = size(px(1536.), px(864.));
+        let button = Bounds::new(point(px(630.), px(4.)), size(px(32.), px(28.)));
+        let popover = PopoverPlacement::new(button, output, size(px(520.), px(440.)), room());
+        let motion = popover.motion();
+        let card = motion.card(popover.surface.size);
+
+        // -- Exec
+        let outline: Vec<_> = motion
+            .shape(card, &tokens)
+            .outline()
+            .into_iter()
+            .map(|[x, y]| point(px(x), px(y)))
+            .collect();
+        let mask = crate::services::popup_blur::mask_rectangles(&outline, 584, 500);
+
+        // -- Check
+        let covers = |x, y| {
+            mask.iter().any(|&(left, top, width, height)| {
+                x >= left && y >= top && x < left + width && y < top + height
+            })
+        };
+        // The card is at 32, 16 and is 520 by 440. Its middle is blurred, and
+        // so is the nub over its top edge, under the control's centre.
+        assert!(covers(292, 236));
+        assert!(covers(292, 10));
+        // Its rounded corners, the gutter beside the nub, and the room for
+        // the shadow are not.
+        assert!(!covers(33, 17));
+        assert!(!covers(550, 454));
+        assert!(!covers(200, 10));
+        assert!(!covers(16, 236));
+        assert!(!covers(292, 470));
 
         Ok(())
     }

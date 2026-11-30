@@ -43,11 +43,12 @@ pub struct Placement {
 type Rectangle = (i32, i32, i32, i32);
 type PendingMask = Arc<Mutex<Option<Mask>>>;
 
+/// The part of the blur surface the compositor blurs: nothing, or the inside
+/// of an outline in the surface's px.
 #[derive(Clone, PartialEq)]
 pub enum Mask {
     Empty,
     Outline(Vec<Point<Pixels>>),
-    Rounded { top: i32, height: i32, radius: i32 },
 }
 
 impl Mask {
@@ -55,17 +56,6 @@ impl Mask {
         match self {
             Self::Empty => Vec::new(),
             Self::Outline(points) => mask_rectangles(&points, placement.width, placement.height),
-            Self::Rounded {
-                top,
-                height,
-                radius,
-            } => {
-                let mut rectangles = Vec::new();
-                rounded_region(placement.width, height, radius, |x, y, w, h| {
-                    rectangles.push((x, y + top, w, h));
-                });
-                rectangles
-            }
         }
     }
 }
@@ -235,20 +225,6 @@ pub(crate) fn mask_rectangles(
     rectangles
 }
 
-fn rounded_region(width: i32, height: i32, radius: i32, mut add: impl FnMut(i32, i32, i32, i32)) {
-    let radius = radius.max(0).min(width / 2).min(height / 2);
-    for row in 0..radius {
-        let y = f64::from(radius - row) - 0.5;
-        let x = (f64::from(radius).powi(2) - y * y).sqrt();
-        let inset = (f64::from(radius) - x - 0.5).ceil() as i32;
-        add(inset, row, width - 2 * inset, 1);
-        add(inset, height - row - 1, width - 2 * inset, 1);
-    }
-    if height > radius * 2 {
-        add(0, radius, width, height - radius * 2);
-    }
-}
-
 delegate_noop!(Blur: ignore wl_compositor::WlCompositor);
 delegate_noop!(Blur: ignore wl_region::WlRegion);
 delegate_noop!(Blur: ignore wl_surface::WlSurface);
@@ -323,33 +299,3 @@ impl Dispatch<layer_surface::ZwlrLayerSurfaceV1, Surface> for Blur {
         }
     }
 }
-
-// region:    --- Tests
-
-#[cfg(test)]
-mod tests {
-    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
-
-    use super::*;
-
-    #[test]
-    fn test_services_popup_blur_rounded_region_omits_corners_and_keeps_center() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut rows = Vec::new();
-
-        // -- Exec
-        rounded_region(100, 70, 16, |x, y, w, h| rows.push((x, y, w, h)));
-
-        // -- Check
-        assert!(rows.iter().any(|&(x, y, _, _)| x > 0 && y == 0));
-        assert!(rows.contains(&(0, 16, 100, 38)));
-        assert!(
-            rows.iter()
-                .all(|&(x, y, w, h)| x >= 0 && y >= 0 && x + w <= 100 && y + h <= 70)
-        );
-
-        Ok(())
-    }
-}
-
-// endregion: --- Tests

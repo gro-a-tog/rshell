@@ -1603,24 +1603,54 @@ impl ShellApp {
         });
     }
 
+    /// Place a frost panel's layer surface and return the motion it opens
+    /// with. From a control, the panel emerges from `anchor`. Without one, a
+    /// `right_aligned` panel opens under the bar's right end.
     fn overlay_motion(
-        &self,
+        &mut self,
         options: &mut WindowOptions,
         namespace: &str,
         display_id: Option<DisplayId>,
         right_aligned: bool,
         anchor: Option<emerge::OverlayAnchor>,
+        cx: &App,
     ) -> emerge::Emerge {
         if self.availability.command_session().is_none() {
             return emerge::Emerge::settled();
         }
         self.configure_frost_overlay(options, namespace, display_id, right_aligned);
         options.window_background = WindowBackgroundAppearance::Transparent;
-        anchor.map_or_else(|| emerge::Emerge::new(None), |anchor| anchor.place(options))
+        let display = cx
+            .displays()
+            .into_iter()
+            .find(|display| Some(display.id()) == display_id);
+        let motion = match (anchor, display, options.window_bounds) {
+            (Some(anchor), _, _) => anchor.place(options, &self.tokens),
+            (None, Some(display), Some(bounds)) if right_aligned => {
+                let output = self.logical_display_size(&*display);
+                let desired = bounds.get_bounds().size;
+                let top = px(top_bar::BAR_HEIGHT + 8.);
+                let panel = size(
+                    desired.width.min((output.width - px(24.)).max(px(1.))),
+                    desired
+                        .height
+                        .min((output.height - top - px(12.)).max(px(1.))),
+                );
+                let card = Bounds::new(
+                    gpui_kit::point(output.width - px(12.) - panel.width, top),
+                    panel,
+                );
+                emerge::Emerge::placed(options, &*display, output, card, &self.tokens)
+                    .with_opening()
+            }
+            _ => emerge::Emerge::new(None),
+        };
+        self.set_surface_card(namespace, &motion);
+        motion
     }
 
     fn centered_overlay_motion(
-        &self,
+        &mut self,
         options: &mut WindowOptions,
         namespace: &str,
         display_id: Option<DisplayId>,
@@ -1634,10 +1664,29 @@ impl ShellApp {
             .into_iter()
             .find(|display| Some(display.id()) == display_id)
         else {
-            return self.overlay_motion(options, namespace, display_id, false, None);
+            return self.overlay_motion(options, namespace, display_id, false, None, cx);
         };
         self.configure_frost_overlay(options, namespace, display_id, false);
-        emerge::Emerge::centered(options, &*display, self.logical_display_size(&*display))
+        let motion = emerge::Emerge::centered(
+            options,
+            &*display,
+            self.logical_display_size(&*display),
+            &self.tokens,
+        );
+        self.set_surface_card(namespace, &motion);
+        motion
+    }
+
+    /// Tell the backdrops where the card of the surface `namespace` sits on
+    /// it, so its tint is checked against what is behind the card and not
+    /// against what is behind the room for its shadow.
+    fn set_surface_card(&mut self, namespace: &str, motion: &emerge::Emerge) {
+        let margin = motion.margin();
+        self.backdrops.set_card_inset(
+            namespace,
+            [margin.top, margin.right, margin.bottom, margin.left]
+                .map(|side| f32::from(side).round() as i32),
+        );
     }
 
     /// The bounded in-memory clipboard history.
@@ -1746,6 +1795,7 @@ impl ShellApp {
             self.bar_target.as_ref().map(|target| target.display_id),
             true,
             anchor,
+            cx,
         );
         let captured: Rc<RefCell<Option<Entity<ClipboardHistoryView>>>> =
             Rc::new(RefCell::new(None));
@@ -2657,19 +2707,14 @@ impl ShellApp {
                 display_id,
                 false,
                 Some(anchor),
+                cx,
             )
-        } else if self.availability.command_session().is_some()
-            && let Some(display) = cx
-                .displays()
-                .into_iter()
-                .find(|display| Some(display.id()) == display_id)
+        } else if cx
+            .displays()
+            .into_iter()
+            .any(|display| Some(display.id()) == display_id)
         {
-            self.configure_frost_overlay(&mut options, LAUNCHER_NAMESPACE, display_id, false);
-            emerge::Emerge::centered(
-                &mut options,
-                &*display,
-                self.logical_display_size(&*display),
-            )
+            self.centered_overlay_motion(&mut options, LAUNCHER_NAMESPACE, display_id, cx)
         } else {
             emerge::Emerge::settled()
         };
@@ -3863,7 +3908,7 @@ impl emerge::EmergeView for OverviewPanel {
 
 impl OverviewPanel {
     fn content(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (tint, ink, secondary) = materials::frost_palette(tokens);
+        let (_, ink, secondary) = materials::frost_palette(tokens);
         let shell = self.shell.read(cx);
         let state = shell.state();
         let mut list = div()
@@ -3993,10 +4038,6 @@ impl OverviewPanel {
             );
         div()
             .size_full()
-            .bg(tint)
-            .rounded(px(materials::radius(MaterialType::Frost, tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(tokens))
             .text_color(ink)
             .p_4()
             .flex()
@@ -5040,7 +5081,7 @@ impl gpui_kit::Render for LauncherView {
             .read(cx)
             .surface_tokens(LAUNCHER_NAMESPACE, None, window);
         self.motion.finish_popup(&self.shell, window, &tokens, cx);
-        let (tint, ink, secondary) = materials::frost_palette(&tokens);
+        let (_, ink, secondary) = materials::frost_palette(&tokens);
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let items = self.matching_items(cx);
         let total = items.len();
@@ -5167,10 +5208,6 @@ impl gpui_kit::Render for LauncherView {
         let content = div()
             .size_full()
             .font(materials::ui_font(cx))
-            .bg(tint)
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
             .p_4()
             .flex()
             .flex_col()

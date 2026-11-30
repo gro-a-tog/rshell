@@ -21,7 +21,7 @@ use toml::{Table, Value};
 use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::meniscus::{
     Caustic, Contrast, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks, Frost, Glass,
-    Glint, Gradient, Meniscus, Osd, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight,
+    Glint, Gradient, Meniscus, Nub, Osd, Palette, Paper, Pressed, Radii, Refraction, Rim, RimLight,
     Shadow, ShadowLayer, Sheen, Spacing,
 };
 use crate::theme::motion::{
@@ -220,8 +220,23 @@ impl Override for Frost {
                 "see_through_opacity" => self.see_through_opacity = opacity(key, value)?,
                 "rim" => self.rim.apply(key, value)?,
                 "shadow" => self.shadow.apply(key, value)?,
+                "nub" => self.nub.apply(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             }
+            Ok(())
+        })
+    }
+}
+
+impl Override for Nub {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            let slot = match name {
+                "width" => &mut self.width,
+                "height" => &mut self.height,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            };
+            *slot = length(key, value)?;
             Ok(())
         })
     }
@@ -998,6 +1013,11 @@ fn validate_scales(tokens: &Meniscus) -> Result<()> {
         ("osd.height", tokens.osd.height),
         ("osd.max_width", tokens.osd.max_width),
     ])?;
+    // The nub is a low bump on a popover's edge, wider than it stands. §2.3
+    ordered([
+        ("frost.nub.height", tokens.frost.nub.height),
+        ("frost.nub.width", tokens.frost.nub.width),
+    ])?;
     // A see-through pane is thinner than any frost surface.
     ordered([
         (
@@ -1245,6 +1265,9 @@ mod tests {
             [frost.shadow.key]
             sigma = 20
 
+            [frost.nub]
+            width = 26
+
             [radii]
             minimum = 4
 
@@ -1266,6 +1289,8 @@ mod tests {
         assert_eq!(tokens.glass.rim.dark, built_in.glass.rim.dark);
         assert_eq!(tokens.frost.shadow.key.sigma, 20.);
         assert_eq!(tokens.frost.shadow.key.y, built_in.frost.shadow.key.y);
+        assert_eq!(tokens.frost.nub.width, 26.);
+        assert_eq!(tokens.frost.nub.height, built_in.frost.nub.height);
         assert_eq!(tokens.radii.minimum, 4.);
         assert_eq!(tokens.motion.durations.medium, Duration::from_millis(240));
         assert_eq!(tokens.motion.ease_out, CubicBezier::new(0.2, 1., 0.4, 1.)?);
@@ -1408,6 +1433,10 @@ mod tests {
             (
                 "[frost]\nsee_through_opacity = 60",
                 ("frost.see_through_opacity", "frost.menu_opacity"),
+            ),
+            (
+                "[frost.nub]\nheight = 30",
+                ("frost.nub.height", "frost.nub.width"),
             ),
         ] {
             let Err(Error::OutOfOrder { lesser, greater }) = parse(text) else {
