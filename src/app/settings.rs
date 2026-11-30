@@ -1,9 +1,11 @@
 //! Settings pages and form state.
 
 use gpui_kit::{Context, Entity, IntoElement, Render, Role, Window, div, prelude::*, px};
+use log::warn;
 
 use super::ShellApp;
 use super::default_apps_page::DefaultAppsPage;
+use super::mishap::Mishap;
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
 use crate::theme::{ControlState, Tokens, controls, materials};
@@ -52,7 +54,10 @@ pub(super) struct SettingsPanel {
     night_light_actions: Option<std::sync::mpsc::SyncSender<bool>>,
     night_light_status: Option<Result<night_light::State, crate::Failure>>,
     night_light_pending: Option<bool>,
-    night_light_error: Option<crate::Failure>,
+
+    /// What went wrong with Night Light, as the row words it. The raw error
+    /// is in Diagnostics and the log.
+    night_light_mishap: Option<Mishap>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
 
@@ -88,6 +93,7 @@ impl SettingsPanel {
             gpui_kit::component::input::InputState::new(window, cx)
                 .default_value(config.shell.bar_output.clone().unwrap_or_default())
         });
+        let mut night_light_mishap = None;
         let (night_light_actions, night_light_status) = if shell.read(cx).offline_mode {
             (None, Some(Ok(night_light::State::Unavailable)))
         } else {
@@ -96,19 +102,7 @@ impl SettingsPanel {
                     cx.spawn(async move |view, cx| {
                         while let Ok(update) = updates.recv().await {
                             if view
-                                .update(cx, |panel, cx| {
-                                    match update {
-                                        night_light::Update::Status(status) => {
-                                            panel.night_light_status = Some(status);
-                                        }
-                                        night_light::Update::Completed { status, error } => {
-                                            panel.night_light_status = Some(status);
-                                            panel.night_light_error = error;
-                                            panel.night_light_pending = None;
-                                        }
-                                    }
-                                    cx.notify();
-                                })
+                                .update(cx, |panel, cx| panel.apply_night_light(update, cx))
                                 .is_err()
                             {
                                 return;
@@ -117,17 +111,24 @@ impl SettingsPanel {
                         let _ = view.update(cx, |panel, cx| {
                             panel.night_light_actions = None;
                             panel.night_light_pending = None;
-                            panel.night_light_status = Some(Err(crate::Error::custom(
-                                "Night Light worker stopped",
-                            )
-                            .into()));
+                            let stopped = crate::Error::custom("Night Light worker stopped");
+                            panel.read_night_light(Err(stopped.into()), cx);
                             cx.notify();
                         });
                     })
                     .detach();
                     (Some(actions), None)
                 }
-                Err(error) => (None, Some(Err(error.into()))),
+                Err(error) => {
+                    let failure = crate::Failure::from(error);
+                    night_light_mishap = Some(report_night_light(
+                        &shell,
+                        Mishap::NightLightUnavailable,
+                        &failure,
+                        cx,
+                    ));
+                    (None, Some(Err(failure)))
+                }
             }
         };
         let default_apps = cx.new(|_| DefaultAppsPage::new(shell.clone()));
@@ -147,7 +148,7 @@ impl SettingsPanel {
             night_light_actions,
             night_light_status,
             night_light_pending: None,
-            night_light_error: None,
+            night_light_mishap,
             pending_browse_path: None,
             pending_bar_output: None,
             default_apps,
@@ -161,6 +162,56 @@ impl SettingsPanel {
         self.status = None;
         self.default_apps.update(cx, |page, cx| page.open(cx));
         cx.notify();
+    }
+
+    /// Take in what the Night Light worker reports.
+    pub(super) fn apply_night_light(
+        &mut self,
+        update: night_light::Update,
+        cx: &mut Context<Self>,
+    ) {
+        match update {
+            night_light::Update::Status(status) => self.read_night_light(status, cx),
+            night_light::Update::Completed { status, error } => {
+                let on = self.night_light_pending.take().unwrap_or(true);
+                self.read_night_light(status, cx);
+                if let Some(error) = error {
+                    self.night_light_mishap = Some(report_night_light(
+                        &self.shell,
+                        Mishap::NightLight { on },
+                        &error,
+                        cx,
+                    ));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keep a reading of Night Light's state. A reading that failed shows as
+    /// its sentence, and one that worked clears the last failure.
+    fn read_night_light(
+        &mut self,
+        status: Result<night_light::State, crate::Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.night_light_mishap = status
+            .as_ref()
+            .err()
+            .map(|error| report_night_light(&self.shell, Mishap::NightLightUnavailable, error, cx));
+        self.night_light_status = Some(status);
+    }
+
+    /// The sentence under the Night Light row: what went wrong, or what the
+    /// session lacks when Night Light cannot run in it. The raw error never
+    /// shows here.
+    pub(super) fn night_light_note(&self) -> Option<String> {
+        let missing = self.night_light_actions.is_some()
+            && self.night_light_status == Some(Ok(night_light::State::Unavailable));
+        self.night_light_mishap
+            .clone()
+            .or_else(|| missing.then_some(Mishap::NightLightUnavailable))
+            .map(|mishap| mishap.sentence())
     }
 
     fn night_light_row(
@@ -188,15 +239,7 @@ impl SettingsPanel {
         let target = state
             .and_then(State::toggle_target)
             .filter(|_| self.night_light_pending.is_none() && self.night_light_actions.is_some());
-        let error = self
-            .night_light_error
-            .as_ref()
-            .or_else(|| {
-                self.night_light_status
-                    .as_ref()
-                    .and_then(|status| status.as_ref().err())
-            })
-            .map(ToString::to_string);
+        let note = self.night_light_note();
         let (_, _, secondary) = materials::frost_palette(tokens);
         let on = state == Some(State::Active);
         // The track shows on and off. Any other status stays in words.
@@ -228,11 +271,16 @@ impl SettingsPanel {
                         match actions.try_send(enabled) {
                             Ok(()) => {
                                 panel.night_light_pending = Some(enabled);
-                                panel.night_light_error = None;
+                                panel.night_light_mishap = None;
                             }
                             Err(error) => {
-                                panel.night_light_error =
-                                    Some(crate::Error::custom_from_err(error).into());
+                                let error = crate::Error::custom_from_err(error).into();
+                                panel.night_light_mishap = Some(report_night_light(
+                                    &panel.shell,
+                                    Mishap::NightLight { on: enabled },
+                                    &error,
+                                    cx,
+                                ));
                             }
                         }
                         cx.notify();
@@ -242,7 +290,13 @@ impl SettingsPanel {
         )
         .child(div().text_size(px(12.)).text_color(secondary)
             .child("Enable scheduled color adjustment for this session. Daytime can use a neutral temperature."))
-        .children(error.map(|error| div().text_size(px(12.)).text_color(secondary).child(error)))
+        .children(note.map(|note| {
+            div()
+                .debug_selector(|| "settings-night-light-note".to_owned())
+                .text_size(px(12.))
+                .text_color(secondary)
+                .child(note)
+        }))
     }
 
     /// The pending configuration that the panel would apply.
@@ -381,6 +435,22 @@ impl Render for SettingsPanel {
                     }),
             )
     }
+}
+
+/// Send the raw error of a Night Light failure to the log and to
+/// Diagnostics, and hand back the mishap whose sentence the row shows.
+fn report_night_light(
+    shell: &Entity<ShellApp>,
+    mishap: Mishap,
+    detail: &crate::Failure,
+    cx: &mut gpui_kit::App,
+) -> Mishap {
+    let action = mishap.action();
+    warn!("{action} failed: {detail}");
+    shell.update(cx, |shell, _| {
+        shell.failure_history.record(action, detail.clone());
+    });
+    mishap
 }
 
 impl SettingsPanel {

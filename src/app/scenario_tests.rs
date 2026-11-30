@@ -2988,6 +2988,88 @@ fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_el
     });
 }
 
+#[gpui_kit::test]
+fn test_app_toggle_settings_night_light_failure_shows_a_sentence_and_logs_the_raw_error(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        use crate::services::night_light::{State, Update};
+
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-night-light");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        click_control(&mut menu, "page-shell")?;
+        assert!(menu.debug_bounds("settings-night-light-note").is_none());
+        // What the worker reports when the service manager is not installed.
+        let raw = crate::Failure::from(crate::Error::from(std::io::Error::from_raw_os_error(2)));
+        assert!(raw.to_string().contains("os error 2"));
+        let recorded = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                shell
+                    .read(cx)
+                    .failure_history
+                    .entries()
+                    .map(|entry| (entry.action.clone(), entry.message.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // -- Exec
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_night_light(Update::Status(Err(raw.clone())), cx)
+            })
+        });
+        menu.run_until_parked();
+
+        // -- Check
+        // The row shows a sentence a person can act on, never the raw error.
+        let note = menu
+            .read(|cx| panel.read(cx).night_light_note())
+            .ok_or("Should show a sentence under Night Light")?;
+        assert_eq!(note, Mishap::NightLightUnavailable.sentence());
+        assert!(!note.contains("os error"), "{note}");
+        assert!(menu.debug_bounds("settings-night-light-note").is_some());
+        // The raw error is in Diagnostics.
+        assert_eq!(
+            recorded(&mut menu),
+            [("Read Night Light status".to_owned(), raw.clone())]
+        );
+
+        // A switch that fails says which way it failed.
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let update = Update::Completed {
+                    status: Ok(State::Inactive),
+                    error: Some(raw.clone()),
+                };
+                panel.apply_night_light(update, cx)
+            })
+        });
+        let note = menu
+            .read(|cx| panel.read(cx).night_light_note())
+            .ok_or("Should show why the switch failed")?;
+        assert_eq!(note, "Couldn't turn on Night Light");
+        assert_eq!(recorded(&mut menu).len(), 2);
+
+        // A reading that works clears the sentence.
+        menu.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_night_light(Update::Status(Ok(State::Inactive)), cx)
+            })
+        });
+        assert_eq!(menu.read(|cx| panel.read(cx).night_light_note()), None);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");

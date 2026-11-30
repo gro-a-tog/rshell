@@ -21,6 +21,14 @@ pub(crate) enum Mishap {
     Media,
     TrayItem,
     KeepAwake,
+
+    /// Night Light did not turn on, or off when `on` is false.
+    NightLight {
+        on: bool,
+    },
+
+    /// Night Light cannot run in this session.
+    NightLightUnavailable,
     Settings,
     DockFavorites,
     KeyboardLayout,
@@ -52,6 +60,11 @@ impl Mishap {
             Self::Media => "Couldn't control playback",
             Self::TrayItem => "The tray item didn't respond",
             Self::KeepAwake => "Couldn't turn on Keep Awake",
+            Self::NightLight { on: true } => "Couldn't turn on Night Light",
+            Self::NightLight { on: false } => "Couldn't turn off Night Light",
+            Self::NightLightUnavailable => {
+                "Night Light needs Gammastep installed as a systemd user service"
+            }
             Self::Settings => "Couldn't apply the settings",
             Self::DockFavorites => "Couldn't save the dock favorites",
             Self::KeyboardLayout => "Couldn't switch the keyboard layout",
@@ -76,6 +89,9 @@ impl Mishap {
             Self::Media => "Control media playback",
             Self::TrayItem => "Activate system tray item",
             Self::KeepAwake => "Keep Awake",
+            Self::NightLight { on: true } => "Turn on Night Light",
+            Self::NightLight { on: false } => "Turn off Night Light",
+            Self::NightLightUnavailable => "Read Night Light status",
             Self::Settings => "Apply shell settings",
             Self::DockFavorites => "Save dock favorites",
             Self::KeyboardLayout => "Switch keyboard layout",
@@ -123,6 +139,9 @@ mod tests {
             Mishap::Media,
             Mishap::TrayItem,
             Mishap::KeepAwake,
+            Mishap::NightLight { on: true },
+            Mishap::NightLight { on: false },
+            Mishap::NightLightUnavailable,
             Mishap::Settings,
             Mishap::DockFavorites,
             Mishap::KeyboardLayout,
