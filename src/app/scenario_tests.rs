@@ -3034,6 +3034,96 @@ fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn test_app_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_rests(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("dock-edge-hide");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.shell_config.shell.show_launcher = true;
+                shell.shell_config.shell.dock_edge_reveal = true;
+            })
+        });
+        let timing = cx.read(|cx| shell.read(cx).tokens().motion.dock);
+        let margin = Duration::from_millis(20);
+        let shown = |cx: &mut TestAppContext| {
+            cx.read(|cx| shell.read(cx).dock_target.map(|(_, _, surface, _)| surface))
+        };
+        // The pointer dwells on the strip at the screen edge until the dock
+        // is revealed.
+        let reveal = |cx: &mut TestAppContext| -> Result<AnyWindowHandle> {
+            let edge = open_dock(cx, &shell)?;
+            assert_eq!(shown(cx), Some(dock::Surface::Edge));
+            gpui_kit::VisualTestContext::from_window(edge, cx).simulate_mouse_move(
+                gpui_kit::point(px(4.), px(1.)),
+                None,
+                gpui_kit::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            std::thread::sleep(timing.reveal_delay + margin);
+            let dock = open_dock(cx, &shell)?;
+            assert_eq!(shown(cx), Some(dock::Surface::Dock));
+            Ok(dock)
+        };
+
+        // -- Exec & Check
+        // The dock stays while the pointer rests on a tile, past the time
+        // the pointer has to reach it and past the hide delay.
+        let dock = reveal(cx)?;
+        let mut dock_cx = gpui_kit::VisualTestContext::from_window(dock, cx);
+        let tile = dock_cx
+            .debug_bounds("tooltip-trigger-dock-apps")
+            .ok_or("Should draw the Apps tile")?;
+        dock_cx.simulate_mouse_move(tile.center(), None, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        std::thread::sleep(timing.enter_timeout + margin);
+        assert_eq!(open_dock(cx, &shell)?, dock);
+        cx.update(|cx| dock.update(cx, |_, window, _| window.refresh()))?;
+        cx.run_until_parked();
+        std::thread::sleep(timing.hide_delay + margin);
+        assert_eq!(open_dock(cx, &shell)?, dock);
+        assert_eq!(shown(cx), Some(dock::Surface::Dock));
+
+        // It hides once the pointer has left its surface, wherever the
+        // pointer left from.
+        let leaves = [
+            ("a tile", tile.center()),
+            ("the padding", gpui_kit::point(px(3.), tile.center().y)),
+            ("the top edge", gpui_kit::point(tile.center().x, px(0.))),
+        ];
+        let mut dock = dock;
+        for (name, position) in leaves {
+            let mut dock_cx = gpui_kit::VisualTestContext::from_window(dock, cx);
+            dock_cx.simulate_mouse_move(position, None, gpui_kit::Modifiers::default());
+            dock_cx.simulate_event(gpui_kit::MouseExitEvent {
+                position,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            });
+            cx.run_until_parked();
+            // The dock's next frame tests hover against the place the
+            // pointer left from, and GPUI reports the dock hovered again.
+            cx.update(|cx| dock.update(cx, |_, window, _| window.refresh()))?;
+            cx.run_until_parked();
+            std::thread::sleep(timing.hide_delay + margin);
+            let edge = open_dock(cx, &shell)?;
+            assert_ne!(edge, dock, "leaving from {name} hides the dock");
+            assert_eq!(shown(cx), Some(dock::Surface::Edge), "{name}");
+            assert!(!cx.windows().contains(&dock), "{name}");
+            dock = reveal(cx)?;
+        }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
     cx: &mut TestAppContext,
 ) {

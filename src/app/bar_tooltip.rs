@@ -12,11 +12,8 @@
 //! opened (HIG 5.4): its view observes the shell and leaves as soon as
 //! [`ShellApp::tooltip_blocked`] holds.
 //!
-//! A trigger learns that the pointer rests on it from pointer motion, not
-//! from GPUI's hover state. Once the pointer has left a surface, GPUI still
-//! tests hover against the pointer's last position there, so a trigger the
-//! pointer left through would report hover again on the surface's next
-//! frame.
+//! A trigger learns that the pointer rests on it through [`on_pointer`],
+//! from pointer motion and not from GPUI's hover state.
 //!
 //! It fades in with a short rise (design language 7), and under reduced
 //! motion it crossfades in place (6.5).
@@ -144,7 +141,7 @@ pub(crate) fn attach<V: Host>(
     let selector = id.clone();
     let bounds = Rc::new(Cell::new(None));
     let laid_out = bounds.clone();
-    control
+    let control = control
         .debug_selector(move || format!("tooltip-trigger-{selector}"))
         // The control's bounds, so the tooltip is centred on it. The canvas
         // is out of the control's flow and draws nothing.
@@ -162,10 +159,13 @@ pub(crate) fn attach<V: Host>(
                 let target = (window.window_handle(), id.clone());
                 host.update_shell(cx, |shell, cx| shell.press_tooltip(target, cx));
             }
-        }))
-        .on_mouse_move(cx.listener({
+        }));
+    on_pointer(
+        control,
+        cx,
+        {
             let id = id.clone();
-            move |host, _, window, cx| {
+            move |host: &mut V, window, cx| {
                 let target = (window.window_handle(), id.clone());
                 let edge = host.edge();
                 let center = bounds
@@ -181,13 +181,33 @@ pub(crate) fn attach<V: Host>(
                     }
                 });
             }
-        }))
-        // Only the end of a hover is taken from GPUI: the pointer moved off
-        // the control, or left its surface.
-        .on_hover(cx.listener(move |host, hovered: &bool, window, cx| {
+        },
+        move |host: &mut V, window, cx| {
+            let target = (window.window_handle(), id.clone());
+            host.update_shell(cx, |shell, cx| shell.leave_tooltip(&target, cx));
+        },
+    )
+}
+
+/// Tell a view when the pointer is over `control`: `moved` runs for every
+/// motion of the pointer over the control, and `left` when the pointer has
+/// moved off it or has left its surface.
+///
+/// Only the end of a hover is taken from GPUI. Once the pointer has left a
+/// surface, GPUI still tests hover against the pointer's last position
+/// there, so a control the pointer left through reports hover again on the
+/// surface's next frame. `left` can run without a `moved` before it.
+pub(crate) fn on_pointer<V: 'static>(
+    control: Stateful<Div>,
+    cx: &Context<V>,
+    moved: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    left: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    control
+        .on_mouse_move(cx.listener(move |view, _, window, cx| moved(view, window, cx)))
+        .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
             if !*hovered {
-                let target = (window.window_handle(), id.clone());
-                host.update_shell(cx, |shell, cx| shell.leave_tooltip(&target, cx));
+                left(view, window, cx);
             }
         }))
 }
