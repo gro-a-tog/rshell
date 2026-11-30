@@ -14,6 +14,34 @@ use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, p
 use crate::theme::tokens::Shape;
 use crate::theme::{Color, ControlState, MaterialType, Tokens};
 
+/// The colour emoji family that UI text falls back to.
+pub const EMOJI_FONT_FAMILY: &str = "Noto Color Emoji";
+
+/// Set as a global once `EMOJI_FONT_FAMILY` is installed or loaded, so that
+/// `ui_font` names only a fallback the text system has.
+pub struct EmojiFallback;
+
+impl gpui_kit::Global for EmojiFallback {}
+
+/// The font every shell surface draws its text in.
+///
+/// It names `EMOJI_FONT_FAMILY` as a fallback once that family is available.
+/// GPUI 0.3.11 drops a fallback family whose font has no Latin `m`
+/// (`load_family` in gpui-pre-wgpu's `cosmic_text_system.rs`), and Noto Color
+/// Emoji has none. Until GPUI keeps it, cosmic-text's own fallback order
+/// picks the emoji font, and a font earlier in that order, such as DejaVu
+/// Sans, draws the emoji it covers in monochrome.
+pub fn ui_font(cx: &gpui_kit::App) -> gpui_kit::Font {
+    static FALLBACKS: std::sync::LazyLock<gpui_kit::FontFallbacks> =
+        std::sync::LazyLock::new(|| {
+            gpui_kit::FontFallbacks::from_fonts(vec![EMOJI_FONT_FAMILY.to_owned()])
+        });
+    let mut font = gpui_kit::font(gpui_kit::component::Theme::global(cx).font_family.clone());
+    font.features = tabular_numbers();
+    font.fallbacks = cx.has_global::<EmojiFallback>().then(|| FALLBACKS.clone());
+    font
+}
+
 pub fn tabular_numbers() -> gpui_kit::FontFeatures {
     static FEATURES: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
         gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))

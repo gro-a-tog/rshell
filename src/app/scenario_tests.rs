@@ -12,9 +12,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext, Entity, TestAppContext};
 
+use super::default_apps_page::{DefaultAppsPage, Row};
 use super::*;
 use crate::domain::{Notification, NotificationId};
 use crate::services::command_server::{CommandMessage, CommandServer, connect_and_send_at};
+use crate::services::default_apps::Category;
+use crate::services::default_apps::fake::{FakeBackend, GIO_STDERR, ManualWorker};
 use crate::services::shell_config::{ConfigResult, Knob};
 use crate::services::state_sync::ConnectionStatus;
 
@@ -1022,6 +1025,232 @@ fn test_app_render_bar_hides_under_workspace_drag_pane_until_it_closes(cx: &mut 
     });
 }
 
+#[gpui_kit::test]
+fn test_app_open_default_apps_lists_five_categories_with_current_defaults(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("default-apps-list");
+        let shell = create_shell(cx, &config_path)?;
+
+        // -- Exec
+        let (page, worker) = open_default_apps(cx, &shell, desktop_defaults())?;
+        let checking = cx.read(|cx| page.read(cx).rows(cx));
+        let rows = answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Check
+        assert!(checking.iter().all(|row| row.value == "Checking…"));
+        let shown = rows
+            .iter()
+            .map(|row| (row.category.label(), row.value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                ("PDF viewer", "old.desktop"),
+                ("Web browser", "browser.desktop"),
+                ("Email links", "mail.desktop"),
+                ("File manager", "files.desktop"),
+                ("Plain text editor", "No default"),
+            ]
+        );
+        let choices = default_app_row(&rows, Category::Pdf)?
+            .choices
+            .iter()
+            .map(|choice| (choice.name.as_str(), choice.selected))
+            .collect::<Vec<_>>();
+        assert_eq!(choices, [("old.desktop", true), ("papers.desktop", false)]);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_choose_default_app_sends_change_and_shows_confirmed_default(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("default-apps-change");
+        let shell = create_shell(cx, &config_path)?;
+        let backend = desktop_defaults();
+        let (page, worker) = open_default_apps(cx, &shell, backend.clone())?;
+        answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Exec
+        cx.update(|cx| {
+            page.update(cx, |page, cx| {
+                page.toggle_choices(Category::Pdf, cx);
+                page.choose(Category::Pdf, "papers.desktop".to_owned(), cx);
+            })
+        });
+        let changing = cx.read(|cx| page.read(cx).rows(cx));
+        let rows = answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Check
+        let changing = default_app_row(&changing, Category::Pdf)?;
+        assert_eq!(changing.value, "Changing…");
+        assert!(!changing.enabled);
+        assert_eq!(
+            backend.changes(),
+            [("application/pdf".to_owned(), "papers.desktop".to_owned())]
+        );
+        let row = default_app_row(&rows, Category::Pdf)?;
+        assert_eq!(row.value, "papers.desktop");
+        assert_eq!(row.note, None);
+        let selected = row.choices.iter().find(|choice| choice.selected);
+        assert_eq!(
+            selected.map(|choice| choice.id.as_str()),
+            Some("papers.desktop")
+        );
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_choose_default_app_failed_change_shows_failure_and_keeps_old_default(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("default-apps-change-failed");
+        let shell = create_shell(cx, &config_path)?;
+        let backend = desktop_defaults().with_failing_changes();
+        let (page, worker) = open_default_apps(cx, &shell, backend.clone())?;
+        answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Exec
+        cx.update(|cx| {
+            page.update(cx, |page, cx| {
+                page.choose(Category::Pdf, "papers.desktop".to_owned(), cx);
+            })
+        });
+        let rows = answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Check
+        assert_eq!(backend.changes().len(), 1);
+        let row = default_app_row(&rows, Category::Pdf)?;
+        assert_eq!(row.value, "old.desktop");
+        let note = row.note.as_deref().ok_or("Should show the failed change")?;
+        assert_eq!(note, "GIO could not change the default application");
+        assert!(!note.contains(GIO_STDERR), "{note:?}");
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_open_default_apps_missing_gio_is_unavailable_without_command_output(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("default-apps-missing-gio");
+        let shell = create_shell(cx, &config_path)?;
+        let backend = desktop_defaults().with_missing_tool();
+
+        // -- Exec
+        let (page, worker) = open_default_apps(cx, &shell, backend)?;
+        let rows = answered_default_app_rows(cx, &page, &worker)?;
+
+        // -- Check
+        for row in &rows {
+            assert_eq!(row.value, "Unavailable", "{row:?}");
+            assert!(!row.enabled, "{row:?}");
+            assert_eq!(
+                row.note.as_deref(),
+                Some("The gio tool from GLib is not installed")
+            );
+        }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_open_default_apps_offline_shell_starts_no_worker_and_is_unavailable(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("default-apps-offline");
+        let shell = create_shell(cx, &config_path)?;
+
+        // -- Exec
+        // No worker is connected, so only the page itself could start GIO.
+        let panel = open_settings_panel(cx, &shell)?;
+        let page = cx.read(|cx| panel.read(cx).default_apps.clone());
+        cx.update(|cx| panel.update(cx, |panel, cx| panel.open_default_apps(cx)));
+        cx.update(|cx| {
+            page.update(cx, |page, cx| {
+                page.choose(Category::Pdf, "papers.desktop".to_owned(), cx);
+            })
+        });
+        cx.run_until_parked();
+
+        // -- Check
+        let rows = cx.read(|cx| page.read(cx).rows(cx));
+        assert_eq!(rows.len(), Category::ALL.len());
+        for row in &rows {
+            assert_eq!(row.value, "Unavailable", "{row:?}");
+            assert!(!row.enabled, "{row:?}");
+            assert!(row.choices.is_empty(), "{row:?}");
+        }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_ui_font_lists_emoji_fallback_once_font_is_available(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let fallbacks = |cx: &mut TestAppContext| cx.update(|cx| materials::ui_font(cx).fallbacks);
+        assert_eq!(fallbacks(cx), None);
+
+        // -- Exec
+        cx.update(|cx| cx.set_global(materials::EmojiFallback));
+
+        // -- Check
+        let listed = fallbacks(cx).ok_or("Should list a font fallback")?;
+        assert_eq!(listed.fallback_list(), ["Noto Color Emoji"]);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_load_emoji_fallback_needs_installed_family_or_readable_font_file(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        let text_system = cx.update(|cx| std::sync::Arc::clone(cx.text_system()));
+        let installed = ["Noto Color Emoji".to_owned()];
+        let missing = scenario_path("no-emoji-font");
+
+        // -- Exec & Check
+        assert!(crate::load_emoji_fallback(&text_system, &installed, None));
+        assert!(!crate::load_emoji_fallback(&text_system, &[], None));
+        assert!(!crate::load_emoji_fallback(
+            &text_system,
+            &[],
+            Some(&missing)
+        ));
+
+        Ok(())
+    });
+}
+
 // region:    --- Test Support
 
 /// Runs a scenario body and fails the test when the body returns an error.
@@ -1219,6 +1448,58 @@ fn poll_volume_until(
 
 fn shows_wpctl_stderr(text: &str) -> bool {
     text.contains("rtkit_get_bus") || text.contains("Could not connect to PipeWire")
+}
+
+/// The associations of a desktop with two PDF viewers and no text editor.
+fn desktop_defaults() -> FakeBackend {
+    FakeBackend::default()
+        .with_applications("application/pdf", &["old.desktop", "papers.desktop"])
+        .with_applications("x-scheme-handler/https", &["browser.desktop"])
+        .with_applications("x-scheme-handler/mailto", &["mail.desktop"])
+        .with_applications("inode/directory", &["files.desktop"])
+}
+
+fn open_settings_panel(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+) -> Result<Entity<SettingsPanel>> {
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+    let panel = cx.read(|cx| shell.read(cx).settings_entity.clone());
+    Ok(panel.ok_or("Should have the Settings panel")?)
+}
+
+/// Opens Settings on the Default Apps page, with a hand-run worker on
+/// `backend` in place of the GIO worker.
+fn open_default_apps(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    backend: FakeBackend,
+) -> Result<(Entity<DefaultAppsPage>, ManualWorker)> {
+    let panel = open_settings_panel(cx, shell)?;
+    let page = cx.read(|cx| panel.read(cx).default_apps.clone());
+    let (worker, channels) = ManualWorker::new(backend);
+    cx.update(|cx| page.update(cx, |page, cx| page.connect(channels, cx)));
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.open_default_apps(cx)));
+    Ok((page, worker))
+}
+
+/// Lets the worker answer what the page asked, and returns the rows the page
+/// shows afterwards.
+fn answered_default_app_rows(
+    cx: &mut TestAppContext,
+    page: &Entity<DefaultAppsPage>,
+    worker: &ManualWorker,
+) -> Result<Vec<Row>> {
+    worker.answer_requests()?;
+    cx.run_until_parked();
+    Ok(cx.read(|cx| page.read(cx).rows(cx)))
+}
+
+fn default_app_row(rows: &[Row], category: Category) -> Result<&Row> {
+    Ok(rows
+        .iter()
+        .find(|row| row.category == category)
+        .ok_or("Should list the category")?)
 }
 
 /// A frost panel window with nothing inside.

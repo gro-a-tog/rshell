@@ -1,12 +1,12 @@
 # Settings panel
 
-Settings is a frosted panel under the right side of the bar, with Wallpaper, Appearance, and Shell pages. A user opens it, changes wallpaper, appearance, and shell options, applies them, and expects the change to take effect at once and to persist in `~/.config/rshell/`.
+Settings is a frosted panel under the right side of the bar, with Wallpaper, Appearance, Shell, and Default Apps pages. A user opens it, changes wallpaper, appearance, and shell options, applies them, and expects the change to take effect at once and to persist in `~/.config/rshell/`.
 
 ## Sub-features
 
 - `settings-open` maps the panel on the Wallpaper page, showing the current wallpaper configuration.
 - `settings-close` removes the panel.
-- `settings-pages` switches between Wallpaper, Appearance, and Shell.
+- `settings-pages` switches between Wallpaper, Appearance, Shell, and Default Apps.
 - `settings-control` changes an option on a page without applying it.
 - `settings-apply` validates a change, applies it, and saves `wallpaper.json` or `shell.json` atomically.
 
@@ -27,8 +27,8 @@ Preconditions:
 
 - **Open.** Run `V run -- rshell settings`. Exit code `0` and stdout `opened`.
 - **Surface mapped.** Run `V wait-layer rshell-system-menu`. It reports 1 layer surface, 384x400 at 884,44 on the 1280x720 output, next to an `rshell-popup-backdrop`.
-- **Current configuration shown.** Run `V shot settings-open --settle rshell-system-menu`. The screenshot shows the title `Settings`, the `Wallpaper`, `Appearance`, and `Shell` tabs with Wallpaper selected, `Fit` set to `Fill`, the `Static path` field holding the run's fixture path (`.../scratch/fixtures/wallpaper.png`), an `Apply Static` button, and the status `Ready`.
-- **Switch page.** Click the `Shell` tab. Run `V pointer click 1094 115`. It prints `clicked left at 1094,115` and `cursor at 1094,115`. The `Wallpaper` tab is at 937,115 and `Appearance` at 1022,115.
+- **Current configuration shown.** Run `V shot settings-open --settle rshell-system-menu`. The screenshot shows the title `Settings`, the `Wallpaper`, `Appearance`, `Shell`, and `Default Apps` tabs with Wallpaper selected, `Fit` set to `Fill`, the `Static path` field holding the run's fixture path (`.../scratch/fixtures/wallpaper.png`), an `Apply Static` button, and the status `Ready`.
+- **Switch page.** Click the `Shell` tab. Run `V pointer click 1094 115`. It prints `clicked left at 1094,115` and `cursor at 1094,115`. The `Wallpaper` tab is at 937,115, `Appearance` at 1022,115, and `Default Apps` at 1168,115.
 - **Page changed.** Run `V pointer move 640 600`, then `V shot settings-shell --settle rshell-system-menu`. The screenshot shows the `Shell` tab selected, the heading `Shell`, the `24-hour` and `12-hour` buttons with `24-hour` selected, and the `Bar output` field. The Wallpaper page's `Fit:` row is gone.
 - **Change a control.** Click `12-hour`. Run `V pointer click 998 188`, then `V shot settings-12-hour --settle rshell-system-menu`. `12-hour` is now the selected button. The bar clock still reads 24-hour time, such as `00:21`, because nothing is applied yet.
 - **Reach Apply.** Scroll the page to its end. Run `V pointer scroll 1076 300 20`. The page stops at the bottom, where `Apply Shell` sits at 942,381.

@@ -3,6 +3,7 @@
 use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgba};
 
 use super::ShellApp;
+use super::default_apps_page::DefaultAppsPage;
 use crate::services::night_light;
 use crate::services::shell_config::{AppearanceSettings, Knob, MAX_MIN_CORNER_RADIUS};
 use crate::theme::{ControlState, Tokens, materials};
@@ -15,6 +16,7 @@ enum SettingsPage {
     Wallpaper,
     Appearance,
     Shell,
+    DefaultApps,
 }
 
 /// A tuning setting on the Appearance page.
@@ -53,6 +55,9 @@ pub(super) struct SettingsPanel {
     night_light_error: Option<crate::Failure>,
     pending_browse_path: Option<String>,
     pending_bar_output: Option<String>,
+
+    /// The Default Apps page, which owns its own state and worker.
+    pub(super) default_apps: Entity<DefaultAppsPage>,
 }
 
 impl SettingsPanel {
@@ -125,6 +130,7 @@ impl SettingsPanel {
                 Err(error) => (None, Some(Err(crate::Error::from(error).into()))),
             }
         };
+        let default_apps = cx.new(|_| DefaultAppsPage::new(shell.clone()));
         Self {
             shell,
             static_path_state,
@@ -144,8 +150,17 @@ impl SettingsPanel {
             night_light_error: None,
             pending_browse_path: None,
             pending_bar_output: None,
+            default_apps,
             page: SettingsPage::Wallpaper,
         }
+    }
+
+    /// Show the Default Apps page and read the defaults in effect.
+    pub(super) fn open_default_apps(&mut self, cx: &mut Context<Self>) {
+        self.page = SettingsPage::DefaultApps;
+        self.status = None;
+        self.default_apps.update(cx, |page, cx| page.open(cx));
+        cx.notify();
     }
 
     fn night_light_row(
@@ -277,11 +292,13 @@ impl Render for SettingsPanel {
             panel.status = None;
             cx.notify();
         });
+        let on_page_default_apps = cx.listener(|panel, _, _, cx| panel.open_default_apps(cx));
 
         let body: gpui_kit::AnyElement = match self.page {
             SettingsPage::Wallpaper => self.wallpaper_page(&tokens, cx).into_any_element(),
             SettingsPage::Appearance => self.appearance_page(&tokens, cx).into_any_element(),
             SettingsPage::Shell => self.shell_page(&tokens, cx).into_any_element(),
+            SettingsPage::DefaultApps => self.default_apps.clone().into_any_element(),
         };
 
         div()
@@ -292,6 +309,7 @@ impl Render for SettingsPanel {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(choice_button(
                         "page-wallpaper",
@@ -314,6 +332,14 @@ impl Render for SettingsPanel {
                         "Shell",
                         self.page == SettingsPage::Shell,
                         on_page_shell,
+                        ink,
+                        &tokens,
+                    ))
+                    .child(choice_button(
+                        "page-default-apps",
+                        "Default Apps",
+                        self.page == SettingsPage::DefaultApps,
+                        on_page_default_apps,
                         ink,
                         &tokens,
                     )),

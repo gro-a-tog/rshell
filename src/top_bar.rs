@@ -15,7 +15,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::{
     Animation, AnimationExt, Context, Div, FontWeight, IntoElement, SharedString, TextRun, Window,
-    div, font, prelude::*, px,
+    div, prelude::*, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -78,40 +78,36 @@ pub fn render(
             )
         });
 
-    div()
-        .size_full()
-        .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
-        .font_features(materials::tabular_numbers())
-        .child(
-            div()
-                .h(px(BAR_HEIGHT))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .bg(materials::bar_background(&tokens))
-                .border_b_1()
-                .border_color(materials::bar_edge(&tokens))
-                .child(render_workspaces(&chips, &tokens, cx))
-                .child(render_title(title, app_name, &tokens))
-                .children(
-                    settings
-                        .show_launcher
-                        .then(|| render_launcher_button(shell, cx)),
-                )
-                .child(render_status(
-                    status,
-                    command_error,
-                    osd,
-                    media,
-                    &tokens,
-                    window,
-                    cx,
-                ))
-                .child(system_menu::render_sensor_trigger(shell, cx))
-                .child(system_menu::render_trigger(shell, cx)),
-        )
+    div().size_full().font(materials::ui_font(cx)).child(
+        div()
+            .h(px(BAR_HEIGHT))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(materials::bar_background(&tokens))
+            .border_b_1()
+            .border_color(materials::bar_edge(&tokens))
+            .child(render_workspaces(&chips, &tokens, cx))
+            .child(render_title(title, app_name, &tokens))
+            .children(
+                settings
+                    .show_launcher
+                    .then(|| render_launcher_button(shell, cx)),
+            )
+            .child(render_status(
+                status,
+                command_error,
+                osd,
+                media,
+                &tokens,
+                window,
+                cx,
+            ))
+            .child(system_menu::render_sensor_trigger(shell, cx))
+            .child(system_menu::render_trigger(shell, cx)),
+    )
 }
 
 /// Build the workspace chips from the confirmed state.
@@ -325,8 +321,7 @@ fn render_media_label(
         return viewport.child(label[..prefix_end].to_owned());
     }
 
-    let mut font = font(gpui_kit::component::Theme::global(cx).font_family.clone());
-    font.features = materials::tabular_numbers();
+    let font = materials::ui_font(cx);
     let measure = |text: SharedString| {
         let len = text.len();
         window
