@@ -43,40 +43,30 @@ Each property is one TLC run with its own `.cfg` file. `run` reads the expected 
 |---|---|---|---|---|
 | `departed` | `DepartedItemLeaves` | Once an app leaves the bus, its item leaves the registry for good. | The tray keeps a dead icon, and clicking it fails. | holds |
 | `wellknown-shows` | `WellKnownItemShows` | An app that registers under an `org.kde.StatusNotifierItem-*` name and stays on the bus ends up in the registry for good. | A running app has no tray icon. | holds |
-| `pathonly-shows` | `PathOnlyItemShows` | An app that registers by object path and stays on the bus ends up in the registry for good. | A running app has no tray icon until rshell or the app restarts. | violated by F1 |
-| `stays` | `RegisteredItemStays` | The registry never drops the item of an app that registered and is still on the bus. | A running app's icon disappears or never shows. | violated by F1 |
+| `pathonly-shows` | `PathOnlyItemShows` | An app that registers by object path and stays on the bus ends up in the registry for good. | A running app has no tray icon until rshell or the app restarts. | holds |
+| `stays` | `RegisteredItemStays` | The registry never drops the item of an app that registered and is still on the bus. | A running app's icon disappears or never shows. | holds |
 
 ## Known findings
 
-### F1: a registration that lands during a scan is dropped
+None are open. The next finding is F2.
 
-`scan_items` drops every registry key whose bus name was missing from its `ListNames` reply. An app that connects after that reply and registers before the drop loses its item, although it is still running. The bug came in with `0187f18`, which added the `retain`.
+## Fixed findings
 
-The counterexample, in the code's steps:
+### F1: a registration that landed during a scan was dropped
 
-1. `scan_items` calls `ListNames`. The app is not on the bus yet.
-2. `scan_items` copies the registry keys and adds the `org.kde.StatusNotifierItem-*` names from the reply.
-3. The app connects to the session bus and gets a unique name, such as `:1.99`.
-4. The app calls `RegisterStatusNotifierItem` with its object path, such as `/StatusNotifierItem`.
-5. `register_status_notifier_item` joins the sender and the path into `:1.99/StatusNotifierItem`, reads the item with `read_item`, and inserts it into the registry.
-6. `scan_items` locks the registry and runs `registry.retain(|id, _| active.contains(&id.bus_name))`. `:1.99` is not in `active`, so the item is deleted.
-7. Each later scan starts from the registry keys and the `org.kde.StatusNotifierItem-*` names in `ListNames`. Neither holds `:1.99`, so the item never comes back. Apps usually register again only when `org.kde.StatusNotifierWatcher` changes owner, so the icon stays missing until rshell or the app restarts.
+Fixed in `dd11a82`. The bug came in with `0187f18`. `scan_items` called `ListNames`, then copied the registry keys, then ran `registry.retain(|id, _| active.contains(&id.bus_name))`. An app that connected after `ListNames` and registered before the `retain` lost its item while it was still running. A scan never finds an app that registered by object path under its unique name, such as `:1.99`, so that app's icon stayed missing until rshell or the app restarted. The window was as long as the scan's item reads, up to 1.5 seconds for each item that did not answer.
 
-Step 5 can also land before step 2. The copy then holds `:1.99`, but the filter on `active` skips it, and step 6 drops it the same way.
+`scan_items` now copies the registry keys into `known` before `ListNames`, and the commit removes only `departed`, the keys in `known` whose bus name is missing from the reply. A key registered after the copy is not in `known`, so it stays. A key in `known` was registered before `ListNames`, so a missing bus name means its app left. Each half of the fix is needed: reverting either one alone breaks `PathOnlyItemShows` and `RegisteredItemStays` (see [Proof that the check can fail](#proof-that-the-check-can-fail)).
 
-An app that registers under an `org.kde.StatusNotifierItem-*` name loses its item at step 6 too. The next scan finds the name in `ListNames` and adds the item again. `scan_items` publishes the registry only after it finishes, so the tray shows the icon one scan late. That case is why `stays` is violated while `wellknown-shows` holds.
-
-The window between steps 1 and 6 is the time `scan_items` takes to read every known item. Each read makes up to two `GetAll` calls, one per item interface, with the 750 ms method timeout from `StatusNotifier::register`. One item that does not answer stretches the window to about 1.5 seconds per scan, against 500 ms between scans.
-
-The model accepts this fix. Copy the registry keys before `ListNames`, and build the identities to read from that copy. In the `retain`, drop only keys that came from the copy: `active.contains(&id.bus_name) || !copied.contains(id)`. A registration after the copy survives. An app that registered before the copy was already on the bus for `ListNames`. A model of that fix passed all four properties on 2026-11-29.
+`test_services_status_notifier_scan_items_keeps_path_registration_during_scan` holds a scan between `ListNames` and its commit, registers an app by object path, and checks that the tray shows the app's item through three more scans. It fails without the fix.
 
 ## Judge a result
 
 `run` prints each counterexample as numbered steps in the code's words, taken from the model's `last` variable.
 
 - **`holds`**: nothing to do.
-- **`finding`**: a known finding still reproduces. Confirm that its steps match the finding's pattern. For F1, an app connects after `scan_items: ListNames`, and its `registry insert` lands before `scan_items: retain active, insert read items`. A different pattern is a new failure that the known finding hides. Treat it as `VIOLATED`.
-- **`VIOLATED`**: a new failure. Replay each step against the code with the [map from the model to the code](#map-from-the-model-to-the-code). If a step cannot happen in the code, the model is wrong. Fix the model and say what was wrong. If every step can happen, the code breaks the promise. Report the steps in the code's words and the harm in one sentence. Do not weaken the property or the model to make it pass.
+- **`finding`**: a known finding still reproduces. Confirm that its steps match the pattern in the finding's entry. A different pattern is a new failure that the known finding hides. Treat it as `VIOLATED`.
+- **`VIOLATED`**: a new failure. If the steps match a fixed finding, its fix regressed. Replay each step against the code with the [map from the model to the code](#map-from-the-model-to-the-code). If a step cannot happen in the code, the model is wrong. Fix the model and say what was wrong. If every step can happen, the code breaks the promise. Report the steps in the code's words and the harm in one sentence. Do not weaken the property or the model to make it pass.
 - **`HOLDS` for a known finding**: the code or the model changed. Confirm in the code that the bug is fixed. Then change its status in the property table to `holds`, and move the finding to a short "Fixed" note with the commit. Revert the fix in a scratch change, mirror it in the model, and confirm that the property fails again.
 
 ## Update the model after a code change
@@ -94,7 +84,7 @@ For drift built up across many commits that skipped this skill, run `/pstack:mai
 
 ## Coverage
 
-Sync commit: `1634ed0aa61fb4e5f85e3f6e3e7a5be14ac9cac1`
+Sync commit: `dd11a82231d58cf1ab11d048fccfc21d037591e6`
 
 Move the sync commit forward only after you confirm that the model describes the code at the new commit. `run` reads the sync commit and the files below from this file, and reports any change to those files since that commit.
 
@@ -113,17 +103,17 @@ Line numbers are at the sync commit.
 | `Register(a)` | The app's `RegisterStatusNotifierItem` call. | One message. |
 | `HandlerRead(a)` | `status_notifier.rs:88-94`: the service from the sender and the path, then `read_item(&service)`, which calls `read_item_with` (`status_notifier.rs:123-196`). | Up to two `GetAll` round trips that touch no shared state. Only the outcome matters, and it succeeds only while the app is on the bus. |
 | `HandlerInsert(a)` | `status_notifier.rs:95-99`: `self.registry.lock()...insert(identity, item)`. | One registry lock. |
-| `ScanList` | `status_notifier.rs:254`: `ListNames`. | The bus daemon answers with one snapshot. |
-| `ScanCopy` | `status_notifier.rs:257-274`: copy the registry keys, add each `org.kde.StatusNotifierItem-*` and `org.freedesktop.StatusNotifierItem-*` name at `ITEM_PATH`, and keep the identities whose bus name is in `active`. | The lock covers only the copy. The rest is local. |
-| `ScanRead(a)` | `status_notifier.rs:275-277`: `read_item_with` for one identity. | Up to two `GetAll` round trips outside the lock. |
-| `ScanCommit` | `status_notifier.rs:279-283`: `retain` by `active`, then insert each read item. | One registry lock held for both. |
-| `Fairness` | `tray_worker.rs:105` and `tray_worker.rs:125-126`, plus `status_notifier.rs:240`. | The worker scans whenever `recv_timeout(SCAN_INTERVAL)` times out. |
+| `ScanCopy` | `status_notifier.rs:259-265`: copy the registry keys into `known`. | The lock covers only the copy. |
+| `ScanList` | `status_notifier.rs:266-279`: `ListNames`, then split `known` by `active` into the `identities` to read and `departed`, and add each `org.kde.StatusNotifierItem-*` and `org.freedesktop.StatusNotifierItem-*` name at `ITEM_PATH`. | The bus daemon answers with one snapshot. The rest is local. |
+| `ScanRead(a)` | `status_notifier.rs:280-285`: `read_item_with` for one identity. | Up to two `GetAll` round trips outside the lock. |
+| `ScanCommit` | `status_notifier.rs:286-292`: remove each key in `departed`, then insert each read item. | One registry lock held for both. |
+| `Fairness` | `tray_worker.rs:107` and `tray_worker.rs:126-127`, plus `status_notifier.rs:240`. | The worker scans whenever `recv_timeout(SCAN_INTERVAL)` times out. |
 
 `anchors` holds the code of each row, and `run` reports a row whose code is gone.
 
 ## Bounds and assumptions
 
-The configurations check one app that registers by object path (`p`) and two apps that register under `org.kde.StatusNotifierItem-*` names (`w1`, `w2`). Each app connects at most once, registers at most once, and exits at most once. An app can already be on the bus when the watcher starts. TLC explores every interleaving of these app lifetimes with any number of scans, about 400,000 distinct states per run. The scan reads its identities in any order, which covers the `BTreeSet` order the code uses.
+The configurations check one app that registers by object path (`p`) and two apps that register under `org.kde.StatusNotifierItem-*` names (`w1`, `w2`). Each app connects at most once, registers at most once, and exits at most once. An app can already be on the bus when the watcher starts. TLC explores every interleaving of these app lifetimes with any number of scans, about 170,000 distinct states per run. The scan reads its identities in any order, which covers the `BTreeSet` order the code uses.
 
 The model assumes the following:
 
@@ -143,14 +133,19 @@ The model does not cover the following:
 
 ## Proof that the check can fail
 
-On 2026-11-29, at the sync commit, each scratch break below went into the real code first. `run` exited 3 and named the anchor whose code was gone. The break was then mirrored in the model, as [Update the model after a code change](#update-the-model-after-a-code-change) says, and the property it guards failed. Both changes were then dropped, and `run` exited 0 again.
+On 2026-11-29, at the sync commit, each scratch break below went into the real code first. `run` exited 3 and named the anchors whose code was gone. The break was then mirrored in the model, as [Update the model after a code change](#update-the-model-after-a-code-change) says, and the properties it guards failed. Both changes were then dropped, and `run` exited 0 again.
 
-| Scratch break in `status_notifier.rs` | Anchor `run` named | Result after mirroring it in the model |
+| Scratch break in `status_notifier.rs` | Anchors `run` named | Result after mirroring it in the model |
 |---|---|---|
-| Delete `registry.retain(\|id, _\| active.contains(&id.bus_name));` | `ScanCommit` | `DepartedItemLeaves` violated: an app registers, leaves the bus, and its item stays forever. |
-| Delete the loop that adds `org.kde.StatusNotifierItem-*` names from `ListNames` | `ScanCopy` | `WellKnownItemShows` violated: an F1 drop is never repaired. |
+| Revert the F1 fix: call `ListNames` before the copy, and run `registry.retain(\|id, _\| active.contains(&id.bus_name));` in place of the loop that removes `departed` | `ScanCopy`, `ScanCommit` | `PathOnlyItemShows` and `RegisteredItemStays` violated in F1's pattern. |
+| Keep the copy before `ListNames`, but retain by `active` in place of the loop that removes `departed` | `ScanCommit` | `PathOnlyItemShows` and `RegisteredItemStays` violated: an app connects after `ListNames` and registers before the commit. |
+| Keep the loop that removes `departed`, but call `ListNames` before the copy | `ScanCopy` | `PathOnlyItemShows` and `RegisteredItemStays` violated: an app connects after `ListNames` and registers before the copy, so its key lands in `departed`. |
+| Delete the loop that removes `departed` | `ScanCommit` | `DepartedItemLeaves` violated: an app registers, leaves the bus, and its item stays forever. |
+| Delete the loop that adds `org.kde.StatusNotifierItem-*` names from `ListNames`, and retain by `active` in place of the loop that removes `departed` | `ScanList`, `ScanCommit` | `WellKnownItemShows` violated: a drop like F1's is never repaired. |
 
-`PathOnlyItemShows` and `RegisteredItemStays` fail on the current code through F1.
+Deleting the loop that adds `org.kde.StatusNotifierItem-*` names breaks no property on its own. `register_status_notifier_item` inserts the item of a well-known app that registers, and no scan removes it while the app is on the bus, so the loop is a second way to show that item. `run` still names the `ScanList` anchor for that break.
+
+The regression test fails under the first two breaks. The third break needs a registration between `ListNames` and the copy, and only the model reaches that order.
 
 ## Files
 

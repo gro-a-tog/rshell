@@ -7,13 +7,13 @@
 HandlerRead src/services/status_notifier.rs let service = if service.starts_with('/') { let sender = header.sender().map(|s| s.to_string()).unwrap_or_default(); format!("{sender}{service}")
 HandlerRead src/services/status_notifier.rs if let Some(item) = read_item(&service) {
 HandlerInsert src/services/status_notifier.rs let identity = item.identity(); self.registry.lock().unwrap_or_else(PoisonError::into_inner).insert(identity, item);
-ScanList src/services/status_notifier.rs let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else { return; };
-ScanCopy src/services/status_notifier.rs let mut identities: std::collections::BTreeSet<_> = self.registry.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
-ScanCopy src/services/status_notifier.rs if name.starts_with(ITEM_PREFIX) || name.starts_with("org.freedesktop.StatusNotifierItem-") { identities.insert(TrayItemIdentity::new(name, ITEM_PATH)); }
-ScanCopy src/services/status_notifier.rs let active: std::collections::HashSet<_> = names.iter().collect();
-ScanCopy src/services/status_notifier.rs .filter(|id| active.contains(&id.bus_name))
+# ScanCopy holds the copy and the ListNames call after it, so moving
+# ListNames above the copy shows as a change.
+ScanCopy src/services/status_notifier.rs let known: Vec<_> = self.registry.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect(); let Ok(names) = proxy.call::<_, _, Vec<String>>("ListNames", &()) else { return; };
+ScanList src/services/status_notifier.rs let active: HashSet<_> = names.iter().collect(); let (mut identities, departed): (BTreeSet<_>, BTreeSet<_>) = known.into_iter().partition(|id| active.contains(&id.bus_name));
+ScanList src/services/status_notifier.rs if name.starts_with(ITEM_PREFIX) || name.starts_with("org.freedesktop.StatusNotifierItem-") { identities.insert(TrayItemIdentity::new(name, ITEM_PATH)); }
 ScanRead src/services/status_notifier.rs .filter_map(|id| { read_item_with(&self.conn, &format!("{}{}", id.bus_name, id.object_path)) })
-ScanCommit src/services/status_notifier.rs let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner); registry.retain(|id, _| active.contains(&id.bus_name)); for item in items { registry.insert(item.identity(), item); }
+ScanCommit src/services/status_notifier.rs let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner); for id in &departed { registry.remove(id); } for item in items { registry.insert(item.identity(), item); }
 Fairness src/services/status_notifier.rs notifier.scan_items(); Ok(notifier)
 Fairness src/services/tray_worker.rs match cmd_rx.recv_timeout(SCAN_INTERVAL) {
 Fairness src/services/tray_worker.rs Err(mpsc::RecvTimeoutError::Timeout) => { notifier.scan_items();
