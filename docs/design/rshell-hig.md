@@ -340,11 +340,12 @@ The OSD, a single-line frost pill under the bar, shows the result of a person's 
 - **Why.** Text in the bar pushes the layout around, and the bar has no room for a readable error.
 - **Do.** Show a brightness change in the OSD pill.
 - **Don't.** Write an OSD message or a command error into the bar.
-- **Today.** `render_status` (`src/top_bar.rs`) draws `osd` and `command_error` inside the bar.
 
 ### 7.2 Time the OSD by its kind
 
 **Proposal.** A level OSD shows an icon, a 6 px track, and the value, stays 1.5 s after the last change, and updates in place without a queue. An error OSD shows the danger icon, one sentence, and a "Details" link to Information, stays 6 s, and pauses while hovered. The pill slides out from behind the bar's glass (§6.1).
+
+- **Today.** Every notice stays `OSD_DURATION`, 2 s (`src/app/osd.rs`). A level is one line of text, such as "Volume 45%", and an error has no "Details" link. The pill already updates in place and slides out from behind the bar.
 
 ### 7.3 Show a failure on the control that failed
 
@@ -359,7 +360,7 @@ An error is a plain sentence in danger ink with an icon. Never show raw error te
 - **Why.** Accent means "act on this" or "selected" (§5.1), and the icon carries the error for people who cannot see the colour.
 - **Do.** "Wi-Fi and Bluetooth controls aren't available." in danger ink with an icon.
 - **Don't.** "Failed to connect to address unix:path=…".
-- **Today.** `handle_update` (`src/app.rs`) sends `error.to_string()` to the OSD, as the launch and media failures also do. `quick_controls` shows the raw D-Bus error. `render_chip` marks a failed workspace with an accent border and " failed" in accent ink.
+- **Today.** `quick_controls` (`src/app/system_menu.rs`) shows the raw D-Bus error.
 
 ### 7.5 Say what failed, why, and what to do
 
@@ -568,7 +569,7 @@ The review ranks these lanes, and each assumes the tokens branch. Status on 30 N
 
 | # | Lane | Status |
 |---|---|---|
-| 1 | Feedback out of the bar: the OSD pill with readable errors | In progress |
+| 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/app/osd.rs` and `src/app/mishap.rs` |
 | 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | In progress |
 | 3 | Control vocabulary in `theme::materials`, with `selected` apart from `focused` | In progress |
 | 4 | Type pass: Cantarell, the type scale, sentence case, no instruction text | Waiting for the owner |

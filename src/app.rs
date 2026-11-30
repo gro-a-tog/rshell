@@ -37,18 +37,21 @@ use crate::services::session::{Session, SessionConfig, SessionUpdate};
 use crate::services::state_sync::{
     ConnectionStatus, SessionAvailability, apply_event, apply_monitors, apply_snapshot,
 };
-use crate::theme::{ControlState, MaterialType, Tokens, materials};
+use crate::theme::{ControlState, CubicBezier, MaterialType, Tokens, materials};
 
 mod backdrop;
 pub(crate) mod bar_tooltip;
 mod default_apps_page;
 mod dock;
 pub(crate) mod emerge;
+mod mishap;
+mod osd;
 mod settings;
 pub(crate) mod system_menu;
 mod toast;
 mod workspace_drag;
 use crate::top_bar;
+use mishap::Mishap;
 use settings::SettingsPanel;
 
 /// Namespace of the bar's layer-shell surface.
@@ -221,10 +224,10 @@ pub struct ShellApp {
     lock_keys: [bool; 2],
     keep_awake: Option<zbus::zvariant::OwnedFd>,
     keep_awake_pending: bool,
-    control_feedback: system_menu::ControlFeedback,
     volume_worker: Option<crate::services::volume_worker::VolumeWorker>,
-    osd: OsdState,
-    command_feedback_until: Option<std::time::Instant>,
+
+    /// The OSD notice and the pill that shows it under the bar.
+    osd: osd::Osd,
     backlight_worker: Option<crate::services::backlight_worker::BacklightWorker>,
     battery_worker: Option<crate::services::battery_worker::BatteryWorker>,
     media_worker: Option<crate::services::mpris_worker::MediaWorker>,
@@ -879,9 +882,7 @@ impl ShellApp {
                                 crate::services::tray_worker::TrayResult::ActivateFailed(
                                     error,
                                 ) => {
-                                    shell.failure_history
-                                        .record("Activate system tray item", error.clone());
-                                    shell.osd.set(format!("Tray action failed: {error}"));
+                                    shell.osd.fail(Mishap::TrayItem, error, &mut shell.failure_history);
                                     cx.notify();
                                 }
                             }
@@ -916,7 +917,7 @@ impl ShellApp {
                                     .get(&id)
                                     .map(|entry| entry.name.clone())
                                     .unwrap_or_else(|| id.clone());
-                                shell.osd.set(format!("Launched {name}"));
+                                shell.osd.show(format!("Launched {name}"));
                                 if shell.pending_picker_launch == Some(request) {
                                     shell.close_launcher(cx);
                                 }
@@ -926,14 +927,12 @@ impl ShellApp {
                                 if shell.pending_picker_launch == Some(request) {
                                     shell.pending_picker_launch = None;
                                 }
-                                shell.failure_history
-                                    .record("Launch application", message.clone());
                                 let name = shell
                                     .app_catalog
                                     .get(&id)
                                     .map(|entry| entry.name.clone())
                                     .unwrap_or_else(|| id.clone());
-                                shell.osd.set(format!("Launch failed for {name}: {message}"));
+                                shell.osd.fail(Mishap::Launch { name }, message, &mut shell.failure_history);
                                 cx.notify();
                             }
                         }
@@ -1024,9 +1023,7 @@ impl ShellApp {
                                 crate::services::mpris_worker::MediaResult::ActionFailed(
                                     error,
                                 ) => {
-                                    shell.failure_history
-                                        .record("Control media playback", &error);
-                                    shell.osd.set(format!("Media error: {error}"));
+                                    shell.osd.fail(Mishap::Media, &error, &mut shell.failure_history);
                                     cx.notify();
                                 }
                             }
@@ -1065,7 +1062,7 @@ impl ShellApp {
                                 {
                                     let pct = d.percentage();
                                     if adjusted || shell.brightness_level.is_some_and(|previous| previous != pct) {
-                                        shell.control_feedback.show_brightness(std::time::Instant::now());
+                                        shell.osd.show(format!("Brightness {pct}%"));
                                     }
                                     shell.brightness_level = Some(pct);
                                     cx.notify();
@@ -1075,9 +1072,7 @@ impl ShellApp {
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Error(e) => {
-                                    shell.failure_history
-                                        .record("Adjust screen brightness", &e);
-                                    shell.osd.set(format!("Brightness error: {e}"));
+                                    shell.osd.fail(Mishap::Brightness, &e, &mut shell.failure_history);
                                     cx.notify();
                                 }
                                 crate::services::backlight_worker::BacklightResult::Output { name, value } => {
@@ -1089,19 +1084,8 @@ impl ShellApp {
                             }
                         }
                     }
-                    // Clear OSD when its own deadline passes.
-                    let now = std::time::Instant::now();
-                    if shell.control_feedback.expire(now) {
-                        cx.notify();
-                    }
-                    if shell.osd.expired(now) {
-                        shell.osd.clear();
-                        cx.notify();
-                    }
-                    if shell.command_feedback_until.is_some_and(|until| std::time::Instant::now() >= until) {
-                        shell.command_feedback_until = None;
-                        cx.notify();
-                    }
+                    // Expire the OSD notice and keep its pill in step.
+                    shell.sync_osd(std::time::Instant::now(), cx);
                     // Detect notification changes.
                     let current_rev = shell
                         .notification_coordinator
@@ -1247,10 +1231,8 @@ impl ShellApp {
             lock_keys: [false; 2],
             keep_awake: None,
             keep_awake_pending: false,
-            control_feedback: system_menu::ControlFeedback::default(),
             volume_worker: None,
-            osd: OsdState::default(),
-            command_feedback_until: None,
+            osd: osd::Osd::default(),
             backlight_worker: None,
             battery_worker: None,
             media_worker: None,
@@ -1410,38 +1392,22 @@ impl ShellApp {
         &self.status
     }
 
-    /// The most recent command failure shown in the status cluster.
-    pub fn command_error(&self) -> Option<&crate::Failure> {
-        self.command_feedback_until
-            .filter(|until| std::time::Instant::now() < *until)
-            .and(self.coordinator.last_error())
-    }
-
-    /// The workspace whose last request failed.
+    /// The workspace whose request failed, while the OSD pill says so.
     pub fn failed_workspace(&self) -> Option<WorkspaceId> {
-        self.command_error()?;
-        match self.coordinator.last_failed_action() {
-            Some(Action::FocusWorkspace(id)) => Some(*id),
+        match self.osd.notice()?.failure()? {
+            Mishap::Workspace(id) => Some(*id),
             _ => None,
         }
     }
 
-    /// Record the coordinator's latest failed action in the diagnostics history.
+    /// Record the coordinator's latest failure in the diagnostics history, and
+    /// show it in the OSD pill.
     fn record_last_coordinator_failure(&mut self) {
-        let failure = self
-            .coordinator
-            .last_failed_action()
-            .zip(self.coordinator.last_error())
-            .map(|(action, message)| {
-                (
-                    crate::services::diagnostics::action_label(action),
-                    message.clone(),
-                )
-            });
-        if let Some((action, message)) = failure {
-            self.failure_history.record(action, message);
-            self.command_feedback_until = Some(std::time::Instant::now() + OSD_DURATION);
-        }
+        let Some(message) = self.coordinator.last_error().cloned() else {
+            return;
+        };
+        let mishap = Mishap::from(self.coordinator.last_failed_action());
+        self.osd.fail(mishap, message, &mut self.failure_history);
     }
 
     /// The local wall-clock time as `HH:MM`.
@@ -1741,7 +1707,7 @@ impl ShellApp {
         } else if self.clipboard_history_enabled() {
             self.show_clipboard_history(anchor, cx);
         } else {
-            self.osd.set("Clipboard history is disabled");
+            self.osd.show("Clipboard history is disabled");
         }
     }
 
@@ -1804,7 +1770,11 @@ impl ShellApp {
             },
             |shell| {
                 shell.clipboard_window_request = None;
-                shell.osd.set("Failed to open clipboard history");
+                shell.osd.fail(
+                    Mishap::Open(mishap::Surface::ClipboardHistory),
+                    crate::Error::custom("could not open the layer surface"),
+                    &mut shell.failure_history,
+                );
             },
         );
     }
@@ -1845,7 +1815,7 @@ impl ShellApp {
         if let Some(entity) = &self.clipboard_entity {
             entity.update(cx, |_view, cx| cx.notify());
         }
-        self.osd.set("Clipboard history cleared");
+        self.osd.show("Clipboard history cleared");
         cx.notify();
     }
 
@@ -1860,7 +1830,7 @@ impl ShellApp {
             return false;
         };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-        self.osd.set("Clipboard entry copied");
+        self.osd.show("Clipboard entry copied");
         cx.notify();
         true
     }
@@ -1956,7 +1926,11 @@ impl ShellApp {
                         .set_volume("@DEFAULT_AUDIO_SINK@".to_owned(), pct);
                     self.device_state.set_muted("@DEFAULT_AUDIO_SINK@", r.muted);
                     if adjusted || changed {
-                        self.control_feedback.show_volume(std::time::Instant::now());
+                        self.osd.show(if r.muted {
+                            "Volume muted".to_owned()
+                        } else {
+                            format!("Volume {pct}%")
+                        });
                     }
                     self.volume_error = None;
                     cx.notify();
@@ -1971,8 +1945,8 @@ impl ShellApp {
                 }
                 // The backend's own output stays in Diagnostics.
                 crate::services::volume_worker::VolumeResult::AdjustFailed(error) => {
-                    self.failure_history.record("Read or adjust volume", &error);
-                    self.osd.set("Volume error");
+                    self.osd
+                        .fail(Mishap::Volume, &error, &mut self.failure_history);
                     cx.notify();
                 }
             }
@@ -2017,10 +1991,6 @@ impl ShellApp {
                 crate::Error::custom("the media worker is not running"),
             );
         }
-    }
-
-    pub fn osd_message(&self) -> Option<&str> {
-        self.osd.message()
     }
 
     pub fn keyboard_layout(&self) -> Option<&str> {
@@ -2082,7 +2052,8 @@ impl ShellApp {
             pins.remove(index);
         }
         if let Err(error) = self.shell_config_runtime.apply(next) {
-            self.osd.set(format!("Dock favorites: {error}"));
+            self.osd
+                .fail(Mishap::DockFavorites, &error, &mut self.failure_history);
             cx.notify();
         }
     }
@@ -2125,8 +2096,9 @@ impl ShellApp {
                     Ok(inhibitor) => shell.keep_awake = Some(inhibitor),
                     Err(error) => {
                         let error = crate::Error::from(error);
-                        shell.failure_history.record("Keep Awake", &error);
-                        shell.osd.set(format!("Keep Awake failed: {error}"));
+                        shell
+                            .osd
+                            .fail(Mishap::KeepAwake, &error, &mut shell.failure_history);
                     }
                 }
                 cx.notify();
@@ -2598,9 +2570,8 @@ impl ShellApp {
                 cx.notify();
             }
             crate::services::shell_config::ConfigResult::Rejected(message) => {
-                self.failure_history
-                    .record("Apply shell settings", message.clone());
-                self.osd.set(format!("Settings error: {message}"));
+                self.osd
+                    .fail(Mishap::Settings, message.clone(), &mut self.failure_history);
                 if let Some(entity) = &self.settings_entity {
                     entity.update(cx, |panel, cx| {
                         panel.pending = false;
@@ -2727,7 +2698,11 @@ impl ShellApp {
             },
             move |shell| {
                 shell.launcher_window_request = None;
-                shell.osd.set("Failed to open the launcher");
+                shell.osd.fail(
+                    Mishap::Open(mishap::Surface::Launcher),
+                    crate::Error::custom("could not open the layer surface"),
+                    &mut shell.failure_history,
+                );
                 if let Some(reply) = failure_reply {
                     let _ = reply.send("error: failed to open launcher".to_owned());
                 }
@@ -3036,7 +3011,11 @@ impl ShellApp {
             |shell| {
                 shell.overview_window_request = None;
                 shell.stop_capture();
-                shell.osd.set("Failed to open Overview");
+                shell.osd.fail(
+                    Mishap::Open(mishap::Surface::Overview),
+                    crate::Error::custom("could not open the layer surface"),
+                    &mut shell.failure_history,
+                );
             },
         );
     }
@@ -3190,13 +3169,20 @@ impl ShellApp {
             return;
         }
         let Some(session) = self.availability.command_session() else {
-            self.osd
-                .set("Keyboard layout requires a Hyprland connection");
+            self.osd.fail(
+                Mishap::KeyboardLayout,
+                crate::Error::custom("Keyboard layout requires a Hyprland connection"),
+                &mut self.failure_history,
+            );
             return;
         };
         match self.session.switch_keyboard_layout(session) {
             Ok(()) => self.keyboard_switch_pending = true,
-            Err(error) => self.osd.set(format!("Keyboard layout: {error}")),
+            Err(error) => self.osd.fail(
+                Mishap::KeyboardLayout,
+                crate::Error::custom_from_err(error),
+                &mut self.failure_history,
+            ),
         }
     }
 
@@ -3322,7 +3308,8 @@ impl ShellApp {
             }
             SessionUpdate::WorkspaceDropFailed { session, reason } => {
                 if self.availability.is_runtime_session(session) {
-                    self.osd.set(format!("Could not move window: {reason}"));
+                    self.osd
+                        .fail(Mishap::MoveWindow, reason, &mut self.failure_history);
                     cx.notify();
                 }
             }
@@ -3420,11 +3407,15 @@ impl ShellApp {
                 self.keyboard_switch_pending = false;
                 match result {
                     Ok(layout) => {
-                        self.osd.set(format!("Keyboard layout · {}", layout.layout));
+                        self.osd
+                            .show(format!("Keyboard layout · {}", layout.layout));
                         self.keyboard_name = Some(layout.name);
                         self.keyboard_layout = Some(layout.layout);
                     }
-                    Err(error) => self.osd.set(error.to_string()),
+                    Err(error) => {
+                        self.osd
+                            .fail(Mishap::KeyboardLayout, error, &mut self.failure_history)
+                    }
                 }
                 cx.notify();
             }
@@ -3537,6 +3528,7 @@ impl ShellApp {
     fn close_bar_surface(&mut self, cx: &mut Context<Self>) {
         self.close_bar_tooltip(cx);
         self.close_notification_toast(cx);
+        self.close_osd(cx);
         self.close_system_menu(cx);
         if let Some(window) = self.bar_window.take()
             && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
@@ -4285,44 +4277,6 @@ pub fn open_smoke_window(cx: &mut App, seconds: u64) {
         cx.update(|cx| cx.quit());
     })
     .detach();
-}
-
-/// How long an OSD message stays on screen.
-pub const OSD_DURATION: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// On-screen display message with its own expiration deadline.
-///
-/// Each new message gets a fresh deadline. A later message is never cleared
-/// by the deadline of an earlier one.
-#[derive(Default)]
-pub struct OsdState {
-    message: Option<String>,
-    expires_at: Option<std::time::Instant>,
-}
-
-impl OsdState {
-    pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
-    }
-
-    /// Publish a message with a fresh deadline.
-    pub fn set(&mut self, message: impl Into<String>) {
-        self.message = Some(message.into());
-        self.expires_at = Some(std::time::Instant::now() + OSD_DURATION);
-    }
-
-    /// Whether the current message passed its deadline.
-    pub fn expired(&self, now: std::time::Instant) -> bool {
-        match self.expires_at {
-            Some(deadline) => now >= deadline,
-            None => false,
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.message = None;
-        self.expires_at = None;
-    }
 }
 
 /// Runtime information displayed inside the system menu.
@@ -5327,53 +5281,6 @@ mod tests {
         assert_eq!(ClipboardKey::from_key("Escape"), None);
         assert_eq!(ClipboardKey::from_key("Delete"), Some(ClipboardKey::Clear));
         assert_eq!(ClipboardKey::from_key("a"), None);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_app_osd_state_set_has_its_own_deadline() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut osd = OsdState::default();
-        assert!(osd.message().is_none());
-        assert!(!osd.expired(std::time::Instant::now()));
-
-        // -- Exec & Check
-        osd.set("first");
-        assert_eq!(osd.message(), Some("first"));
-        let first_deadline = osd.expires_at.ok_or("Should have a deadline")?;
-        assert!(!osd.expired(std::time::Instant::now()));
-
-        // A new message replaces the old one and gets a fresh deadline.
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        osd.set("second");
-        let second_deadline = osd.expires_at.ok_or("Should have a deadline")?;
-        assert!(second_deadline > first_deadline);
-        assert_eq!(osd.message(), Some("second"));
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_app_osd_state_clear_removes_the_message() -> Result<()> {
-        // -- Setup & Fixtures
-        let mut osd = OsdState::default();
-        osd.set("gone");
-
-        // -- Exec
-        osd.clear();
-
-        // -- Check
-        assert!(osd.message().is_none());
-        assert!(!osd.expired(std::time::Instant::now()));
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_app_osd_duration_is_two_seconds() -> Result<()> {
-        // -- Check
-        assert_eq!(OSD_DURATION, std::time::Duration::from_secs(2));
 
         Ok(())
     }

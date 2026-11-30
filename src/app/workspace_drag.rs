@@ -335,7 +335,11 @@ impl ShellApp {
                 .is_some_and(|window| window.workspace() != Some(workspace))
             && let Err(error) = self.session.drop_window(session, address, workspace)
         {
-            self.osd.set(format!("Could not move window: {error}"));
+            self.osd.fail(
+                mishap::Mishap::MoveWindow,
+                crate::Error::custom_from_err(error),
+                &mut self.failure_history,
+            );
         }
         self.close_workspace_drag(cx);
     }

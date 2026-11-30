@@ -134,7 +134,7 @@ pub struct Translucent {
     tint: Color,
     fallback: Color,
     floor: Opacity,
-    inks: [Color; 2],
+    inks: Vec<Color>,
     states: &'static [ControlState],
 }
 
@@ -361,7 +361,7 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: glass.tint,
             fallback: fallback.glass,
             floor: glass_floor,
-            inks: [colors.ink_glass, colors.ink_glass_2],
+            inks: vec![colors.ink_glass, colors.ink_glass_2],
             states: &[ControlState::Resting],
         },
         // Controls are drawn on utility glass, so every enabled state reads.
@@ -370,7 +370,7 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: glass.utility_tint,
             fallback: fallback.utility,
             floor: glass_floor.stacked(glass.utility_opacity),
-            inks: [colors.ink_glass, colors.ink],
+            inks: vec![colors.ink_glass, colors.ink],
             states: &ControlState::ENABLED,
         },
         Translucent {
@@ -378,7 +378,8 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: frost.tint,
             fallback: fallback.frost,
             floor: preferences.frost_opacity.unwrap_or(frost.popover_opacity),
-            inks: [colors.ink, colors.ink_2],
+            // The OSD pill writes a failure on frost in danger ink.
+            inks: vec![colors.ink, colors.ink_2, colors.danger],
             states: &[ControlState::Resting],
         },
     ]
@@ -527,6 +528,22 @@ mod tests {
             assert_eq!(over_white.frost.background, tokens.frost.background);
             assert_eq!(over_white.ambient.background.alpha, 255);
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_translucents_frost_keeps_the_danger_ink_readable_over_black() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let tokens = Tokens::default();
+
+        // -- Exec
+        let frost = tokens.frost.background.over(Color::black());
+
+        // -- Check
+        // The OSD pill writes a failure on frost in danger ink.
+        assert!(tokens.colors.danger.contrast_ratio(frost) >= MIN_TEXT_CONTRAST);
 
         Ok(())
     }

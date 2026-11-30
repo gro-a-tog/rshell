@@ -32,22 +32,26 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
         let shell = create_shell(cx, &config_path)?;
 
         // -- Exec & Check
-        cx.update(|cx| {
-            shell.update(cx, |shell, _| {
+        cx.update(|cx| -> Result<()> {
+            shell.update(cx, |shell, cx| {
                 let workspace = crate::domain::WorkspaceId::new(1);
                 shell.coordinator.record_failure(
                     crate::domain::Action::FocusWorkspace(workspace),
                     crate::Error::custom("protocol error"),
                 );
                 shell.record_last_coordinator_failure();
+                // The pill says what failed in plain words, and the chip of
+                // the workspace is marked while it does.
                 assert_eq!(
-                    shell.command_error().map(ToString::to_string).as_deref(),
-                    Some("protocol error")
+                    shell.osd.notice().map(osd::Notice::text).as_deref(),
+                    Some("Couldn't switch to workspace 1")
                 );
                 assert_eq!(shell.failed_workspace(), Some(workspace));
-                shell.command_feedback_until = Some(std::time::Instant::now());
-                assert_eq!(shell.command_error(), None);
+                let deadline = shell.osd.deadline().ok_or("Should have a deadline")?;
+                shell.sync_osd(deadline, cx);
+                assert_eq!(shell.osd.notice(), None);
                 assert_eq!(shell.failed_workspace(), None);
+                // The raw error stays in Diagnostics.
                 assert_eq!(
                     shell
                         .coordinator
@@ -56,8 +60,13 @@ fn test_app_command_error_ipc_failure_expires_and_keeps_diagnostics(cx: &mut Tes
                         .as_deref(),
                     Some("protocol error")
                 );
+                let report = shell.diagnostics_report();
+                let failure = report.failures.first().ok_or("Should record the failure")?;
+                assert_eq!(failure.action, "Focus workspace 1");
+                assert_eq!(failure.message.to_string(), "protocol error");
+                Ok(())
             })
-        });
+        })?;
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -876,7 +885,7 @@ fn test_app_poll_volume_results_without_audio_server_is_unavailable_and_keeps_wp
         let (osd, volume, report) = cx.read(|cx| {
             let shell = shell.read(cx);
             (
-                shell.osd_message().map(str::to_owned),
+                shell.osd.notice().map(osd::Notice::text),
                 shell.device_state().volumes().next().cloned(),
                 shell.diagnostics_report(),
             )
@@ -914,13 +923,17 @@ fn test_app_adjust_volume_failed_change_is_reported_without_wpctl_output(cx: &mu
 
         // -- Exec
         cx.update(|cx| shell.update(cx, |shell, _| shell.adjust_volume(5)));
-        poll_volume_until(cx, &shell, |shell| shell.osd_message().is_some())?;
+        poll_volume_until(cx, &shell, |shell| shell.osd.notice().is_some())?;
 
         // -- Check
         let (osd, volume, report) = cx.read(|cx| {
             let shell = shell.read(cx);
             (
-                shell.osd_message().unwrap_or_default().to_owned(),
+                shell
+                    .osd
+                    .notice()
+                    .map(osd::Notice::text)
+                    .unwrap_or_default(),
                 volume(shell),
                 shell.diagnostics_report(),
             )
@@ -1008,6 +1021,234 @@ fn test_app_diagnostics_report_failed_worker_start_is_unavailable_with_reason(
             })
             .collect();
         assert!(dishonest.is_empty(), "{dishonest:#?}");
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_failed_volume_change_shows_sentence_in_pill_and_keeps_bar_layout(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-volume-failed");
+        let shell = create_shell(cx, &config_path)?;
+        let bar = open_bar(cx, &shell)?;
+        start_volume_worker(
+            cx,
+            &shell,
+            FakeWpctl {
+                failing: &["set-volume"],
+            },
+        )?;
+        let volume = |shell: &ShellApp| shell.device_state().volumes().next().map(|v| v.volume);
+        poll_volume_until(cx, &shell, |shell| volume(shell) == Some(50))?;
+        let layout_before = bar_layout(cx, bar)?;
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), None);
+
+        // -- Exec
+        cx.update(|cx| shell.update(cx, |shell, _| shell.adjust_volume(5)));
+        poll_volume_until(cx, &shell, |shell| shell.osd.notice().is_some())?;
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Check
+        let drawn = osd::drawn(pill, cx)?;
+        assert_eq!(drawn.text, "Couldn't change the volume");
+        assert!(drawn.failure, "a failure is drawn in the danger tone");
+        assert!(!shows_wpctl_stderr(&drawn.text), "{:?}", drawn.text);
+        assert_eq!(bar_layout(cx, bar)?, layout_before);
+        // The raw error is in Diagnostics, where the pill's sentence is not.
+        let report = cx.read(|cx| shell.read(cx).diagnostics_report());
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| shows_wpctl_stderr(&failure.message.to_string())),
+            "{:?}",
+            report.failures
+        );
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_new_notice_replaces_the_old_one_in_the_same_pill(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-replace");
+        let shell = create_shell(cx, &config_path)?;
+        let bar = open_bar(cx, &shell)?;
+        let layout_before = bar_layout(cx, bar)?;
+
+        // -- Exec & Check
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+        let first = osd::drawn(pill, cx)?;
+        assert_eq!(first.text, "Clipboard history cleared");
+        assert!(!first.failure);
+        assert_eq!(bar_layout(cx, bar)?, layout_before);
+
+        // No compositor is connected, so the layout switch fails.
+        cx.update(|cx| shell.update(cx, |shell, _| shell.next_keyboard_layout()));
+        let replaced = sync_osd(cx, &shell)?;
+        assert_eq!(
+            replaced,
+            Some(pill),
+            "the same surface shows the new notice"
+        );
+        let second = osd::drawn(pill, cx)?;
+        assert_eq!(second.text, "Couldn't switch the keyboard layout");
+        assert!(second.failure);
+        assert_eq!(bar_layout(cx, bar)?, layout_before);
+        // The reason is in Diagnostics, not in the pill.
+        let report = cx.read(|cx| shell.read(cx).diagnostics_report());
+        let failure = report.failures.first().ok_or("Should record the failure")?;
+        assert_eq!(failure.action, "Switch keyboard layout");
+        assert_eq!(
+            failure.message.to_string(),
+            "Keyboard layout requires a Hyprland connection"
+        );
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-expire");
+        let shell = create_shell(cx, &config_path)?;
+        let bar = open_bar(cx, &shell)?;
+        let layout_before = bar_layout(cx, bar)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+        let slide = osd::drawn(pill, cx)?.duration;
+
+        // -- Exec
+        // The notice lasts as long as an OSD message always has.
+        let deadline = cx
+            .read(|cx| shell.read(cx).osd.deadline())
+            .ok_or("Should have a deadline")?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.sync_osd(deadline, cx)));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.notice().cloned()), None);
+        // The pill slides back behind the bar before its surface closes.
+        std::thread::sleep(slide + Duration::from_millis(40));
+        cx.update(|cx| shell.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(cx.read(|cx| shell.read(cx).osd.window()), None);
+        assert_eq!(bar_layout(cx, bar)?, layout_before);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-reduced-motion");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Exec & Check
+        // By default the pill is halfway out from behind the bar, fully drawn.
+        let sliding = osd::drawn(pill, cx)?;
+        assert!(sliding.halfway_offset < 0., "{}", sliding.halfway_offset);
+        assert_eq!(sliding.halfway_opacity, 1.);
+
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                let mut preferences = shell.tokens.preferences();
+                preferences.reduced_motion = true;
+                shell.tokens.set_preferences(preferences);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let crossfading = osd::drawn(pill, cx)?;
+        assert_eq!(crossfading.halfway_offset, 0., "the pill stays in place");
+        assert_eq!(crossfading.halfway_opacity, 0.5);
+        assert_eq!(crossfading.duration, Duration::from_millis(120));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-backdrop");
+        let shell = create_shell(cx, &config_path)?;
+        let image_path = config_path.with_extension("png");
+        let assumed = cx.read(|cx| shell.read(cx).tokens().opacity.frost);
+        // The pill's surface starts at the bar's bottom edge.
+        let pill = [(osd::NAMESPACE, Area::new(490, 36, 300, 56))];
+        let blur = |xray| Blur::Kawase {
+            reach: 31,
+            xray,
+            tone: crate::theme::BlurTone {
+                contrast: 1.,
+                brightness: 1.,
+                vibrancy: 0.,
+                noise: 0.,
+            },
+        };
+        let colour = |[red, green, blue]: [u8; 3]| crate::theme::Color::from_rgb(red, green, blue);
+        show_wallpaper(cx, &shell, &image_path, LIGHT_WALLPAPER)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Exec & Check
+        // Until the compositor reports the pill, it is drawn for the worst case.
+        let unreported = settled_tokens(cx, &shell, osd::NAMESPACE)?;
+        assert_eq!(unreported.opacity.frost, assumed);
+        // With the blur off, only the wallpaper is behind the pill.
+        report_layers(cx, &shell, &[], &pill, Blur::Off);
+        let over_light = settled_tokens(cx, &shell, osd::NAMESPACE)?;
+        assert!(over_light.opacity.frost < assumed);
+        // The live blur mixes the bar above the pill into what is behind it.
+        report_layers(cx, &shell, &[], &pill, blur(false));
+        let under_bar = settled_tokens(cx, &shell, osd::NAMESPACE)?;
+        assert_eq!(under_bar.opacity.frost, assumed);
+        // An xray blur mixes in only the wallpaper.
+        report_layers(cx, &shell, &[], &pill, blur(true));
+        let xray = settled_tokens(cx, &shell, osd::NAMESPACE)?;
+        assert_eq!(xray.opacity.frost, over_light.opacity.frost);
+        show_wallpaper(cx, &shell, &image_path, DARK_WALLPAPER)?;
+        let over_dark = settled_tokens(cx, &shell, osd::NAMESPACE)?;
+        assert!(over_light.opacity.frost < over_dark.opacity.frost);
+        // A message's ink and a failure's danger ink read in every case.
+        for (tokens, behind) in [
+            (&over_light, colour(LIGHT_WALLPAPER)),
+            (&over_dark, colour(DARK_WALLPAPER)),
+            (&under_bar, crate::theme::Color::black()),
+            (&under_bar, crate::theme::Color::white()),
+        ] {
+            let frost = tokens.frost.background.over(behind);
+            for ink in [tokens.colors.ink, tokens.colors.danger] {
+                assert_eq!(ink.alpha, 255);
+                assert!(ink.contrast_ratio(frost) >= crate::theme::MIN_TEXT_CONTRAST);
+            }
+        }
+        let _ = std::fs::remove_file(&image_path);
         remove_scenario_files(&config_path);
 
         Ok(())
@@ -1752,18 +1993,35 @@ fn report_surfaces(
     windows: &[Area],
     blur: Blur,
 ) {
+    report_layers(cx, shell, windows, &[], blur);
+}
+
+/// The same report as [`report_surfaces`], with `above` mapped over the bar.
+fn report_layers(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    windows: &[Area],
+    above: &[(&str, Area)],
+    blur: Blur,
+) {
+    let mut layers = vec![
+        (
+            backdrop::WALLPAPER_NAMESPACE.to_owned(),
+            Area::new(0, 0, 1280, 720),
+        ),
+        (BAR_NAMESPACE.to_owned(), Area::new(0, 0, 1280, 36)),
+    ];
+    layers.extend(
+        above
+            .iter()
+            .map(|(namespace, area)| ((*namespace).to_owned(), *area)),
+    );
     let layout = SurfaceLayout {
         outputs: vec![OutputSurfaces {
             name: "TEST-1".to_owned(),
             size: [1280, 720],
             windows: windows.to_vec(),
-            layers: vec![
-                (
-                    backdrop::WALLPAPER_NAMESPACE.to_owned(),
-                    Area::new(0, 0, 1280, 720),
-                ),
-                (BAR_NAMESPACE.to_owned(), Area::new(0, 0, 1280, 36)),
-            ],
+            layers,
         }],
         blur,
     };
@@ -1782,15 +2040,25 @@ fn report_surfaces(
 /// The tokens the bar draws with once the wallpaper is measured and the
 /// fade to them has ended.
 fn settled_bar_tokens(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<Tokens> {
+    settled_tokens(cx, shell, BAR_NAMESPACE)
+}
+
+/// The tokens the surface `namespace` draws with once the wallpaper is
+/// measured and the fade to them has ended.
+fn settled_tokens(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    namespace: &str,
+) -> Result<Tokens> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         cx.run_until_parked();
-        let (tokens, moving) = cx.read(|cx| shell.read(cx).backdrop_tokens(BAR_NAMESPACE, None));
+        let (tokens, moving) = cx.read(|cx| shell.read(cx).backdrop_tokens(namespace, None));
         if !moving {
             return Ok(tokens);
         }
         if Instant::now() > deadline {
-            return Err("the bar's backdrop did not settle".into());
+            return Err(format!("the backdrop of {namespace} did not settle").into());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1803,6 +2071,50 @@ fn remove_scenario_files(path: &Path) {
 
 /// What `wpctl` prints on stderr when no PipeWire server is running.
 const WPCTL_WITHOUT_PIPEWIRE: &str = "W 17:51:40.851884       mod.rt ../pipewire-1.6.9/src/modules/module-rt.c:975:rtkit_get_bus: Realtime scheduling disabled: insufficient realtime privileges\nCould not connect to PipeWire";
+
+/// Opens the bar the way startup does, with the shell as its root view.
+fn open_bar(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<AnyWindowHandle> {
+    let bar = cx.update(|cx| -> Result<_> {
+        let root = shell.clone();
+        let bar = cx.open_window(WindowOptions::default(), move |_, _| root)?;
+        Ok(AnyWindowHandle::from(bar))
+    })?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.bar_window = Some(bar);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    Ok(bar)
+}
+
+/// Where the bar draws its workspaces, its title, and its status cluster.
+fn bar_layout(
+    cx: &mut TestAppContext,
+    bar: AnyWindowHandle,
+) -> Result<[Bounds<gpui_kit::Pixels>; 3]> {
+    cx.update(|cx| bar.update(cx, |_, window, _| window.refresh()))?;
+    cx.run_until_parked();
+    let mut bar_cx = gpui_kit::VisualTestContext::from_window(bar, cx);
+    let mut bounds = |selector: &'static str| {
+        bar_cx
+            .debug_bounds(selector)
+            .ok_or(format!("Should draw {selector}"))
+    };
+    Ok([
+        bounds("bar-workspaces")?,
+        bounds("bar-title")?,
+        bounds("bar-status")?,
+    ])
+}
+
+/// Runs the OSD step of the shell's poll loop, and returns the pill's surface.
+fn sync_osd(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<Option<AnyWindowHandle>> {
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.sync_osd(Instant::now(), cx)));
+    cx.run_until_parked();
+    Ok(cx.read(|cx| shell.read(cx).osd.window()))
+}
 
 /// A `wpctl` stand-in run through the same bounded runner as the real one.
 ///

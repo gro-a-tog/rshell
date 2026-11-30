@@ -36,6 +36,7 @@ When the file has an error, rshell uses the built-in tokens, logs a warning, and
 | `[paper]` | `edge`, `shadow` |
 | `[frost]` | `tint`, `menu_opacity`, `popover_opacity`, `see_through_opacity`, `rim = { light, dark }`, `shadow` |
 | `[dark_frost]` | `tint`, `opacity`, `rim = { light, dark }` |
+| `[osd]` | `height`, `gap`, `padding`, `icon_gap`, `max_width`: the OSD pill under the bar. Its radius is half its height, and `max_width` is at least `height` |
 | `[droplet]` | `body`, `underlay`, `gradient = { top, bottom }`, `hover_gradient = { top, bottom }`, `wash`, `tone_wash`, `hover_wash_scale`, `sheen = { inset, opacity, hover }`, `glint = { x, y, opacity, rotation, hover_scale }`, `caustic = { offset, width, opacity }`, `rim_light = { width, top, bottom, hairline }`, `refraction = { inset, opacity }`, `shadow`, `pressed = { width, height, wash_scale, glint_x, glint_y, shadow }`, `disabled`, `sizes = { large, medium, small, pill_min_width }`, `label = { size, icon, gap, spinner, spinner_stroke }` |
 | `[fallback]` | `glass`, `utility`, `frost`, `edge`: the solid fills for reduced transparency and high contrast |
 | `[radii]` | `chip`, `button`, `field`, `group`, `container`, `minimum` |
@@ -101,7 +102,7 @@ Glass thins only over light wallpaper, because `#6E7274` reads at only about 4.6
 | Pale, `#F2F1EB` to `#FFFFFA` | 85% | 54%, its floor |
 | White | 52%, its floor | 54%, its floor |
 
-The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
+The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, the OSD pill, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
 
 ## `shell.json` appearance settings
 
