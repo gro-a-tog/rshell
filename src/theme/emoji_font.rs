@@ -773,6 +773,47 @@ mod tests {
         Ok(())
     }
 
+    /// A few thousand changes to the fonts of these tests, the same in
+    /// every run: none makes the copy panic or outgrow its bound.
+    #[test]
+    fn test_theme_emoji_font_fallback_copy_of_changed_fonts_stays_within_bounds() -> Result<()> {
+        // -- Setup & Fixtures
+        let shared = ranges_subtable(&[[0x20, 0x7E, 3], [0x1F600, 0x1F64F, 99]])?;
+        let lone = ranges_subtable(&[[0x1F680, 0x1F6FF, 7]])?;
+        let fonts = [
+            emoji_font()?,
+            fallback_copy(&emoji_font()?)?,
+            font_with_character_map(character_map(
+                &[(0, 4, 0), (3, 1, 1), (3, 10, 0)],
+                &[shared, lone],
+            )?)?,
+        ];
+        let mut random = Random(0x5EED_F047_E071_0F0E);
+        let (mut copied, mut rejected) = (0, 0);
+
+        // -- Exec & Check
+        for change in 0..6000 {
+            let mut font = fonts[random.below(fonts.len())].clone();
+            random.change(&mut font);
+            match fallback_copy(&font) {
+                Ok(copy) => {
+                    copied += 1;
+                    assert!(
+                        copy.len() <= COPY_GROWTH * font.len(),
+                        "change {change}: a copy of {} bytes from {} bytes",
+                        copy.len(),
+                        font.len()
+                    );
+                }
+                Err(_) => rejected += 1,
+            }
+        }
+        assert!(copied > 1000, "{copied} fonts were copied");
+        assert!(rejected > 1000, "{rejected} fonts were rejected");
+
+        Ok(())
+    }
+
     // -- Font file on disk
 
     #[test]
@@ -971,6 +1012,101 @@ mod tests {
             Some(path) => path.split_once(' ').ok_or("Should give a reason")?.1,
             None => reason,
         })
+    }
+
+    /// The same numbers in every run, from a xorshift generator.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// A number below `limit`, or 0 when `limit` is 0.
+        fn below(&mut self, limit: usize) -> usize {
+            (self.next() % limit.max(1) as u64) as usize
+        }
+
+        /// A number that the copy computes with: an edge of what a field
+        /// holds, a size near `len`, or an offset within `len`.
+        fn field(&mut self, len: usize) -> u32 {
+            const EDGES: [u32; 26] = [
+                0,
+                1,
+                2,
+                3,
+                4,
+                8,
+                12,
+                13,
+                16,
+                0x20,
+                0x6C,
+                0x6D,
+                0x6E,
+                0xFF,
+                0x100,
+                0xFFF,
+                0x1000,
+                0xFFFF,
+                0x1_0000,
+                0x000C_0000,
+                0x7FFF_FFFF,
+                0x8000_0000,
+                0xFFFF_FF92,
+                0xFFFF_FFF0,
+                0xFFFF_FFFC,
+                0xFFFF_FFFF,
+            ];
+            let len = len as u32;
+            match self.below(4) {
+                0 | 1 => EDGES[self.below(EDGES.len())],
+                2 => len.wrapping_add(self.below(6) as u32).wrapping_sub(4),
+                _ => self.below(len as usize + 64) as u32,
+            }
+        }
+
+        /// Changes `font` in one to four places. A change sets a field of
+        /// four or two bytes, flips a bit, cuts the file short, appends
+        /// bytes, or copies some bytes over others.
+        fn change(&mut self, font: &mut Vec<u8>) {
+            for _ in 0..=self.below(4) {
+                let len = font.len();
+                let at = self.below(len);
+                let field = self.field(len).to_be_bytes();
+                match self.below(10) {
+                    0..=3 => {
+                        let at = at & !3;
+                        if let Some(bytes) = font.get_mut(at..at + 4) {
+                            bytes.copy_from_slice(&field);
+                        }
+                    }
+                    4 | 5 => {
+                        let at = at & !1;
+                        if let Some(bytes) = font.get_mut(at..at + 2) {
+                            bytes.copy_from_slice(&field[2..]);
+                        }
+                    }
+                    6 | 7 => {
+                        if let Some(byte) = font.get_mut(at) {
+                            *byte ^= 1 << self.below(8);
+                        }
+                    }
+                    8 => match self.below(2) {
+                        0 => font.truncate(at),
+                        _ => font.extend((0..self.below(64)).map(|_| field[3])),
+                    },
+                    _ => {
+                        let run = self.below(32).min(len - at);
+                        let to = self.below(len - run + 1);
+                        font.copy_within(at..at + run, to);
+                    }
+                }
+            }
+        }
     }
 
     /// A path in the temporary directory, removed when dropped.
