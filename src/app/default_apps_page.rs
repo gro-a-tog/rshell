@@ -94,7 +94,7 @@ impl DefaultAppsPage {
                     Ok(worker) => self.connect(worker, cx),
                     Err(error) => {
                         error!("could not start the default apps worker: {error}");
-                        self.unavailable = Some(Error::from(error).into());
+                        self.unavailable = Some(error.into());
                     }
                 }
             }
