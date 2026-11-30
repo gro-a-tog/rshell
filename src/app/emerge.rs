@@ -352,6 +352,12 @@ impl Emerge {
         self.top_inset > px(0.)
     }
 
+    /// Whether the panel is retracting or has retracted.
+    #[cfg(test)]
+    pub fn retracting(&self) -> bool {
+        self.target == 0.
+    }
+
     pub fn local_origin(&self, point: Point<Pixels>) -> Point<Pixels> {
         point
             - gpui_kit::point(

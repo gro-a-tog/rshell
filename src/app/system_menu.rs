@@ -681,16 +681,24 @@ impl SystemMenu {
         self.information.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn showing_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn retracting(&self) -> bool {
+        self.motion.retracting()
+    }
+
     pub(super) fn open_information(&mut self, cx: &mut Context<Self>) {
         self.information = Some(cx.new(|cx| super::DiagnosticsView::new(self.shell.clone(), cx)));
         cx.notify();
     }
 
     pub(super) fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tokens = self.shell.read(cx).tokens().clone();
-        self.clipboard = Some(
-            cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), window, cx, tokens, None)),
-        );
+        self.clipboard =
+            Some(cx.new(|cx| ClipboardHistoryView::new(self.shell.clone(), window, cx)));
         cx.notify();
     }
 

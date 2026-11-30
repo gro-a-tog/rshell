@@ -222,6 +222,101 @@ fn test_app_toggle_system_menu_settings_and_information_share_menu_and_survive_r
 }
 
 #[gpui_kit::test]
+fn test_app_toggle_system_menu_pages_and_clipboard_history_stay_on_the_menu_surface(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-pages");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                shell.toggle_system_menu(None, cx);
+            })
+        });
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+        let menu = handle
+            .downcast::<super::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        let surfaces = cx.read(|cx| cx.windows().len());
+
+        // -- Exec & Check
+        cx.update(|cx| -> Result<()> {
+            menu.update(cx, |menu, window, cx| menu.open_settings(window, cx))?;
+            menu.update(cx, |menu, window, cx| {
+                menu.back_to_controls(window, cx);
+                menu.open_information(cx);
+            })?;
+            menu.update(cx, |menu, window, cx| {
+                menu.back_to_controls(window, cx);
+                menu.open_clipboard(window, cx);
+                assert!(menu.showing_clipboard());
+            })?;
+            Ok(())
+        })?;
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = shell.read(cx);
+            assert_eq!(state.system_menu_window, Some(handle));
+            assert!(state.clipboard_window.is_none());
+            assert!(state.clipboard_window_request.is_none());
+            assert_eq!(cx.windows().len(), surfaces);
+        });
+
+        // Escape on the Clipboard History page closes the menu that holds it.
+        cx.simulate_keystrokes(handle, "escape");
+        cx.read(|cx| -> Result<()> {
+            assert!(menu.read(cx)?.retracting());
+            assert!(shell.read(cx).clipboard_window.is_none());
+            Ok(())
+        })?;
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("clipboard-window");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.shell_config.shell.clipboard_history = true;
+                shell.toggle_clipboard_history(None, cx);
+            })
+        });
+        let handle = cx
+            .read(|cx| shell.read(cx).clipboard_window)
+            .ok_or("Should open the clipboard history window")?;
+        let window = handle
+            .downcast::<ClipboardHistoryWindow>()
+            .ok_or("Should hold the clipboard history window")?;
+
+        // -- Exec
+        cx.simulate_keystrokes(handle, "escape");
+
+        // -- Check
+        let retracting =
+            cx.update(|cx| window.update(cx, |view, _, _| view.motion.retracting()))?;
+        assert!(retracting);
+        assert!(cx.read(|cx| shell.read(cx).clipboard_entity.is_some()));
+
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
