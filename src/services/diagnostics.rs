@@ -4,7 +4,9 @@
 //! module contains no GPUI or socket code, so its report rules can be tested
 //! without a compositor.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+
+use log::error;
 
 use crate::Failure;
 use crate::domain::Action;
@@ -58,6 +60,47 @@ pub enum RuntimeStatus {
     Unavailable(Failure),
 }
 
+/// A background worker the shell starts as it opens.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Worker {
+    Backlight,
+    Battery,
+    Clipboard,
+    Launcher,
+    Media,
+    Network,
+    Notifications,
+    Sensors,
+    Tray,
+    Volume,
+}
+
+impl Worker {
+    /// The worker's name in log lines and in Diagnostics reasons.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Backlight => "backlight worker",
+            Self::Battery => "battery worker",
+            Self::Clipboard => "clipboard worker",
+            Self::Launcher => "launcher worker",
+            Self::Media => "media worker",
+            Self::Network => "network watcher",
+            Self::Notifications => "notification server thread",
+            Self::Sensors => "sensors thread",
+            Self::Tray => "tray worker",
+            Self::Volume => "volume worker",
+        }
+    }
+
+    /// Log that the worker failed to start, and return the reason Diagnostics
+    /// shows for its feature.
+    pub fn start_failure(self, error: &crate::Error) -> Failure {
+        let name = self.name();
+        error!("failed to start the {name}: {error}");
+        crate::Error::custom(format!("The {name} could not start: {error}")).into()
+    }
+}
+
 /// One confirmed compositor output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutputReport {
@@ -99,13 +142,17 @@ pub struct FailureReport {
     pub message: Failure,
 }
 
-/// Bounded history of failed actions.
+/// Bounded history of failed actions, and the workers that failed to start.
 ///
 /// New entries are kept at the front. Repeating the same action and message
 /// does not fill the history with duplicate polling failures.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FailureHistory {
     entries: VecDeque<FailureReport>,
+
+    /// Why each worker that failed to start did not start. Nothing starts such
+    /// a worker again, so an entry stays for as long as the shell runs.
+    start_failures: BTreeMap<Worker, Failure>,
 }
 
 impl FailureHistory {
@@ -129,6 +176,27 @@ impl FailureHistory {
     /// Failed actions, newest first.
     pub fn entries(&self) -> impl Iterator<Item = &FailureReport> {
         self.entries.iter()
+    }
+
+    /// Keep a worker that started, or record why it did not.
+    ///
+    /// Every startup arm passes its spawn result through here, so a failed
+    /// start is logged and its feature shows as Unavailable in Diagnostics.
+    pub fn record_start<T>(&mut self, worker: Worker, started: crate::Result<T>) -> Option<T> {
+        started
+            .inspect_err(|error| self.record_start_failure(worker, error))
+            .ok()
+    }
+
+    /// Record that `worker` failed to start, and log it.
+    pub fn record_start_failure(&mut self, worker: Worker, error: &crate::Error) {
+        self.start_failures
+            .insert(worker, worker.start_failure(error));
+    }
+
+    /// Why `worker` did not start, when its start failed.
+    pub fn start_failure(&self, worker: Worker) -> Option<&Failure> {
+        self.start_failures.get(&worker)
     }
 }
 
@@ -244,6 +312,45 @@ mod tests {
 
         // -- Check
         assert_eq!(history.entries().count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_diagnostics_record_start_keeps_started_worker() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut history = FailureHistory::default();
+
+        // -- Exec
+        let started = history.record_start(Worker::Media, Ok("worker"));
+
+        // -- Check
+        assert_eq!(started, Some("worker"));
+        assert_eq!(history.start_failure(Worker::Media), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_diagnostics_record_start_failed_start_names_worker_and_cause() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut history = FailureHistory::default();
+        let refused = std::io::Error::other("the OS refused a thread");
+
+        // -- Exec
+        let started = history.record_start::<()>(Worker::Media, Err(refused.into()));
+
+        // -- Check
+        assert_eq!(started, None);
+        let reason = history
+            .start_failure(Worker::Media)
+            .ok_or("Should record why the media worker did not start")?;
+        assert_eq!(
+            reason.to_string(),
+            "The media worker could not start: the OS refused a thread"
+        );
+        assert_eq!(history.start_failure(Worker::Battery), None);
+        assert_eq!(history.entries().count(), 0);
 
         Ok(())
     }
