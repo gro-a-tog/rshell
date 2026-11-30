@@ -117,10 +117,16 @@ impl Backdrop {
     ///
     /// The blur's steps bound each channel on its own. The contrast curve
     /// rises with its input, so the ends of the range stay its ends.
-    /// Averaging stays inside the range. A saturation boost of `vibrancy`
-    /// at the same hue and lightness moves a channel by at most half of it,
-    /// and noise by half its peak-to-peak amount. Brightness above 1 scales
-    /// the colour before the blur and below 1 after it.
+    /// Averaging stays inside the range. Noise moves a channel by half its
+    /// peak-to-peak amount. Brightness above 1 scales the colour before the
+    /// blur and below 1 after it.
+    ///
+    /// The saturation boost keeps a colour's hue and HSL lightness `l` and
+    /// adds at most `vibrancy` to its saturation, which moves a channel by
+    /// at most `vibrancy / 2 · (1 − |2l − 1|)`: half the vibrancy for a
+    /// mid-tone, and almost nothing near black or white. Every colour the
+    /// blur handles lies within half the vibrancy of the range, which bounds
+    /// its lightness and so the boost.
     pub fn through(self, tone: BlurTone) -> Option<Backdrop> {
         let BlurTone {
             contrast,
@@ -129,32 +135,43 @@ impl Backdrop {
             noise,
         } = tone;
         let usable = |value: f32| value.is_finite() && value >= 0.;
-        if !usable(contrast)
-            || contrast == 0.
-            || [brightness, vibrancy, noise]
+        if contrast == 0.
+            || [contrast, brightness, vibrancy, noise]
                 .into_iter()
                 .any(|value| !usable(value))
         {
             return None;
         }
-        let spread = vibrancy / 2. + noise / 2.;
-        let channel = |value: u8, toward: f32| {
-            let curved = gain(f32::from(value) / 255., contrast) * brightness.max(1.);
-            ((curved.clamp(0., 1.) + toward * spread).clamp(0., 1.) * brightness.min(1.)) * 255.
+        let curved = |color: Color| {
+            [color.red, color.green, color.blue].map(|channel| {
+                (gain(f32::from(channel) / 255., contrast) * brightness.max(1.)).clamp(0., 1.)
+            })
         };
-        let low = |value: u8| channel(value, -1.).floor() as u8;
-        let high = |value: u8| channel(value, 1.).ceil() as u8;
+        let (low, high) = (curved(self.darkest), curved(self.lightest));
+        // HSL lightness is the mean of a colour's least and greatest channel.
+        let lightness = |[red, green, blue]: [f32; 3]| {
+            (red.max(green).max(blue) + red.min(green).min(blue)) / 2.
+        };
+        let (darkest, lightest) = (
+            lightness(low) - vibrancy / 2.,
+            lightness(high) + vibrancy / 2.,
+        );
+        let room = |lightness: f32| (1. - (2. * lightness - 1.).abs()).clamp(0., 1.);
+        let boost = if darkest <= 0.5 && lightest >= 0.5 {
+            1.
+        } else {
+            room(darkest).max(room(lightest))
+        };
+        let spread = vibrancy / 2. * boost + noise / 2.;
+        let shown = |channel: f32, toward: f32| {
+            (channel + toward * spread).clamp(0., 1.) * brightness.min(1.) * 255.
+        };
+        let [red, green, blue] = low.map(|channel| shown(channel, -1.).floor() as u8);
+        let darkest = Color::from_rgb(red, green, blue);
+        let [red, green, blue] = high.map(|channel| shown(channel, 1.).ceil() as u8);
         let blurred = Backdrop {
-            darkest: Color::from_rgb(
-                low(self.darkest.red),
-                low(self.darkest.green),
-                low(self.darkest.blue),
-            ),
-            lightest: Color::from_rgb(
-                high(self.lightest.red),
-                high(self.lightest.green),
-                high(self.lightest.blue),
-            ),
+            darkest,
+            lightest: Color::from_rgb(red, green, blue),
         };
         Some(self.union(blurred))
     }
@@ -262,9 +279,23 @@ mod tests {
         // whether the compositor blurs a surface at all.
         assert_eq!(dimmed.darkest, Color::from_rgb(32, 32, 32));
         assert_eq!(dimmed.lightest, grey.lightest);
-        // Saturation moves a channel by half the vibrancy either way.
-        assert_eq!(vibrant.darkest, Color::from_rgb(38, 38, 38));
-        assert_eq!(vibrant.lightest, Color::from_rgb(90, 90, 90));
+        // A dark grey of lightness 0.25 may reach 0.35 within the blur,
+        // where the boost moves a channel by 0.1 · 0.70 either way.
+        assert_eq!(vibrant.darkest, Color::from_rgb(46, 46, 46));
+        assert_eq!(vibrant.lightest, Color::from_rgb(82, 82, 82));
+        // Near white there is almost no room for more saturation.
+        let pale = Backdrop::solid(Color::from_rgb(250, 250, 250));
+        let pale = pale
+            .through(tone(1., 1., 0.2, 0.))
+            .ok_or("Should bound the blur")?;
+        assert_eq!(pale.darkest, Color::from_rgb(243, 243, 243));
+        assert_eq!(pale.lightest, Color::white());
+        // A mid-tone takes the whole boost.
+        let middle = Backdrop::solid(Color::from_rgb(128, 128, 128));
+        let middle = middle
+            .through(tone(1., 1., 0.2, 0.))
+            .ok_or("Should bound the blur")?;
+        assert_eq!(middle.darkest, Color::from_rgb(102, 102, 102));
         assert_eq!(noisy.darkest, Color::from_rgb(61, 61, 61));
         assert_eq!(noisy.lightest, Color::from_rgb(67, 67, 67));
         // A contrast below 1 lifts dark colours and leaves the dark end.
