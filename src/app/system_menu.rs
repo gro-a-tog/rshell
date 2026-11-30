@@ -273,6 +273,7 @@ impl ShellApp {
             self.bar_target.as_ref().map(|target| target.display_id),
             true,
             anchor,
+            cx,
         );
         defer_window_open(
             cx,

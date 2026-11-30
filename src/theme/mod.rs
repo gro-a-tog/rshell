@@ -7,6 +7,8 @@
 //!   to read over the worst backdrop, assumed or measured from the wallpaper.
 //! - `tokens` resolves the set under the user's preferences into the values
 //!   views draw with.
+//! - `depth` works out the room a frost card's shadow needs, the card's
+//!   outline with its nub, and the shadow's pixels.
 //! - `materials` turns resolved tokens into GPUI styles and elements.
 //!
 //! Everything except `materials` is plain Rust, so it is tested without a
@@ -16,6 +18,7 @@
 
 mod color;
 mod contrast;
+mod depth;
 mod meniscus;
 mod motion;
 mod preferences;
@@ -28,6 +31,7 @@ pub mod materials;
 pub use color::MIN_TEXT_CONTRAST;
 pub use color::{Color, Opacity};
 pub use contrast::{Backdrop, BlurTone};
+pub use depth::{Card, Margin, Pointer};
 pub use meniscus::Meniscus;
 pub use motion::{CubicBezier, DockMotion, DragMotion};
 pub use preferences::Preferences;

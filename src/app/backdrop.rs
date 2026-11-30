@@ -44,6 +44,11 @@ pub(super) struct Backdrops {
     /// The backdrop each mapped surface is moving to, by namespace and
     /// output name.
     fades: HashMap<(String, String), Fade>,
+
+    /// How far the card of a surface sits inside it, by namespace, as top,
+    /// right, bottom, and left px: the room a frost surface keeps for its
+    /// shadow. A surface without an entry is all card.
+    card_insets: HashMap<String, [i32; 4]>,
 }
 
 /// The wallpaper's colours, measured region by region.
@@ -120,6 +125,14 @@ impl Backdrops {
         self.refresh(tokens)
     }
 
+    /// Take how far the card of the surfaces `namespace` sits inside them.
+    /// Their text is on the card, so their backdrop is what lies behind the
+    /// card. It applies from the compositor's next layout, which is the
+    /// first to hold a surface that is about to open.
+    pub(super) fn set_card_inset(&mut self, namespace: &str, inset: [i32; 4]) {
+        self.card_insets.insert(namespace.to_owned(), inset);
+    }
+
     /// Take one measured region. Returns whether a surface's backdrop changed.
     pub(super) fn set_measured(&mut self, result: MeasuredRegion, tokens: &Tokens) -> bool {
         let (generation, region, backdrop) = result;
@@ -173,8 +186,9 @@ impl Backdrops {
                     .layout
                     .as_ref()
                     .map_or(Blur::Unknown, |layout| layout.blur);
+                let inset = self.card_insets.get(namespace).copied().unwrap_or_default();
                 let proven = measure
-                    .then(|| wallpaper_behind(output, namespace, blur, &mut self.wallpaper))
+                    .then(|| wallpaper_behind(output, namespace, inset, blur, &mut self.wallpaper))
                     .flatten();
                 targets.push((
                     (namespace.to_owned(), output.name.clone()),
@@ -228,8 +242,10 @@ impl Backdrops {
     }
 }
 
-/// The wallpaper's colours behind the surfaces of `namespace` on `output`,
-/// when rshell can prove that nothing else is behind them.
+/// The wallpaper's colours behind the cards of the surfaces of `namespace`
+/// on `output`, when rshell can prove that nothing else is behind them. A
+/// card is its surface without `inset` px at its top, right, bottom, and
+/// left.
 ///
 /// That holds while rshell's wallpaper surface covers the output, and no
 /// window on a visible workspace and no drawn layer surface below the
@@ -240,6 +256,7 @@ impl Backdrops {
 fn wallpaper_behind(
     output: &OutputSurfaces,
     namespace: &str,
+    inset: [i32; 4],
     blur: Blur,
     wallpaper: &mut Measurements,
 ) -> Option<Backdrop> {
@@ -261,12 +278,19 @@ fn wallpaper_behind(
         return None;
     }
     let mut range: Option<Backdrop> = None;
-    for (depth, (_, area)) in output.layers.iter().enumerate() {
+    let [top, right, bottom, left] = inset;
+    for (depth, (_, surface)) in output.layers.iter().enumerate() {
         if output.layers[depth].0 != namespace {
             continue;
         }
+        let area = Area::new(
+            surface.x + left,
+            surface.y + top,
+            surface.width - left - right,
+            surface.height - top - bottom,
+        );
         let mixed = area.grown(reach);
-        let behind = if xray { *area } else { mixed };
+        let behind = if xray { area } else { mixed };
         let window = output
             .windows
             .iter()

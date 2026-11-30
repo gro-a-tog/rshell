@@ -9,8 +9,15 @@
 //! high-contrast, and power-saving preferences resolve to solid colors while
 //! keeping the same layout.
 
-use gpui_kit::{IntoElement, Rgba, WindowBackgroundAppearance, div, prelude::*, px};
+use std::sync::Arc;
 
+use gpui_kit::{
+    Corners, IntoElement, PathBuilder, Pixels, RenderImage, Rgba, Size, Window,
+    WindowBackgroundAppearance, canvas, div, point, prelude::*, px,
+};
+
+use crate::theme::depth::{self, Card};
+use crate::theme::meniscus::Shadow;
 use crate::theme::tokens::Shape;
 use crate::theme::{Color, ControlState, MaterialType, Tokens};
 
@@ -255,6 +262,138 @@ pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
         to_rgba(tokens.colors.ink),
         to_rgba(tokens.colors.ink_2),
     )
+}
+
+/// The depth of one frost card: its two-stage shadow, its tint, its inner
+/// and outer rims, and its nub. §2.3
+///
+/// A view keeps one for its card and draws [`FrostDepth::element`] behind the
+/// card's content, on a surface that is larger than the card by the shadow's
+/// [`depth::Margin`]. It holds the image of the shadow between frames.
+#[derive(Default)]
+pub struct FrostDepth {
+    shadow: Option<(ShadowKey, Arc<RenderImage>)>,
+}
+
+/// What a shadow's image was drawn from.
+#[derive(PartialEq)]
+struct ShadowKey {
+    card: Card,
+    size: [u32; 2],
+    scale: f32,
+    layers: [(f32, f32, Color); 2],
+}
+
+impl FrostDepth {
+    /// The element that draws `card` on a surface of `surface` px: the
+    /// shadow around it, the frost tint inside its outline, and the rims
+    /// along it. The element fills its parent, which must be the surface.
+    ///
+    /// The shadow and the rims stay under every preference. Reduced
+    /// transparency keeps "the same rim and shadow" on its solid fill, and
+    /// high contrast replaces the two rims with its 1 px edge (§2.4).
+    pub fn element(
+        &mut self,
+        card: Card,
+        surface: Size<Pixels>,
+        tokens: &Tokens,
+        window: &mut Window,
+    ) -> impl IntoElement + use<> {
+        let frost = tokens.meniscus().frost;
+        let outline = card.outline();
+        let shadow = self.shadow(card, &outline, surface, &frost.shadow, window);
+        let (tint, _, _) = frost_palette(tokens);
+        // A rim is a 1 px line: the dark one just outside the outline and
+        // the light one just inside it.
+        let rims = if tokens.preferences().high_contrast {
+            vec![(depth::inset(&outline, 0.5), to_rgba(tokens.fallbacks.edge))]
+        } else {
+            vec![
+                (depth::inset(&outline, -0.5), to_rgba(frost.rim.dark)),
+                (depth::inset(&outline, 0.5), to_rgba(frost.rim.light)),
+            ]
+        };
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some(shadow) = shadow {
+                    let _ =
+                        window.paint_image(bounds, bounds, Corners::default(), shadow, 0, false);
+                }
+                let polygon = |mut path: PathBuilder, outline: &[[f32; 2]]| {
+                    let points: Vec<_> = outline
+                        .iter()
+                        .map(|&[x, y]| bounds.origin + point(px(x), px(y)))
+                        .collect();
+                    path.add_polygon(&points, true);
+                    path.build()
+                };
+                if let Ok(path) = polygon(PathBuilder::fill(), &outline) {
+                    window.paint_path(path, tint);
+                }
+                for (rim, color) in &rims {
+                    if let Ok(path) = polygon(PathBuilder::stroke(px(1.)), rim) {
+                        window.paint_path(path, *color);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+
+    /// The image of the shadow `card` casts on its surface, drawn again only
+    /// when the card, the surface, the scale, or the shadow tokens change.
+    /// `None` when the surface leaves the card no room for one.
+    fn shadow(
+        &mut self,
+        card: Card,
+        outline: &[[f32; 2]],
+        surface: Size<Pixels>,
+        shadow: &Shadow,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let (wide, tall) = (f32::from(surface.width), f32::from(surface.height));
+        let room = card.left > 0.
+            || card.top > 0.
+            || card.left + card.width < wide
+            || card.top + card.height < tall;
+        let scale = window.scale_factor();
+        let size = [wide, tall].map(|side| (side * scale).ceil().max(0.) as u32);
+        if !room || size.contains(&0) {
+            self.forget(window);
+            return None;
+        }
+        let key = ShadowKey {
+            card,
+            size,
+            scale,
+            layers: [shadow.key, shadow.contact].map(|layer| (layer.sigma, layer.y, layer.color)),
+        };
+        if let Some((drawn, image)) = &self.shadow
+            && *drawn == key
+        {
+            return Some(image.clone());
+        }
+        self.forget(window);
+        let mut pixels = depth::shadow_pixels(outline, size, scale, shadow);
+        // GPUI uploads render image bytes as BGRA.
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let image = image::RgbaImage::from_raw(size[0], size[1], pixels)?;
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+        self.shadow = Some((key, image.clone()));
+        Some(image)
+    }
+
+    /// Release the image of a shadow that is no longer drawn.
+    fn forget(&mut self, window: &mut Window) {
+        if let Some((_, image)) = self.shadow.take() {
+            let _ = window.drop_image(image);
+        }
+    }
 }
 
 /// Use the same corner radius for the frost panel and its compositor blur.

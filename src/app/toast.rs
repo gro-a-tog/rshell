@@ -11,6 +11,8 @@ const NAMESPACE: &str = "rshell-notification-toast";
 const TOAST_DURATION: Duration = Duration::from_secs(5);
 const TOAST_TOP: f32 = top_bar::BAR_HEIGHT + 8.;
 const TOAST_RIGHT: f32 = 12.;
+const TOAST_WIDTH: f32 = 352.;
+const TOAST_HEIGHT: f32 = 132.;
 
 pub(super) struct Toast {
     notice: Notification,
@@ -80,12 +82,19 @@ impl ShellApp {
         let request = DeferredWindowRequest::default();
         self.toast_request = Some(request.clone());
         let shell = cx.entity();
-        let options = WindowOptions {
+        let card = size(px(TOAST_WIDTH), px(TOAST_HEIGHT));
+        let display_id = self.bar_target.as_ref().map(|target| target.display_id);
+        let display = cx
+            .displays()
+            .into_iter()
+            .find(|display| Some(display.id()) == display_id)
+            .or_else(|| cx.primary_display());
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui_kit::point(px(0.), px(0.)),
-                size(px(352.), px(132.)),
+                card,
             ))),
-            display_id: self.bar_target.as_ref().map(|target| target.display_id),
+            display_id,
             titlebar: None,
             focus: false,
             window_background: materials::glass_window_background(&self.tokens),
@@ -100,6 +109,26 @@ impl ShellApp {
             }),
             ..Default::default()
         };
+        // The card keeps its place under the bar's right end, on a surface
+        // with room for its shadow.
+        let motion = match display {
+            Some(display) => {
+                let output = self.logical_display_size(&*display);
+                options.display_id = Some(display.id());
+                emerge::Emerge::placed(
+                    &mut options,
+                    &*display,
+                    output,
+                    Bounds::new(
+                        gpui_kit::point(output.width - px(TOAST_RIGHT) - card.width, px(TOAST_TOP)),
+                        card,
+                    ),
+                    &self.tokens,
+                )
+            }
+            None => emerge::Emerge::settled(),
+        };
+        self.set_surface_card(NAMESPACE, &motion);
         defer_window_open(
             cx,
             request,
@@ -110,6 +139,7 @@ impl ShellApp {
                     let observe = cx.observe(&shell, |_, _, cx| cx.notify());
                     ToastView {
                         shell,
+                        motion,
                         _observe: observe,
                     }
                 })
@@ -189,27 +219,42 @@ fn notification_target(
         .map(|window| WindowId::new(window.address.clone()))
 }
 
-struct ToastView {
+pub(super) struct ToastView {
     shell: Entity<ShellApp>,
+
+    /// Places the card on its surface and draws its frost. A toast has no
+    /// control to emerge from, so it is always settled.
+    motion: emerge::Emerge,
     _observe: Subscription,
+}
+
+impl ToastView {
+    /// The card's rectangle on the toast's surface, which is also the
+    /// surface's input region.
+    #[cfg(test)]
+    pub(super) fn card(&self) -> Option<Bounds<gpui_kit::Pixels>> {
+        self.motion.input_region()
+    }
 }
 
 impl Render for ToastView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = self.shell.read(cx).surface_tokens(NAMESPACE, None, window);
+        let content = self.content(&tokens, cx);
+        self.motion.panel(window, &tokens, content)
+    }
+}
+
+impl ToastView {
+    fn content(&self, tokens: &Tokens, cx: &Context<Self>) -> gpui_kit::Div {
         let shell = self.shell.read(cx);
-        let tokens = shell.surface_tokens(NAMESPACE, None, window);
-        materials::set_frost_backdrop(window, &tokens);
-        let (tint, ink, muted) = materials::frost_palette(&tokens);
+        let (_, ink, muted) = materials::frost_palette(tokens);
         let card = div()
             .size_full()
             .p_3()
             .flex()
             .items_start()
             .gap_2()
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
-            .bg(tint)
             .text_color(ink)
             .text_size(px(13.))
             .font(materials::ui_font(cx));
@@ -264,7 +309,7 @@ impl Render for ToastView {
                 .h_full(),
         )
         .child(
-            materials::control("notification-toast-close", &tokens, ControlState::Resting)
+            materials::control("notification-toast-close", tokens, ControlState::Resting)
                 .aria_label("Dismiss notification card")
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let close = close.clone();
