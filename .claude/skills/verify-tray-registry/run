@@ -1,0 +1,230 @@
+#!/bin/sh
+# Model-check the tray registry against the properties in SKILL.md.
+#
+# Usage: .claude/skills/verify-tray-registry/run [model ...]
+#   model: a name from the Model column of the property table in SKILL.md
+#          (default: every model)
+#
+# Exit status:
+#   0  every result matches SKILL.md, and the covered code matches the sync commit
+#   1  a result differs from SKILL.md: a new violation, or a known finding is gone
+#   2  the tool could not run
+#   3  the results match, but the covered code changed since the sync commit
+set -eu
+
+skill_dir=$(cd "$(dirname "$0")" && pwd)
+skill="$skill_dir/SKILL.md"
+repo=$(git -C "$skill_dir" rev-parse --show-toplevel)
+
+tla_version=1.7.4
+tla_sha256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+tla_url="https://github.com/tlaplus/tlaplus/releases/download/v$tla_version/tla2tools.jar"
+
+die() {
+    echo "error: $*" >&2
+    exit 2
+}
+
+command -v java >/dev/null 2>&1 ||
+    die "java is not on PATH. With Nix, run: nix develop .#model-check --command $0. Otherwise install a Java runtime, version 8 or newer."
+
+if [ -n "${TLA2TOOLS_JAR:-}" ]; then
+    jar=$TLA2TOOLS_JAR
+else
+    jar="${XDG_CACHE_HOME:-$HOME/.cache}/rshell-verify/tla2tools-$tla_version.jar"
+    if [ ! -f "$jar" ]; then
+        command -v curl >/dev/null 2>&1 || die "curl is needed to download $tla_url"
+        mkdir -p "$(dirname "$jar")"
+        echo "downloading TLA+ tools $tla_version to $jar" >&2
+        curl -fsSL -o "$jar.part" "$tla_url" || die "could not download $tla_url"
+        actual=$(sha256sum "$jar.part" | cut -d' ' -f1)
+        if [ "$actual" != "$tla_sha256" ]; then
+            rm -f "$jar.part"
+            die "the download from $tla_url has SHA-256 $actual, but TLA+ tools $tla_version has $tla_sha256"
+        fi
+        mv "$jar.part" "$jar"
+    fi
+fi
+[ -f "$jar" ] || die "$jar does not exist"
+actual=$(sha256sum "$jar" | cut -d' ' -f1)
+[ "$actual" = "$tla_sha256" ] ||
+    die "$jar has SHA-256 $actual, but TLA+ tools $tla_version has $tla_sha256"
+
+# The property table in SKILL.md is the single record of what each model
+# should report. Each output line: model, property, expected result, finding.
+expectations=$(awk -F'|' '
+    $2 ~ /^ `[a-z-]+` $/ && $3 ~ /^ `[A-Za-z]+` $/ {
+        model = $2; property = $3; status = $(NF - 1)
+        gsub(/[ `]/, "", model)
+        gsub(/[ `]/, "", property)
+        gsub(/^ +| +$/, "", status)
+        if (status == "holds")
+            print model, property, "pass", "-"
+        else if (status ~ /^violated by F[0-9]+$/)
+            print model, property, "violated", substr(status, 13)
+        else
+            print model, property, "unknown", status
+    }' "$skill")
+[ -n "$expectations" ] || die "SKILL.md has no property table"
+bad=$(echo "$expectations" | awk '$3 == "unknown"')
+[ -z "$bad" ] || die "SKILL.md: a Status must be 'holds' or 'violated by F<n>': $bad"
+
+# shellcheck disable=SC2016 # the backticks are Markdown in SKILL.md
+sync_commit=$(sed -n 's/^Sync commit: `\([0-9a-f]\{7,40\}\)`.*/\1/p' "$skill")
+# shellcheck disable=SC2016 # the backticks are Markdown in SKILL.md
+covered=$(sed -n 's/^| `\(src\/[^`]*\)` |.*/\1/p' "$skill" | sort -u | tr '\n' ' ')
+[ -n "$sync_commit" ] || die "SKILL.md has no 'Sync commit:' line"
+[ -n "$covered" ] || die "SKILL.md lists no covered files"
+covered=${covered% }
+
+if [ "$#" -gt 0 ]; then
+    selected=$*
+else
+    selected=$(echo "$expectations" | cut -d' ' -f1)
+fi
+for model in $selected; do
+    echo "$expectations" | awk -v m="$model" '$1 == m { found = 1 } END { exit !found }' ||
+        die "unknown model '$model'. Models: $(echo "$expectations" | cut -d' ' -f1 | tr '\n' ' ')"
+    [ -f "$skill_dir/$model.cfg" ] || die "$model.cfg is missing"
+done
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# TLC unpacks its standard modules into java.io.tmpdir, so each parallel run
+# gets its own directory. A shared one lets the runs overwrite each other.
+for model in $selected; do
+    (
+        mkdir "$work/$model.tmp"
+        cd "$work"
+        java -XX:+UseParallelGC -Djava.io.tmpdir="$work/$model.tmp" \
+            -cp "$jar" tlc2.TLC -workers auto -cleanup \
+            -metadir "$work/$model.states" -config "$skill_dir/$model.cfg" \
+            "$skill_dir/TrayRegistry.tla" >"$work/$model.out" 2>&1 || true
+    ) &
+done
+wait
+
+# Print a TLC counterexample as numbered steps in the code's words.
+print_trace() {
+    awk '
+        /^State [0-9]+: Stuttering/ { stutter = 1; next }
+        /^State [0-9]+: / { n++ }
+        n == 1 && /^\/\\ life = / {
+            s = $0
+            sub(/^\/\\ life = \(/, "", s)
+            sub(/\)$/, "", s)
+            k = split(s, parts, / @@ /)
+            for (i = 1; i <= k; i++)
+                if (parts[i] ~ /"online"/) {
+                    split(parts[i], kv, / :> /)
+                    online = online (online == "" ? "" : ", ") kv[1]
+                }
+        }
+        /^\/\\ last = / {
+            s = $0
+            sub(/^\/\\ last = <<"/, "", s)
+            sub(/>>$/, "", s)
+            split(s, f, /", /)
+            step[n] = f[1]
+            if (f[2] != "\"-\"")
+                step[n] = step[n] " (" f[2] ")"
+        }
+        /^Back to state [0-9]+/ { back = $4; sub(/:$/, "", back) }
+        END {
+            for (i = 1; i <= n; i++) {
+                line = step[i]
+                if (i == 1)
+                    line = line " with " (online == "" ? "no app" : online) " on the bus"
+                printf "      %2d. %s\n", i, line
+            }
+            if (back != "")
+                printf "      then steps %d to %d repeat forever\n", back, n
+            if (stutter)
+                printf "      then nothing more happens\n"
+        }
+    ' "$1"
+}
+
+status=0
+echo "tray registry model check (TLA+ tools $tla_version)"
+for model in $selected; do
+    line=$(echo "$expectations" | awk -v m="$model" '$1 == m')
+    property=$(echo "$line" | cut -d' ' -f2)
+    expected=$(echo "$line" | cut -d' ' -f3)
+    finding=$(echo "$line" | cut -d' ' -f4)
+    out="$work/$model.out"
+    if grep -q '^Model checking completed. No error has been found.' "$out"; then
+        result=pass
+    elif grep -qE '^Error: (Invariant .* is violated|Temporal properties were violated)\.' "$out"; then
+        result=violated
+    else
+        echo "  ERROR     $property: TLC did not finish. Its output:"
+        sed 's/^/      /' "$out"
+        exit 2
+    fi
+    states=$(sed -n 's/.* \([0-9]*\) distinct states found.*/\1/p' "$out" | tail -n 1)
+
+    if [ "$result" = pass ] && [ "$expected" = pass ]; then
+        echo "  holds     $property ($states states)"
+    elif [ "$result" = violated ] && [ "$expected" = violated ]; then
+        echo "  finding   $property is violated, as known finding $finding in SKILL.md records."
+        echo "            Confirm that this counterexample still shows $finding:"
+        print_trace "$out"
+    elif [ "$result" = violated ]; then
+        echo "  VIOLATED  $property, which SKILL.md says holds. Counterexample:"
+        print_trace "$out"
+        status=1
+    else
+        echo "  HOLDS     $property ($states states), but SKILL.md records it as violated by $finding."
+        echo "            The code or the model changed. See 'Judge a result' in SKILL.md."
+        status=1
+    fi
+done
+
+drift=0
+if ! git -C "$repo" cat-file -e "$sync_commit^{commit}" 2>/dev/null; then
+    echo "coverage: sync commit $sync_commit is not in this repository"
+    drift=1
+else
+    # shellcheck disable=SC2086 # $covered is a list of paths without spaces
+    changed=$(git -C "$repo" diff --name-only "$sync_commit" -- $covered)
+    if [ -n "$changed" ]; then
+        echo "coverage: changed since sync commit $sync_commit:"
+        echo "$changed" | sed 's/^/      /'
+        echo "      Review: git diff $sync_commit -- $covered"
+        drift=1
+    fi
+fi
+
+# Each anchor is code that a model action stands for. The comparison ignores
+# whitespace, so rustfmt reflowing a line does not count as a change.
+missing=$(grep -v -e '^#' -e '^[[:space:]]*$' "$skill_dir/anchors" |
+    while read -r action file code; do
+        if [ ! -f "$repo/$file" ]; then
+            printf '      %s: %s is gone\n' "$action" "$file"
+            continue
+        fi
+        needle=$(printf '%s' "$code" | tr -d ' \t\n')
+        case $(tr -d ' \t\n' <"$repo/$file") in
+        *"$needle"*) ;;
+        *) printf '      %s: %s no longer contains %s\n' "$action" "$file" "$code" ;;
+        esac
+    done)
+if [ -n "$missing" ]; then
+    echo "coverage: model actions whose code is gone:"
+    echo "$missing"
+    drift=1
+fi
+if [ "$drift" -eq 0 ]; then
+    echo "coverage: $covered match sync commit $sync_commit"
+fi
+
+if [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
+if [ "$drift" -ne 0 ]; then
+    echo "result: the model results match SKILL.md, but they describe the code at $sync_commit."
+    exit 3
+fi
+echo "result: every result matches SKILL.md"
