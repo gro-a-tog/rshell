@@ -10,6 +10,7 @@ The launcher is a centered, frosted panel that lists the installed XDG applicati
 - `launcher-letter-tile` shows the first letter of the name on a tile for an entry that has no icon, or whose icon file cannot be drawn.
 - `launcher-search` narrows and ranks the list as the user types.
 - `launcher-select` moves the highlighted row with the arrow keys.
+- `launcher-tab` moves the keyboard with Tab and Shift+Tab from the search field through every row and back, shows the focus ring on the row that has it, launches that row with Enter or Space, and sends typing on a row to the search field.
 - `launcher-escape` closes the panel with Escape and gives keyboard focus back to the window that had it.
 - `launcher-pin` pins an application to the dock with a right-click.
 - `launcher-launch` starts the selected application with Enter or a click. No recipe yet.
@@ -19,6 +20,7 @@ The launcher is a centered, frosted panel that lists the installed XDG applicati
 - Run `rshell launcher`, usually from a compositor keybinding. It toggles the panel.
 - Click the launcher button on the bar. The button is hidden by default and appears when Shell settings enable `show_launcher`.
 - Type to search, press Down and Up to move the selection, and press Enter to launch.
+- Press Tab to move the keyboard from the search field to the first row and on down the list, and Shift+Tab to go back. Enter or Space launches the row with the ring.
 - Right-click a row to pin it to the dock.
 - Press Escape inside the panel to close it.
 
@@ -42,11 +44,15 @@ The keyboard journey starts again from the baseline, with a terminal that record
 - **Open over it.** Run `V run -- rshell launcher`, `V wait-layer rshell-launcher`, and `V shot launcher-open --settle rshell-launcher`.
 - **Type a query.** Run `V type "te"`. It prints `typed 2 characters`. Then `V shot launcher-query --settle rshell-launcher` shows `te` in the search field and a list that holds only matching applications, with the first row highlighted. `launcher-query.png` differs from `launcher-open.png` in the list.
 - **No match.** A query that matches nothing, such as `V type "zzqx"` on an empty field, shows `No matching application` in place of the list. Use it when the proof must not depend on the installed applications.
-- **Move the selection.** Run `V key Down` twice, then `V shot launcher-selected --settle rshell-launcher`. The highlight is on the third row, at y 297. Rows are 36 pixels apart, starting at y 225.
+- **Move the selection.** Run `V key Down` twice, then `V shot launcher-selected --settle rshell-launcher`. The highlight is on the third row, at y 299. Rows are 36 pixels apart, starting at y 227.
 - **Escape closes it.** Run `V key Escape`. Then `V wait-layer rshell-launcher --absent` and `V wait-layer rshell-popup-backdrop --absent` both report 0 layer surfaces, and `V shot launcher-escaped` lists only `rshell.wallpaper` and `rshell-bar` in its `layers.json`.
 - **Focus returns.** Run `V type "back"`, `V key Return`, and `V key ctrl+d`. The terminal exits, and `focus.txt` in the evidence directory holds exactly `back`. The query `te` is not in it, so the launcher had the keyboard while it was open, and the window has it again.
-- **Pin.** Open the launcher, type a query, and run `V pointer click 640 225 right` on the first row. Then `V run -- sh -c 'jq -c .shell.dock_pins "$XDG_CONFIG_HOME/rshell/shell.json"'` prints a one-entry list holding that row's desktop ID, such as `["libreoffice25.8-writer"]`.
+- **Pin.** Open the launcher, type a query, and run `V pointer click 640 227 right` on the first row. Then `V run -- sh -c 'jq -c .shell.dock_pins "$XDG_CONFIG_HOME/rshell/shell.json"'` prints a one-entry list holding that row's desktop ID, such as `["libreoffice25.8-writer"]`.
 - **Proof.** The end state that proves search, selection, and Escape together is `focus.txt` holding only `back`, with `launcher-query.png`, `launcher-selected.png`, and `launcher-escaped.layers.json`. Keep those and the `type`, `key`, and `pointer` `.run.txt` files.
+- **Tab to a row.** Open the launcher, park the cursor with `V pointer move 640 650`, and take `V shot launcher-open --settle rshell-launcher`: the search field has a blue border with a wider, paler blue ring around it. Run `V key Tab` twice, then `V shot launcher-row-focus --settle rshell-launcher`. The second row is the selected one, a white box with a blue border and bold blue text, and a blue ring with a gap surrounds it, whole on all four sides. The search field's border is grey again. `V contrast launcher-row-focus 445 254 620 272 --min 4.5` measures the focused row's label at 6.12:1.
+- **The list follows the keyboard.** Run `V key Tab` nine more times, then take a shot. The list has scrolled, and the eleventh row sits at its bottom edge with the ring whole.
+- **Type from a row.** With the ring on a row, run `V type "zzqx"`, then take a shot. The search field holds `zzqx` and has its blue border and ring again, and the list reads `No matching application`.
+- **Wrap to the last row.** Clear the field with `V key BackSpace` four times, then run `V key shift+Tab` and take a shot. The list has scrolled to its end, and its last row is selected with the ring. `V key Escape` closes the launcher from a row: `V wait-layer rshell-launcher --absent` reports 0 layer surfaces.
 - **Letter tile.** Give the catalog three entries of its own and wait 12 seconds, because the catalog is read again every 10 seconds. Run `V run -- sh -c 'mkdir -p "$XDG_DATA_HOME/applications" && printf "not an image\n" >"$XDG_DATA_HOME/broken.png" && printf "[Desktop Entry]\nType=Application\nName=Zz Broken Icon\nExec=true\nIcon=%s\n" "$XDG_DATA_HOME/broken.png" >"$XDG_DATA_HOME/applications/zz-broken-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz Xpm Icon\nExec=true\nIcon=/usr/share/pixmaps/missing.xpm\n" >"$XDG_DATA_HOME/applications/zz-xpm-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz No Icon\nExec=true\n" >"$XDG_DATA_HOME/applications/zz-no-icon.desktop"'`. Open the launcher, run `V type "zz "`, and run `V shot launcher-letter-tile --settle rshell-launcher`. The three rows `Zz Broken Icon`, `Zz No Icon`, and `Zz Xpm Icon` each start with a white tile holding `Z`. None has an empty slot.
 - **Launch.** No recipe yet. Enter or a click on a row starts a real application from the host's catalog inside the nested session. Drive it with `V key Return` or `V pointer click`, prove it with the new client in `V run -- hyprctl -j clients`, and add the steps here.
 
@@ -57,5 +63,8 @@ The keyboard journey starts again from the baseline, with a terminal that record
 - Opening the launcher closes Settings and the system menu.
 - The search field has keyboard focus as soon as the panel opens. No click is needed before `V type`.
 - `V type` takes printable ASCII only. Edit the field with `V key BackSpace`.
+- The focus ring shows only after a key press, on the row or field that has the keyboard. The selected row's white box follows the ring.
+- Space launches the row that has the ring. Type a query that holds a space while the search field has the keyboard.
+- BackSpace on a row does nothing. Go back to the field with Shift+Tab, or type a character, before editing the query.
 - The cursor is drawn in screenshots, and a hovered row changes style. Park it with `V pointer move 640 650` before a shot of the list.
 - Launching an application from a run would start it inside the nested session. Cleanup stops it, because it inherits the run marker.

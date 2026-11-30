@@ -52,8 +52,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
 - [Wallpaper backdrop](./wallpaper-backdrop.md) covers how opaque the bar and a panel are drawn over a dark, a mid-tone, and a pale wallpaper, with a window under them, and with xray blur.
 - [Frost depth](./frost-depth.md) covers the shadow, the rims, and the nub of the system menu, the launcher, and the notification toast, the room each surface keeps for its shadow, and a click in that room.
-- [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Escape, the return of keyboard focus, and pinning.
-- [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, flipping a toggle with the pointer and with the keyboard, the focus ring, and Apply with its saved file.
+- [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Tab through the rows with the focus ring, Escape, the return of keyboard focus, and pinning.
+- [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, flipping a toggle with the pointer and with the keyboard, the focus ring on a row, a text field, and an Apply button, the Night Light sentence, and Apply with its saved file.
+- [Clipboard history](./clipboard-history.md) covers turning the history on, its page in the system menu and its panel under the bar, Tab through the entries and the `Clear history` button with the focus ring, copying an entry, and clearing the list.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
 - [OSD pill](./osd.md) covers the feedback pill under the bar for a failed action and for a successful one, its text contrast, and the bar staying unchanged around it.
