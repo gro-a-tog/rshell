@@ -48,6 +48,26 @@ pub(super) struct WorkspaceDrag {
     cards: Vec<(WorkspaceId, Bounds<gpui_kit::Pixels>)>,
 }
 
+/// What one pointer sample asks the command worker to do with the dragged
+/// window.
+#[derive(Debug, PartialEq)]
+enum WindowRequest {
+    /// Ask the patched compositor to scale the window down.
+    Preview { address: String },
+
+    /// Resize the window to `progress` along the shrink spring that began at
+    /// `started`. A settled shrink is the last one until the pointer leaves.
+    Shrink {
+        address: String,
+        started: Instant,
+        progress: f32,
+        settled: bool,
+    },
+
+    /// Undo the preview or the shrink.
+    Restore,
+}
+
 impl WorkspaceDrag {
     pub(super) fn window(&self) -> Option<AnyWindowHandle> {
         self.window
@@ -193,60 +213,44 @@ impl ShellApp {
                             }
                         };
                         let pointer = shell.workspace_drag.local_point(Some(global_pointer));
+                        let reduced_motion = shell.tokens.preferences.reduced_motion;
+                        let elasticity = shell.drag_elasticity;
                         let drag = &mut shell.workspace_drag;
-                        let inside = pointer.is_some_and(|[x, y]| {
-                            (0. ..drag.pane_size[0]).contains(&x)
-                                && (0. ..drag.pane_size[1]).contains(&y)
-                        });
-                        if let Some(address) = drag.address.as_deref().filter(|_| inside) {
-                            if native_preview {
-                                if !drag.requested_shrink
-                                    && shell
-                                        .session
-                                        .preview_drag_window(
-                                            session,
-                                            generation,
-                                            address,
-                                            shell.drag_elasticity,
-                                            shell.tokens.preferences.reduced_motion,
-                                        )
-                                        .is_ok()
-                                {
-                                    drag.requested_shrink = true;
-                                }
-                            } else if !drag.requested_shrink || drag.shrink_started.is_some() {
-                                let started = drag.shrink_started.unwrap_or_else(Instant::now);
-                                let elapsed = started.elapsed().as_secs_f32();
-                                let finished = shell.tokens.preferences.reduced_motion
-                                    || elapsed >= SHRINK_SETTLE_SECONDS;
-                                let progress = if finished {
-                                    1.
-                                } else {
-                                    shrink_progress(elapsed, shell.drag_elasticity)
-                                };
-                                if shell
-                                    .session
-                                    .set_drag_shrunk(
+                        if let Some(request) = drag.window_request(
+                            pointer,
+                            native_preview,
+                            reduced_motion,
+                            elasticity,
+                            Instant::now(),
+                        ) {
+                            let queued = match &request {
+                                WindowRequest::Preview { address } => {
+                                    shell.session.preview_drag_window(
                                         session,
                                         generation,
                                         address,
-                                        global_pointer,
-                                        progress,
+                                        elasticity,
+                                        reduced_motion,
                                     )
-                                    .is_ok()
-                                {
-                                    drag.requested_shrink = true;
-                                    drag.shrink_started = (!finished).then_some(started);
                                 }
+                                WindowRequest::Shrink {
+                                    address, progress, ..
+                                } => shell.session.set_drag_shrunk(
+                                    session,
+                                    generation,
+                                    address,
+                                    global_pointer,
+                                    *progress,
+                                ),
+                                WindowRequest::Restore => shell
+                                    .session
+                                    .try_restore_drag_window(generation, Some(global_pointer)),
+                            };
+                            // A full queue drops the request. The next sample
+                            // asks again.
+                            if queued.is_ok() {
+                                drag.record_queued(&request);
                             }
-                        } else if drag.requested_shrink
-                            && shell
-                                .session
-                                .try_restore_drag_window(generation, Some(global_pointer))
-                                .is_ok()
-                        {
-                            drag.requested_shrink = false;
-                            drag.shrink_started = None;
                         }
                         let previous = std::mem::replace(&mut drag.pointer, pointer);
                         if previous.and_then(|point| drag.hit(point))
@@ -418,6 +422,68 @@ impl WorkspaceDrag {
         let [x, y] = point?;
         let [left, top] = self.origin?;
         Some([x - left, y - top])
+    }
+
+    /// The request for the dragged window with the pointer at `pointer`, in
+    /// pane coordinates, or `None` when the window already has it.
+    ///
+    /// Entering the pane previews or shrinks the window, and leaving it
+    /// restores the window. The patched compositor runs the preview spring
+    /// itself. Otherwise each sample resizes the window until the spring
+    /// settles.
+    fn window_request(
+        &self,
+        pointer: Option<[f32; 2]>,
+        native_preview: bool,
+        reduced_motion: bool,
+        elasticity: u8,
+        now: Instant,
+    ) -> Option<WindowRequest> {
+        let inside = pointer.is_some_and(|[x, y]| {
+            (0. ..self.pane_size[0]).contains(&x) && (0. ..self.pane_size[1]).contains(&y)
+        });
+        let Some(address) = self.address.as_ref().filter(|_| inside) else {
+            return self.requested_shrink.then_some(WindowRequest::Restore);
+        };
+        if native_preview {
+            return (!self.requested_shrink).then(|| WindowRequest::Preview {
+                address: address.clone(),
+            });
+        }
+        if self.requested_shrink && self.shrink_started.is_none() {
+            return None;
+        }
+        let started = self.shrink_started.unwrap_or(now);
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
+        let settled = reduced_motion || elapsed >= SHRINK_SETTLE_SECONDS;
+        let progress = if settled {
+            1.
+        } else {
+            shrink_progress(elapsed, elasticity)
+        };
+        Some(WindowRequest::Shrink {
+            address: address.clone(),
+            started,
+            progress,
+            settled,
+        })
+    }
+
+    /// Record that the command worker accepted `request`.
+    fn record_queued(&mut self, request: &WindowRequest) {
+        match request {
+            WindowRequest::Preview { .. } => self.requested_shrink = true,
+            WindowRequest::Shrink {
+                started, settled, ..
+            } => {
+                self.requested_shrink = true;
+                self.shrink_started = (!*settled).then_some(*started);
+            }
+            WindowRequest::Restore => {
+                self.requested_shrink = false;
+                self.shrink_started = None;
+            }
+        }
     }
 
     fn hit(&self, [x, y]: [f32; 2]) -> Option<WorkspaceId> {
@@ -668,6 +734,189 @@ mod tests {
         assert!(2. * height + GAP <= 180. - 2. * PADDING);
 
         Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_native_preview_once_per_entry() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec & Check
+        let preview = drag
+            .window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .ok_or("Should preview the window on entry")?;
+        assert_eq!(
+            preview,
+            WindowRequest::Preview {
+                address: "0xabc".to_owned()
+            }
+        );
+        drag.record_queued(&preview);
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            None
+        );
+
+        let restore = drag
+            .window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now)
+            .ok_or("Should restore the window on exit")?;
+        assert_eq!(restore, WindowRequest::Restore);
+        drag.record_queued(&restore);
+        assert_eq!(
+            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            None
+        );
+
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            Some(preview)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_repeats_until_queued() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec & Check
+        // A full command queue rejects the request, so nothing is recorded.
+        let request = drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now);
+        assert!(request.is_some());
+        assert_eq!(
+            drag.window_request(INSIDE, true, false, DEFAULT_ELASTICITY, now),
+            request
+        );
+
+        drag.record_queued(&WindowRequest::Preview {
+            address: "0xabc".to_owned(),
+        });
+        let restore = drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now);
+        assert_eq!(restore, Some(WindowRequest::Restore));
+        assert_eq!(
+            drag.window_request(OUTSIDE, true, false, DEFAULT_ELASTICITY, now),
+            restore
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_fallback_shrinks_until_settled() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut drag = dragging_window();
+        let start = Instant::now();
+        let shrink = |started, progress, settled| WindowRequest::Shrink {
+            address: "0xabc".to_owned(),
+            started,
+            progress,
+            settled,
+        };
+
+        // -- Exec & Check
+        let first = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, start)
+            .ok_or("Should start the shrink on entry")?;
+        assert_eq!(first, shrink(start, 0., false));
+        drag.record_queued(&first);
+
+        let later = start + Duration::from_millis(200);
+        let bounce = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, later)
+            .ok_or("Should keep shrinking while the spring moves")?;
+        let WindowRequest::Shrink {
+            started, progress, ..
+        } = bounce
+        else {
+            return Err("Should keep shrinking while the spring moves".into());
+        };
+        assert_eq!(started, start);
+        assert!(progress > 1., "the spring overshoots: {progress}");
+        drag.record_queued(&bounce);
+
+        let settle = start + Duration::from_millis(600);
+        let last = drag
+            .window_request(INSIDE, false, false, DEFAULT_ELASTICITY, settle)
+            .ok_or("Should send the settled size")?;
+        assert_eq!(last, shrink(start, 1., true));
+        drag.record_queued(&last);
+        assert_eq!(
+            drag.window_request(
+                INSIDE,
+                false,
+                false,
+                DEFAULT_ELASTICITY,
+                settle + Duration::from_millis(100)
+            ),
+            None
+        );
+
+        assert_eq!(
+            drag.window_request(OUTSIDE, false, false, DEFAULT_ELASTICITY, settle),
+            Some(WindowRequest::Restore)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_reduced_motion_shrinks_at_once() -> Result<()> {
+        // -- Setup & Fixtures
+        let drag = dragging_window();
+        let now = Instant::now();
+
+        // -- Exec
+        let request = drag.window_request(INSIDE, false, true, DEFAULT_ELASTICITY, now);
+
+        // -- Check
+        assert_eq!(
+            request,
+            Some(WindowRequest::Shrink {
+                address: "0xabc".to_owned(),
+                started: now,
+                progress: 1.,
+                settled: true,
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_workspace_drag_window_request_without_address_leaves_window_alone() -> Result<()> {
+        // -- Setup & Fixtures
+        let drag = WorkspaceDrag {
+            address: None,
+            ..dragging_window()
+        };
+        let now = Instant::now();
+
+        // -- Exec & Check
+        for native_preview in [true, false] {
+            assert_eq!(
+                drag.window_request(INSIDE, native_preview, false, DEFAULT_ELASTICITY, now),
+                None
+            );
+        }
+
+        Ok(())
+    }
+
+    // -- Test Support
+
+    const INSIDE: Option<[f32; 2]> = Some([600., 90.]);
+    const OUTSIDE: Option<[f32; 2]> = Some([600., 400.]);
+
+    /// A drag of window `0xabc` over a 1200 × 180 pane.
+    fn dragging_window() -> WorkspaceDrag {
+        WorkspaceDrag {
+            address: Some("0xabc".to_owned()),
+            pane_size: [1200., 180.],
+            ..Default::default()
+        }
     }
 }
 
