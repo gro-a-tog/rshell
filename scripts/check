@@ -2,50 +2,129 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Prints file:line and the matched text for every match of the named check in
+# the files listed on stdin. It reads each file whole, so a match can span the
+# lines rustfmt splits a signature or type into, and it fails when a file
+# cannot be read.
+scan() {
+    perl -we '
+        use strict;
+
+        my %patterns = (
+            # Result<T, String>, however the brackets nest or break across lines.
+            string_result => qr/\bResult\s*<(?:[^<>{}]|(<(?:[^<>{}]|(?-1))*>))*,\s*(?:\w+\s*::\s*)*String\s*,?\s*>/,
+
+            # A no-argument fn new, any const qualifier, and the { or ; that
+            # ends its signature.
+            no_arg_new => qr/(\bconst\s+(?:unsafe\s+)?)?\bfn\s+new\s*(<(?:[^<>]|(?-1))*>)?\s*\(\s*\)(?:[^{;\[]|\[[^\]]*\])*([{;])/,
+
+            # A file-level allow, on its own or inside cfg_attr.
+            file_allow => qr/#!\s*\[\s*(?:allow\s*\(|cfg_attr\s*(\((?:[^()]|(?-1))*\)))/,
+
+            root_pub => qr/^[ \t]*pub[\s(]/m,
+        );
+
+        # Which matches break the rule, given the capture groups.
+        my %breaks_rule = (
+            string_result => sub { 1 },
+
+            # A static initializer needs const fn new(), and a trait method
+            # declaration ends in ; with no body.
+            no_arg_new => sub { !defined $_[0] && $_[2] eq "{" },
+
+            file_allow => sub { !defined $_[0] || $_[0] =~ /\ballow\s*\(/ },
+
+            root_pub => sub { 1 },
+        );
+
+        my $check = shift;
+        my $pattern = $patterns{$check} or die "scan: unknown check $check\n";
+        while (my $file = <STDIN>) {
+            chomp $file;
+            # git ls-files --cached also lists a tracked file deleted from the
+            # working tree.
+            next if $file eq "" || !-e $file;
+            open my $handle, "<", $file or die "scan: cannot read $file: $!\n";
+            my $text = do { local $/; <$handle> };
+            defined $text or die "scan: cannot read $file: $!\n";
+            while ($text =~ /$pattern/g) {
+                my ($start, $end, @groups) = ($-[0], $+[0], $1, $2, $3);
+                next unless $breaks_rule{$check}->(@groups);
+                my $line = 1 + (substr($text, 0, $start) =~ tr/\n//);
+                # Show the whole lines the match touches, joined into one.
+                my $from = $start > 0 ? rindex($text, "\n", $start - 1) + 1 : 0;
+                my $to = index($text, "\n", $end);
+                $to = length $text if $to < 0;
+                (my $shown = substr($text, $from, $to - $from)) =~ s/\s+/ /g;
+                $shown =~ s/^ | $//g;
+                print "$file:$line: $shown\n";
+            }
+        }
+    ' "$1"
+}
+
+# Runs the named check over a newline-separated list of files and sets found
+# to its matches. Exits the script when the scan fails.
+run_scan() {
+    if ! found=$(printf '%s\n' "$2" | scan "$1"); then
+        echo "error: scripts/check could not run the $1 scan." >&2
+        exit 1
+    fi
+}
+
+# Tracked and untracked Rust files, so a file is checked before anyone adds it.
+if ! src_files=$(git ls-files --cached --others --exclude-standard --deduplicate -- 'src/*.rs'); then
+    echo "error: scripts/check could not list the Rust files in src/." >&2
+    exit 1
+fi
+
+run_scan string_result "$src_files"
+if [ -n "$found" ]; then
+    echo "error: src/ uses Result<_, String>:" >&2
+    printf '%s\n' "$found" >&2
+    echo "Return crate::Result<T> and build the error with crate::Error from src/error.rs." >&2
+    echo "A payload that must be Clone or PartialEq holds Result<T, crate::Failure> instead." >&2
+    exit 1
+fi
+
+run_scan file_allow "$src_files"
+if [ -n "$found" ]; then
+    echo "error: a file-level #![allow] silences a lint for a whole file:" >&2
+    printf '%s\n' "$found" >&2
+    echo "Put #[expect(lint, reason = \"...\")] on the narrowest item instead." >&2
+    exit 1
+fi
+
+run_scan no_arg_new "$src_files"
+if [ -n "$found" ]; then
+    echo "error: a no-argument new() builds a value that Default should build:" >&2
+    printf '%s\n' "$found" >&2
+    echo "Implement or derive Default and call T::default(). Keep new for constructors with arguments." >&2
+    exit 1
+fi
+
+run_scan root_pub src/main.rs
+if [ -n "$found" ]; then
+    echo "error: src/main.rs declares public items, which hides dead code from forbid(dead_code):" >&2
+    printf '%s\n' "$found" >&2
+    echo "Keep crate-root items private: child modules still reach them through crate::." >&2
+    exit 1
+fi
+
 cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY cargo test --locked --offline
 
 test_list=$(cargo test --locked --offline -q -- --list --format terse)
-misnamed_tests=$(printf '%s\n' "$test_list" | sed -n 's/: test$//p' | grep -v '::test_[a-z0-9_]*$' || true)
+status=0
+misnamed_tests=$(printf '%s\n' "$test_list" | sed -n 's/: test$//p' | grep -v '::test_[a-z0-9_]*$') || status=$?
+if [ "$status" -gt 1 ]; then
+    echo "error: scripts/check could not check the test names." >&2
+    exit 1
+fi
 if [ -n "$misnamed_tests" ]; then
     echo "error: these tests are not named test_<module_path>_<function>_<variant>:" >&2
     printf '%s\n' "$misnamed_tests" >&2
-    exit 1
-fi
-
-string_result='\bResult<(?:[^<>]|(<(?:[^<>]|(?1))*>))*,\s*(?:\w+::)*String\s*>'
-status=0
-string_results=$(git grep -nP "$string_result" -- src) || status=$?
-if [ "$status" -eq 0 ]; then
-    echo "error: src/ uses Result<_, String>:" >&2
-    echo "$string_results" >&2
-    echo "Return crate::Result<T> and build the error with crate::Error from src/error.rs." >&2
-    echo "A payload that must be Clone or PartialEq holds Result<T, crate::Failure> instead." >&2
-    exit 1
-elif [ "$status" -ne 1 ]; then
-    echo "error: git grep could not search src/ for Result<_, String>." >&2
-    exit "$status"
-fi
-
-if file_allows=$(git grep -n '#!\[allow(' -- src); then
-    echo "error: a file-level #![allow] silences a lint for a whole file:" >&2
-    echo "$file_allows" >&2
-    echo "Put #[expect(lint, reason = \"...\")] on the narrowest item instead." >&2
-    exit 1
-fi
-
-if no_arg_new=$(git grep -nE 'fn new\(\)[[:space:]]*->[[:space:]]*Self\b' -- src); then
-    echo "error: a no-argument new() builds a value that Default should build:" >&2
-    echo "$no_arg_new" >&2
-    echo "Implement or derive Default and call T::default(). Keep new for constructors with arguments." >&2
-    exit 1
-fi
-
-if root_pub=$(grep -nE '^[[:space:]]*pub[[:space:](]' src/main.rs); then
-    echo "error: src/main.rs declares public items, which hides dead code from forbid(dead_code):" >&2
-    echo "$root_pub" >&2
-    echo "Keep crate-root items private: child modules still reach them through crate::." >&2
     exit 1
 fi
 
