@@ -1,0 +1,114 @@
+#!/usr/bin/env -S python3 -I
+"""Verification scaffolding: measure text contrast in a region of a screenshot.
+
+Usage: contrast IMAGE X0 Y0 X1 Y1 [--ink RRGGBB]... [--min RATIO]
+
+The region runs from X0,Y0 up to but not including X1,Y1, in image pixels.
+Draw it tightly around one piece of text on one backing.
+
+The backing is the most common colour in the region. The text is the pixel
+that contrasts most with the backing, which is the core of a glyph stroke;
+anti-aliased edges fall between the two. The ratio is the WCAG 2 contrast
+ratio of that pair. Thin strokes may never reach the designed ink, so pass
+--ink with the designed colour to count the pixels that match it and to get
+the ratio the design intends. A backing that covers little of the region is
+not flat, and its ratio describes only that one colour.
+
+--min fails the measurement, with exit status 1, when the measured ratio is
+below RATIO. WCAG AA asks 4.5 for body text and 3 for large text.
+
+verify-rshell runs this as `verify-rshell contrast SHOT ...` and records the
+report as evidence.
+"""
+
+import sys
+from collections import Counter
+
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit(
+        "contrast: Pillow (PIL) is not installed for the system python3. Install it, "
+        "for example dev-python/pillow or python3-pillow, and run contrast again."
+    )
+
+
+def channel(value):
+    value /= 255
+    return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def luminance(rgb):
+    red, green, blue = rgb
+    return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+
+
+def ratio(one, other):
+    lighter, darker = sorted((luminance(one), luminance(other)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def parse_colour(text):
+    text = text.lstrip("#")
+    try:
+        if len(text) != 6:
+            raise ValueError
+        return tuple(int(text[at : at + 2], 16) for at in (0, 2, 4))
+    except ValueError:
+        sys.exit(f"contrast: {text!r} is not an RRGGBB colour")
+
+
+def show(rgb):
+    return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def main():
+    args = sys.argv[1:]
+    inks, minimum, plain = [], None, []
+    while args:
+        arg = args.pop(0)
+        if arg in ("--ink", "--min"):
+            if not args:
+                sys.exit(f"contrast: {arg} needs a value")
+            value = args.pop(0)
+            if arg == "--ink":
+                inks.append(parse_colour(value))
+            else:
+                try:
+                    minimum = float(value)
+                except ValueError:
+                    sys.exit(f"contrast: --min takes a ratio such as 4.5, not {value!r}")
+        else:
+            plain.append(arg)
+    if len(plain) != 5:
+        sys.exit(__doc__)
+    path = plain[0]
+    try:
+        left, top, right, bottom = (int(value) for value in plain[1:])
+    except ValueError:
+        sys.exit("contrast: X0 Y0 X1 Y1 are whole pixels")
+
+    image = Image.open(path).convert("RGB")
+    if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height):
+        sys.exit(f"contrast: region {left},{top}-{right},{bottom} is empty or outside the {image.width}x{image.height} image")
+    data = image.crop((left, top, right, bottom)).tobytes()
+    colours = Counter(zip(data[0::3], data[1::3], data[2::3]))
+    total = (right - left) * (bottom - top)
+
+    backing, backing_count = colours.most_common(1)[0]
+    text = max(colours, key=lambda colour: ratio(colour, backing))
+    measured = ratio(text, backing)
+    print(f"region {left},{top}-{right},{bottom}, {total} px")
+    print(f"backing {show(backing)}, {backing_count} px, {100 * backing_count // total}% of the region")
+    print(f"text {show(text)}, {colours[text]} px")
+    print(f"ratio {measured:.2f}:1")
+    for ink in inks:
+        exact = colours[ink]
+        near = sum(count for colour, count in colours.items() if max(abs(a - b) for a, b in zip(colour, ink)) <= 2)
+        print(f"ink {show(ink)}: {exact} px exact, {near} px within 2 levels, designed ratio {ratio(ink, backing):.2f}:1")
+    if minimum is not None and measured < minimum:
+        sys.exit(f"contrast: {measured:.2f}:1 is below the required {minimum:g}:1")
+
+
+if __name__ == "__main__":
+    main()
