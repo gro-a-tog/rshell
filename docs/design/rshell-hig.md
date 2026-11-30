@@ -50,7 +50,7 @@ Classify each element with the questions in §1.1 before you choose a colour. In
 - **Why.** Material is Meniscus's main signal. It tells people how much to look at a thing.
 - **Do.** Put rows directly on frost, and show selection with a hug.
 - **Don't.** Stack glass on glass (§1.2).
-- **Today.** `impl Render for Dock` (`src/app/dock.rs`) uses `materials::frost_palette`.
+- **Today.** `Dock::palette` (`src/app/dock.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles.
 
 ### 1.2 Get contrast from the tint, never from the text colour
 
@@ -72,7 +72,7 @@ Frost draws the two-stage shadow (σ 16, y +12, black 20%, plus σ 3, y +2, blac
 - **Why.** Without a shadow, the system menu almost vanishes over a bright wallpaper.
 - **Do.** Draw the shadow and both rims on every frost surface.
 - **Don't.** Stand in for them with one 1 px border.
-- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) still draw only a 1 px `materials::bar_edge` border, and no paper surface draws its shadow.
+- **Today.** `Emerge::panel` (`src/app/emerge.rs`) draws the shadow and both rims with `materials::FrostDepth` for the system menu and its pages, the launcher, clipboard history, the overview panel, and the notification card. Each of those layer surfaces is larger than its card by the room the shadow needs: 32 px at the sides, 20 px above, and 44 px below, as far as the output reaches. The OSD pill (`src/app/osd.rs`) draws them too: its surface starts at the bar's bottom edge and keeps 32 px at the sides and 44 px below. The dock (`src/app/dock.rs`) and the tooltip (`src/app/bar_tooltip.rs`) draw both rims of their material with `materials::rimmed` and no shadow, and no paper surface draws its shadow.
 
 ### 1.4 Leave the blur to the compositor
 
@@ -266,7 +266,7 @@ A tooltip is dark frost (#2E3436 at 90%, rim white 18% plus black 35%), r 8, and
 - **Why.** Light text on dark frost measures 8.3:1 over white and 12.1:1 over black. A tooltip that outlives its trigger covers the surface the person opened.
 - **Do.** Hide a dock tooltip the moment the overview opens.
 - **Don't.** Draw the dock's tooltip inside the dock's own surface.
-- **Today.** `src/app/bar_tooltip.rs` draws light frost. `impl Render for Dock` draws tooltips inside the dock's surface with `bar_tooltip::inline`. `bar_tooltip::attach` closes a tooltip on click or unhover, but a tooltip already showing stays when a surface opens without a click, and dock app-tile tooltips never check whether the overview or launcher is open.
+- **Today.** `bar_tooltip::attach` (`src/app/bar_tooltip.rs`) gives a bar control or a dock tile a dark frost tooltip on its own `rshell-tooltip` layer surface, 6 px under the bar or over the dock and centred on its control. At most one exists. It closes on a press, when the pointer leaves its control, and when a panel, the launcher, the overview, or clipboard history opens (`ShellApp::tooltip_blocked`). The tooltips of the system menu's icon and tray rows (`shortcuts_and_tray` in `src/app/system_menu.rs`) are dark frost as well, but GPUI still draws them inside the menu's surface, through `bar_tooltip::inline`.
 
 ### 5.5 Give every right-click action a visible and a keyboard path
 
@@ -383,7 +383,7 @@ A notification is a frost card, not a pill. A body that does not fit ends in an 
 - **Why.** A body cut mid-word, such as "feels heav", reads as a rendering bug.
 - **Do.** Two lines and an ellipsis.
 - **Don't.** Clip the body at the edge of a fixed window.
-- **Today.** `open_notification_toast` (`src/app/toast.rs`) opens a fixed 352×132 window, and `ToastView` clamps the body to two lines without `text_ellipsis`.
+- **Today.** `open_notification_toast` (`src/app/toast.rs`) opens a fixed 352×132 card. `ToastView` clamps the body to two lines and ends a longer one in an ellipsis. The app name and the summary keep to one line each, with an ellipsis.
 
 ### 8.2 Let urgency decide what a notification does
 
@@ -570,14 +570,14 @@ The review ranks these lanes, and each assumes the tokens branch. Status on 30 N
 | # | Lane | Status |
 |---|---|---|
 | 1 | Feedback out of the bar: the OSD pill with readable errors | Built: `src/app/osd.rs` and `src/app/mishap.rs` |
-| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | Done for panels and the notification card. The dock and tooltips wait for lane 9 |
+| 2 | Frost depth: shadow margins, shadow, rims, and the nub, in `emerge.rs` | Done for panels, the notification card, and the OSD pill. Tooltips and the dock draw their rims and no shadow |
 | 3 | Control vocabulary in `theme::controls`, with `selected` apart from `focused` | Landed for Settings and for the state at every call site. The system menu's own controls wait for lane 5 |
 | 4 | Type pass: Cantarell, the type scale, sentence case, no instruction text | Waiting for the owner |
 | 5 | System menu as a control centre (mockup M2) | Waiting for the owner |
-| 6 | Notifications: cards, urgency, stacking, grouped history | Toast ellipsis in progress, the rest waiting |
+| 6 | Notifications: cards, urgency, stacking, grouped history | The toast body ends in an ellipsis. The rest waits for the owner |
 | 7 | Settings in one surface (mockup M3) | Waiting for the owner |
 | 8 | A calm bar (mockup M1, layout A) | Waiting for the owner |
-| 9 | Tooltips and dock | Tooltip defects in progress, the dock waiting |
+| 9 | Tooltips and dock | Built: dark frost tooltips on their own surfaces that close when a surface opens (`src/app/bar_tooltip.rs`), and the persistent dock as utility glass (`src/app/dock.rs`). Ghost tiles, the dock's pin menu, the stretching focus dot, and the dock's lift shadow wait for the owner |
 | 10 | Launcher polish: hug, ranking, recents, empty state | Waiting for the owner |
 | 11 | Keyboard entries: socket commands and a focus-return check | Waiting for the owner |
 | 12 | Multi-monitor: toasts and OSD on the focused output | Waiting for the owner |

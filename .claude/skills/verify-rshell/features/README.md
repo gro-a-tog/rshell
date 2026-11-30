@@ -56,5 +56,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
 - [Notifications](./notifications.md) covers an application posting a notification, the toast, server identity, and closing it.
 - [OSD pill](./osd.md) covers the feedback pill under the bar for a failed action and for a successful one, its text contrast, and the bar staying unchanged around it.
+- [Tooltips and dock](./tooltips-and-dock.md) covers the dark frost tooltip of a bar control and of a dock tile, how it closes when a surface opens, and the dock's utility glass.
 - [Workspace drag](./workspace-drag.md) covers the workspace pane that opens while a window is dragged, the preview over a workspace card, and the drop.
 - [Tray](./tray.md) covers tray applications registering with the watcher, their icons on the bar, a stalled application, and removal.

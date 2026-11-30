@@ -1,5 +1,9 @@
 //! Bottom dock for workspaces enabled by the floating-workspace toggle.
+//!
+//! The persistent dock is utility glass. With edge reveal it is frost,
+//! because then it exists for seconds (design language 7.1).
 
+use super::bar_tooltip::{self, Edge};
 use super::*;
 use crate::theme::DockMotion;
 use gpui_kit::assets::IconName;
@@ -149,6 +153,7 @@ impl ShellApp {
                     Dock {
                         shell,
                         surface,
+                        edge_reveal,
                         _subscription: subscription,
                     }
                 })
@@ -178,6 +183,8 @@ impl ShellApp {
             request.cancel();
         }
         if let Some(window) = self.dock_window.take() {
+            // A tile's tooltip goes with its dock.
+            self.close_tooltip_of(window, cx);
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -186,7 +193,77 @@ impl ShellApp {
 struct Dock {
     shell: Entity<ShellApp>,
     surface: Surface,
+
+    /// Whether the dock was opened to be revealed from the screen edge. It
+    /// decides the surface's margin and the dock's material.
+    edge_reveal: bool,
     _subscription: Subscription,
+}
+
+/// What the dock is drawn with: its fill, the ink of its symbols, and its
+/// rim.
+struct Palette {
+    fill: gpui_kit::Rgba,
+    ink: gpui_kit::Rgba,
+    rim: (gpui_kit::Rgba, Option<gpui_kit::Rgba>),
+}
+
+impl Dock {
+    /// The dock's material: utility glass while it is persistent, and frost
+    /// when it is revealed from the screen edge. §7.1
+    fn material(&self) -> MaterialType {
+        if self.edge_reveal {
+            MaterialType::Frost
+        } else {
+            MaterialType::Utility
+        }
+    }
+
+    /// The distance between the dock and the bottom edge of its output.
+    fn bottom(&self) -> f32 {
+        if self.edge_reveal { 0. } else { DOCK_BOTTOM }
+    }
+
+    /// The fill, ink, and rim of the dock's material. §2.1, §2.3
+    fn palette(&self, tokens: &Tokens) -> Palette {
+        let meniscus = tokens.meniscus();
+        let edge = tokens.fallbacks.edge;
+        match self.material() {
+            MaterialType::Frost => {
+                let (fill, ink, _) = materials::frost_palette(tokens);
+                Palette {
+                    fill,
+                    ink,
+                    rim: materials::rim_lines(meniscus.frost.rim, edge, tokens),
+                }
+            }
+            _ => {
+                let (fill, _, ink) =
+                    materials::resolve_style(ControlState::Resting, MaterialType::Utility, tokens);
+                Palette {
+                    fill,
+                    ink,
+                    rim: materials::rim_lines(meniscus.glass.rim, edge, tokens),
+                }
+            }
+        }
+    }
+}
+
+impl bar_tooltip::Host for Dock {
+    fn edge(&self) -> Edge {
+        Edge::Bottom {
+            margin: self.bottom(),
+        }
+    }
+
+    fn update_shell(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut ShellApp, &mut Context<ShellApp>),
+    ) {
+        self.shell.update(cx, update);
+    }
 }
 
 impl Render for Dock {
@@ -213,10 +290,15 @@ impl Render for Dock {
                 .into_any_element();
         }
         let shell = self.shell.read(cx);
-        let edge_reveal = shell.shell_config.shell.dock_edge_reveal;
-        let bottom = if edge_reveal { 0. } else { DOCK_BOTTOM };
+        let edge_reveal = self.edge_reveal;
+        let bottom = self.bottom();
         let tokens = shell.surface_tokens(NAMESPACE, None, window);
-        materials::set_frost_backdrop(window, &tokens);
+        // Glass and frost take the container radius, and the compositor's
+        // blur follows it.
+        let radius = tokens.radii.container;
+        window.set_client_corner_radii(px(radius).into());
+        window.set_background_appearance(materials::glass_window_background(&tokens));
+        let Palette { fill, ink, rim } = self.palette(&tokens);
         let show_launcher = shell.shell_config.shell.show_launcher;
         let entries: Vec<_> = shell
             .dock_apps
@@ -237,22 +319,16 @@ impl Render for Dock {
                 )
             })
             .collect();
-        let (tint, ink, _) = materials::frost_palette(&tokens);
+        // The rim takes the dock's outermost px on each side.
         let mut dock = div()
-            .id("dock")
             .font_features(materials::tabular_numbers())
             .size_full()
-            .px_2()
+            .px(px(7.))
             .flex()
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .bg(tint)
-            .rounded(px(materials::radius(MaterialType::Frost, &tokens)))
-            .border_1()
-            .border_color(materials::bar_edge(&tokens))
-            .overflow_hidden()
-            .when(edge_reveal, |dock| dock.on_hover(hover));
+            .overflow_hidden();
         for (key, name, path, desktop_entry, running) in entries {
             let app = self.shell.clone();
             let pin_shell = self.shell.clone();
@@ -269,11 +345,8 @@ impl Render for Dock {
                 .size(px(TILE_WIDTH as f32))
                 .relative()
                 .justify_center()
-                .aria_label(name)
-                .tooltip({
-                    let tokens = tokens.clone();
-                    move |_, cx| super::bar_tooltip::inline(tooltip.clone(), &tokens, cx)
-                })
+                .aria_label(name);
+            let tile = bar_tooltip::attach(tile, key.clone(), tooltip, cx)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     app.update(cx, |shell, cx| {
                         shell.activate_dock_app(&key);
@@ -313,10 +386,7 @@ impl Render for Dock {
                     .justify_center()
                     .aria_label("Apps")
                     .when(!shell.launcher_visible(), |button| {
-                        let tokens = tokens.clone();
-                        button.tooltip(move |_, cx| {
-                            super::bar_tooltip::inline("Apps".into(), &tokens, cx)
-                        })
+                        bar_tooltip::attach(button, "dock-apps", "Apps".into(), cx)
                     })
                     .child(system_menu::icon(IconName::Grid2x2, ink).size(px(22.))),
                 cx,
@@ -336,11 +406,32 @@ impl Render for Dock {
                 },
             ));
         }
-        dock.into_any_element()
+        div()
+            .id("dock")
+            .size_full()
+            .when(edge_reveal, |dock| dock.on_hover(hover))
+            .child(materials::rimmed(fill, radius, rim, dock))
+            .into_any_element()
     }
 }
 
 // region:    --- Tests
+
+/// What the dock in `window` is drawn with, for the scenario tests: its
+/// material, its fill, and the ink of its symbols.
+#[cfg(test)]
+pub(super) fn drawn(
+    window: AnyWindowHandle,
+    cx: &mut gpui_kit::TestAppContext,
+) -> core::result::Result<(MaterialType, gpui_kit::Rgba, gpui_kit::Rgba), Box<dyn std::error::Error>>
+{
+    let dock = window.downcast::<Dock>().ok_or("Should be the dock")?;
+    Ok(dock.update(cx, |dock, _, cx| {
+        let tokens = dock.shell.read(cx).tokens().clone();
+        let palette = dock.palette(&tokens);
+        (dock.material(), palette.fill, palette.ink)
+    })?)
+}
 
 #[cfg(test)]
 mod tests {
@@ -374,6 +465,28 @@ mod tests {
             reveal.surface(left + timing.hide_delay, &timing),
             Surface::Edge
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_dock_running_dot_stands_out_at_three_to_one_on_its_tile() -> Result<()> {
+        // -- Setup & Fixtures
+        // The dot is drawn in the accent on a tile, a utility control, on
+        // the dock's utility glass, over a backdrop the shell cannot know.
+        let tokens = Tokens::default();
+        let glass = tokens.utility.background;
+        let dot = tokens.focus.color;
+
+        // -- Exec & Check
+        for behind in [crate::theme::Color::black(), crate::theme::Color::white()] {
+            let dock = glass.over(behind);
+            for state in [ControlState::Resting, ControlState::Hovered] {
+                let tile = state.fill(glass, tokens.accent).over(dock);
+                let ratio = dot.contrast_ratio(tile);
+                assert!(ratio >= 3., "{state:?} over {behind:?}: {ratio:.2}");
+            }
+        }
 
         Ok(())
     }

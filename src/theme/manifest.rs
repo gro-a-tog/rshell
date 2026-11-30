@@ -23,9 +23,11 @@ use crate::theme::meniscus::{
     Caustic, Contrast, Controls, DarkFrost, Droplet, DropletLabel, DropletSizes, Fallbacks,
     FocusRing, Frost, Glass, Glint, Gradient, Meniscus, Nub, Osd, Palette, Paper, Pressed, Radii,
     Refraction, Rim, RimLight, Segmented, Selection, Shadow, ShadowLayer, Sheen, Spacing, Toggle,
+    Tooltip,
 };
 use crate::theme::motion::{
     CubicBezier, DockMotion, DragMotion, MarqueeMotion, Motion, Overshoot, PopoverMotion, Spring,
+    TooltipMotion,
 };
 use crate::theme::preferences::Preferences;
 use crate::theme::tokens::translucents;
@@ -138,6 +140,7 @@ impl Override for Meniscus {
             "frost" => self.frost.apply(key, value),
             "dark_frost" => self.dark_frost.apply(key, value),
             "osd" => self.osd.apply(key, value),
+            "tooltip" => self.tooltip.apply(key, value),
             "droplet" => self.droplet.apply(key, value),
             "fallback" => self.fallback.apply(key, value),
             "radii" => self.radii.apply(key, value),
@@ -529,6 +532,22 @@ impl Override for Osd {
     }
 }
 
+impl Override for Tooltip {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            let slot = match name {
+                "height" => &mut self.height,
+                "gap" => &mut self.gap,
+                "padding" => &mut self.padding,
+                "max_width" => &mut self.max_width,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            };
+            *slot = length(key, value)?;
+            Ok(())
+        })
+    }
+}
+
 impl Override for Spacing {
     fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
         each(key, value, |name, key, value| {
@@ -643,6 +662,7 @@ impl Override for Motion {
                 "drag" => self.drag.apply(key, value)?,
                 "dock" => self.dock.apply(key, value)?,
                 "tooltip_delay" => self.tooltip_delay = millis(key, value)?,
+                "tooltip" => self.tooltip.apply(key, value)?,
                 "marquee" => self.marquee.apply(key, value)?,
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             }
@@ -708,6 +728,19 @@ impl Override for DockMotion {
                 _ => return Err(Error::UnknownKey(key.to_owned())),
             };
             *slot = millis(key, value)?;
+            Ok(())
+        })
+    }
+}
+
+impl Override for TooltipMotion {
+    fn apply(&mut self, key: &str, value: &Value) -> Result<()> {
+        each(key, value, |name, key, value| {
+            match name {
+                "fade" => self.fade = millis(key, value)?,
+                "rise" => self.rise = length(key, value)?,
+                _ => return Err(Error::UnknownKey(key.to_owned())),
+            }
             Ok(())
         })
     }
@@ -1086,6 +1119,18 @@ fn validate_scales(tokens: &Meniscus) -> Result<()> {
         ("osd.height", tokens.osd.height),
         ("osd.max_width", tokens.osd.max_width),
     ])?;
+    // A tooltip's corners fit in its height, and it is at least as wide as
+    // it is tall. §7
+    ordered([
+        ("radii.chip", tokens.radii.chip * 2.),
+        ("tooltip.height", tokens.tooltip.height),
+        ("tooltip.max_width", tokens.tooltip.max_width),
+    ])?;
+    // A tooltip rises toward its trigger's surface and stops short of it.
+    ordered([
+        ("motion.tooltip.rise", tokens.motion.tooltip.rise),
+        ("tooltip.gap", tokens.tooltip.gap),
+    ])?;
     // The nub is a low bump on a popover's edge, wider than it stands. §2.3
     ordered([
         ("frost.nub.height", tokens.frost.nub.height),
@@ -1457,6 +1502,60 @@ mod tests {
             return Err("a pill taller than it is wide should be rejected".into());
         };
         assert_eq!((lesser, greater), ("osd.height", "osd.max_width"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_manifest_parse_tooltip_overrides_its_size_and_motion_and_keeps_its_rules()
+    -> Result<()> {
+        // -- Exec
+        let tokens = parse(
+            "[tooltip]\nheight = 28\ngap = 8\npadding = 10\nmax_width = 320\n\
+             [motion.tooltip]\nfade = 120\nrise = 2\n\
+             [dark_frost]\nopacity = 95\n",
+        )?;
+
+        // -- Check
+        assert_eq!(
+            (
+                tokens.tooltip.height,
+                tokens.tooltip.gap,
+                tokens.tooltip.padding,
+                tokens.tooltip.max_width
+            ),
+            (28., 8., 10., 320.)
+        );
+        assert_eq!(tokens.motion.tooltip.fade, Duration::from_millis(120));
+        assert_eq!(tokens.motion.tooltip.rise, 2.);
+        assert_eq!(tokens.dark_frost.opacity, Opacity::from_percent(95));
+        // The delay keeps its own key.
+        assert_eq!(tokens.motion.tooltip_delay, Duration::from_millis(450));
+        // A tooltip's 8 px corners need 16 px of height.
+        assert!(matches!(
+            parse("[tooltip]\nheight = 12\n"),
+            Err(Error::OutOfOrder {
+                lesser: "radii.chip",
+                greater: "tooltip.height"
+            })
+        ));
+        // It rises no further than the gap to its trigger's surface.
+        assert!(matches!(
+            parse("[motion.tooltip]\nrise = 9\n"),
+            Err(Error::OutOfOrder {
+                lesser: "motion.tooltip.rise",
+                greater: "tooltip.gap"
+            })
+        ));
+        assert!(matches!(
+            parse("[tooltip]\nwidth = 3\n"),
+            Err(Error::UnknownKey(key)) if key == "tooltip.width"
+        ));
+        // Light text cannot read on a light tint at any opacity.
+        assert!(matches!(
+            parse("[dark_frost]\ntint = \"#C8CCD0\"\nopacity = 100\n"),
+            Err(Error::LowContrast { .. } | Error::Unreadable { .. })
+        ));
 
         Ok(())
     }

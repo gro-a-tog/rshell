@@ -2363,6 +2363,441 @@ fn test_app_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut T
     });
 }
 
+#[gpui_kit::test]
+fn test_app_bar_tooltip_closes_the_moment_the_launcher_a_panel_or_the_overview_opens(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("tooltip-closes");
+        let shell = create_shell(cx, &config_path)?;
+        let bar = open_bar(cx, &shell)?;
+        // Each surface opens without a pointer, the way `rshell launcher`,
+        // `rshell settings`, and a key binding open it.
+        type Step = fn(&mut ShellApp, &mut Context<ShellApp>);
+        let surfaces: [(&str, Step, Step); 3] = [
+            (
+                "the launcher",
+                |shell, cx| shell.toggle_launcher(None, cx),
+                |shell, cx| shell.close_launcher(cx),
+            ),
+            (
+                "Settings in the system menu",
+                |shell, cx| {
+                    shell.toggle_settings(cx);
+                },
+                |shell, cx| shell.close_system_menu(cx),
+            ),
+            (
+                "the overview",
+                |shell, cx| shell.toggle_overview(cx),
+                |shell, cx| shell.hide_overview(cx),
+            ),
+        ];
+
+        // -- Exec & Check
+        for (name, open, close) in surfaces {
+            rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+            let shown = shown_tooltip(cx, &shell).ok_or("Should show the tooltip")?;
+            assert!(!bar_tooltip::drawn(shown, cx)?.label.is_empty());
+
+            cx.update(|cx| shell.update(cx, open));
+            cx.run_until_parked();
+            assert_eq!(shown_tooltip(cx, &shell), None, "{name} closes the tooltip");
+            assert!(!cx.windows().contains(&shown), "{name}");
+
+            // While the surface is open, resting on a trigger shows nothing.
+            move_pointer_away(cx, bar);
+            rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+            assert_eq!(
+                shown_tooltip(cx, &shell),
+                None,
+                "{name} keeps tooltips away"
+            );
+
+            cx.update(|cx| shell.update(cx, close));
+            cx.run_until_parked();
+            move_pointer_away(cx, bar);
+        }
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_bar_tooltip_second_tooltip_replaces_the_first_and_leaves_with_its_trigger(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("tooltip-replace");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.shell_config.shell.show_launcher = true;
+            })
+        });
+        let bar = open_bar(cx, &shell)?;
+        let tooltips = |cx: &mut TestAppContext| {
+            cx.windows()
+                .into_iter()
+                .filter(|window| bar_tooltip::drawn(*window, cx).is_ok())
+                .count()
+        };
+
+        // -- Exec & Check
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+        let first = shown_tooltip(cx, &shell).ok_or("Should show the first tooltip")?;
+        assert_eq!(tooltips(cx), 1);
+
+        // Resting on another control replaces the tooltip.
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-apps")?;
+        let second = shown_tooltip(cx, &shell).ok_or("Should show the second tooltip")?;
+        assert_ne!(second, first);
+        assert!(!cx.windows().contains(&first));
+        assert_eq!(tooltips(cx), 1, "at most one tooltip exists");
+        let drawn = bar_tooltip::drawn(second, cx)?;
+        assert_eq!(drawn.label, "Apps");
+
+        // The tooltip is dark frost under the bar: 6 px under it, with the
+        // 4 px rise around its card, and it fades in over 90 ms from 4 px
+        // under its place.
+        let surface = cx.update_window(second, |_, window, _| window.bounds())?;
+        assert_eq!(surface.top(), px(top_bar::BAR_HEIGHT + 6. - 4.));
+        assert_eq!(
+            drawn.card,
+            Bounds::new(
+                gpui_kit::point(px(4.), px(4.)),
+                surface.size - size(px(8.), px(8.))
+            )
+        );
+        assert_eq!(drawn.card.size.height, px(30.));
+        assert_eq!((drawn.first_offset, drawn.first_opacity), (4., 0.));
+        assert_eq!(drawn.duration, Duration::from_millis(90));
+        let tokens = cx.read(|cx| {
+            shell
+                .read(cx)
+                .backdrop_tokens(bar_tooltip::NAMESPACE, None)
+                .0
+        });
+        assert_eq!(tokens.dark_frost.radius, 8.);
+        for behind in [crate::theme::Color::black(), crate::theme::Color::white()] {
+            let frost = tokens.dark_frost.background.over(behind);
+            assert!(
+                tokens.dark_frost.text.contrast_ratio(frost) >= crate::theme::MIN_TEXT_CONTRAST
+            );
+        }
+
+        // It leaves when the pointer leaves its trigger.
+        move_pointer_away(cx, bar);
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert_eq!(tooltips(cx), 0);
+
+        // It leaves when the pointer leaves the bar's surface through its
+        // trigger, and the bar's next frames do not bring it back.
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+        let left = shown_tooltip(cx, &shell).ok_or("Should show the tooltip again")?;
+        let mut bar_cx = gpui_kit::VisualTestContext::from_window(bar, cx);
+        let trigger = bar_cx
+            .debug_bounds("tooltip-trigger-network")
+            .ok_or("Should draw the trigger")?;
+        bar_cx.simulate_event(gpui_kit::MouseExitEvent {
+            position: trigger.center(),
+            pressed_button: None,
+            modifiers: gpui_kit::Modifiers::default(),
+        });
+        cx.run_until_parked();
+        assert!(!cx.windows().contains(&left));
+        let delay = cx.read(|cx| shell.read(cx).tokens().motion.tooltip_delay);
+        for _ in 0..2 {
+            cx.update(|cx| bar.update(cx, |_, window, _| window.refresh()))?;
+            cx.run_until_parked();
+            cx.executor().advance_clock(delay);
+            cx.run_until_parked();
+        }
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert_eq!(tooltips(cx), 0);
+        move_pointer_away(cx, bar);
+
+        // It leaves when its trigger is pressed, and stays away while the
+        // pointer stays on the trigger.
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+        let pressed = shown_tooltip(cx, &shell).ok_or("Should show the tooltip again")?;
+        let mut bar_cx = gpui_kit::VisualTestContext::from_window(bar, cx);
+        let trigger = bar_cx
+            .debug_bounds("tooltip-trigger-network")
+            .ok_or("Should draw the trigger")?;
+        bar_cx.simulate_mouse_down(
+            trigger.center(),
+            MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(!cx.windows().contains(&pressed));
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_bar_tooltip_reduced_motion_crossfades_in_place(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("tooltip-reduced-motion");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                let mut preferences = shell.tokens.preferences();
+                preferences.reduced_motion = true;
+                shell.tokens.set_preferences(preferences);
+            })
+        });
+        let bar = open_bar(cx, &shell)?;
+
+        // -- Exec
+        rest_pointer_on(cx, &shell, bar, "tooltip-trigger-network")?;
+        let shown = shown_tooltip(cx, &shell).ok_or("Should show the tooltip")?;
+
+        // -- Check
+        let drawn = bar_tooltip::drawn(shown, cx)?;
+        assert_eq!(drawn.first_offset, 0., "the tooltip stays in place");
+        assert_eq!(drawn.first_opacity, 0.);
+        assert_eq!(drawn.duration, Duration::from_millis(120));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("dock-tooltip");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.shell_config.shell.show_launcher = true;
+            })
+        });
+        let dock = open_dock(cx, &shell)?;
+        let dock_size = cx.update_window(dock, |_, window, _| window.viewport_size())?;
+        let tile = gpui_kit::VisualTestContext::from_window(dock, cx)
+            .debug_bounds("tooltip-trigger-dock-apps")
+            .ok_or("Should draw the Apps tile")?;
+
+        // -- Exec
+        rest_pointer_on(cx, &shell, dock, "tooltip-trigger-dock-apps")?;
+        let shown = shown_tooltip(cx, &shell).ok_or("Should show the tile's tooltip")?;
+
+        // -- Check
+        // The tooltip has a surface of its own, so the dock's 60 px surface
+        // cannot clip it.
+        assert_ne!(shown, dock);
+        assert!(cx.windows().contains(&dock));
+        let drawn = bar_tooltip::drawn(shown, cx)?;
+        assert_eq!(drawn.label, "Apps");
+        let surface = cx.update_window(shown, |_, window, _| window.bounds())?;
+        assert_eq!(surface.size, drawn.card.size + size(px(8.), px(8.)));
+        // The dock is centred 12 px over the bottom of the 1920 by 1080 test
+        // output. The card ends 6 px over the dock, centred on the tile, and
+        // the surface stops short of the dock.
+        let dock_top = px(1080. - 12.) - dock_size.height;
+        let card = Bounds::new(surface.origin + drawn.card.origin, drawn.card.size);
+        assert_eq!(card.bottom(), dock_top - px(6.));
+        assert!(surface.bottom() < dock_top);
+        // The card sits on whole px, so its centre is within half a px.
+        let tile_center = (px(1920.) - dock_size.width) / 2. + tile.center().x;
+        assert!((card.center().x - tile_center).abs() <= px(0.5));
+
+        // The overview closes a dock tooltip too.
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_overview(cx)));
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert!(!cx.windows().contains(&shown));
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.hide_overview(cx)));
+        cx.run_until_parked();
+
+        // A tile's tooltip goes with its dock.
+        move_pointer_away(cx, dock);
+        rest_pointer_on(cx, &shell, dock, "tooltip-trigger-dock-apps")?;
+        let shown = shown_tooltip(cx, &shell).ok_or("Should show the tooltip again")?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.close_dock(cx)));
+        cx.run_until_parked();
+        assert_eq!(shown_tooltip(cx, &shell), None);
+        assert!(!cx.windows().contains(&shown));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(cx: &mut TestAppContext) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("dock-material");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[("0x1", "foot")]);
+        let tokens = cx.read(|cx| shell.read(cx).tokens().clone());
+
+        // -- Exec & Check
+        // The persistent dock is utility glass with the ink of glass.
+        let dock = open_dock(cx, &shell)?;
+        let (material, fill, ink) = dock::drawn(dock, cx)?;
+        assert_eq!(material, MaterialType::Utility);
+        assert_eq!(fill, materials::to_rgba(tokens.utility.background));
+        assert_eq!(ink, materials::to_rgba(tokens.colors.ink_glass));
+
+        // With edge reveal the dock waits behind a strip at the screen edge.
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| {
+                shell.shell_config.shell.dock_edge_reveal = true;
+            })
+        });
+        let edge = open_dock(cx, &shell)?;
+        assert_ne!(edge, dock);
+        assert!(
+            dock::drawn(edge, cx).is_ok_and(|(material, _, _)| material == MaterialType::Frost)
+        );
+        let mut edge_cx = gpui_kit::VisualTestContext::from_window(edge, cx);
+        edge_cx.simulate_mouse_move(
+            gpui_kit::point(px(4.), px(1.)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        std::thread::sleep(tokens.motion.dock.reveal_delay + Duration::from_millis(20));
+
+        // Revealed from the edge, the dock exists for seconds, so it is frost.
+        let revealed = open_dock(cx, &shell)?;
+        assert_ne!(revealed, edge);
+        let (material, fill, ink) = dock::drawn(revealed, cx)?;
+        assert_eq!(material, MaterialType::Frost);
+        assert_eq!(fill, materials::to_rgba(tokens.frost.background));
+        assert_eq!(ink, materials::to_rgba(tokens.colors.ink));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_osd_pill_carries_its_shadow_on_a_surface_with_room_and_blurs_only_the_pill(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("osd-depth");
+        let shell = create_shell(cx, &config_path)?;
+
+        // -- Exec
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.clear_clipboard_history(cx)));
+        let pill = sync_osd(cx, &shell)?.ok_or("Should open the OSD pill")?;
+
+        // -- Check
+        let drawn = osd::drawn(pill, cx)?;
+        let surface = cx.update_window(pill, |_, window, _| window.bounds().size)?;
+        assert_eq!(surface, drawn.surface);
+        // The pill is still 40 px tall and 8 px under the bar, where its
+        // surface starts. The surface adds 32 px at each side and 44 px
+        // below for frost's shadow.
+        assert_eq!(drawn.pill.origin, gpui_kit::point(px(32.), px(8.)));
+        assert_eq!(drawn.pill.size.height, px(40.));
+        assert_eq!(
+            surface,
+            size(drawn.pill.size.width + px(64.), px(8. + 40. + 44.))
+        );
+        // The compositor blurs the pill and none of the room around it. The
+        // surface takes no pointer input anywhere, as the pill never has.
+        let covers = |x: f32, y: f32| {
+            drawn.blurred.iter().any(|&(left, top, width, height)| {
+                let (x, y) = (x as i32, y as i32);
+                x >= left && y >= top && x < left + width && y < top + height
+            })
+        };
+        let middle = f32::from(drawn.pill.center().x);
+        assert!(covers(middle, 28.));
+        assert!(!covers(16., 28.), "the room beside the pill");
+        assert!(!covers(middle, 4.), "the gap under the bar");
+        assert!(!covers(middle, 70.), "the room under the pill");
+        assert!(!covers(33., 9.), "the pill's rounded end");
+
+        // A failure keeps its danger tone on the same surface.
+        cx.update(|cx| shell.update(cx, |shell, _| shell.next_keyboard_layout()));
+        assert_eq!(sync_osd(cx, &shell)?, Some(pill));
+        let failure = osd::drawn(pill, cx)?;
+        assert!(failure.failure);
+        assert_eq!(failure.pill.origin, drawn.pill.origin);
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_sync_notification_toast_long_body_is_clamped_to_two_lines_with_an_ellipsis(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("toast-ellipsis");
+        let shell = create_shell(cx, &config_path)?;
+        connect_with_windows(cx, &shell, &[]);
+        let body = "Did you see the new dock? The icons look much calmer now, but the toast \
+                    still feels heavy and the body runs on for far longer than two lines hold.";
+
+        let body_bounds = |cx: &mut TestAppContext, toast| {
+            gpui_kit::VisualTestContext::from_window(toast, cx)
+                .debug_bounds("notification-toast-body")
+                .ok_or("Should draw the body")
+        };
+
+        // -- Exec
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(NotificationId::new("Messages", 1), "Messages", "Ana", "Hi"),
+        )?;
+        let line = body_bounds(cx, toast)?;
+        let toast = post_notification(
+            cx,
+            &shell,
+            Notification::new(NotificationId::new("Messages", 2), "Messages", "Ana", body),
+        )?;
+
+        // -- Check
+        // The body keeps to two lines, and the card keeps its size.
+        let drawn = body_bounds(cx, toast)?;
+        assert_eq!(drawn.size.height, line.size.height * 2.);
+        let card = cx.update_window(toast, |view, _, cx| -> Result<_> {
+            let view = view
+                .downcast::<super::toast::ToastView>()
+                .map_err(|_| "Should hold the toast")?;
+            Ok(view.read(cx).card())
+        })??;
+        let card = card.ok_or("Should have placed the card")?;
+        assert_eq!(card.size, size(px(352.), px(132.)));
+        assert!(drawn.bottom() <= card.bottom());
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
 fn run_scenario(cx: &mut TestAppContext, body: impl FnOnce(&mut TestAppContext) -> Result<()>) {
     if let Err(err) = body(cx) {
         panic!("the scenario returned an error: {err}");
@@ -2701,6 +3136,53 @@ fn bar_layout(
         bounds("bar-title")?,
         bounds("bar-status")?,
     ])
+}
+
+/// Rests the pointer on the element `selector` of `window` for the tooltip
+/// delay.
+fn rest_pointer_on(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    window: AnyWindowHandle,
+    selector: &'static str,
+) -> Result<()> {
+    cx.update(|cx| window.update(cx, |_, window, _| window.refresh()))?;
+    cx.run_until_parked();
+    let mut window_cx = gpui_kit::VisualTestContext::from_window(window, cx);
+    let trigger = window_cx
+        .debug_bounds(selector)
+        .ok_or(format!("Should draw {selector}"))?;
+    window_cx.simulate_mouse_move(trigger.center(), None, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    let delay = cx.read(|cx| shell.read(cx).tokens().motion.tooltip_delay);
+    cx.executor().advance_clock(delay);
+    cx.run_until_parked();
+    Ok(())
+}
+
+/// Moves the pointer off every control of `window`.
+fn move_pointer_away(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let mut window_cx = gpui_kit::VisualTestContext::from_window(window, cx);
+    window_cx.simulate_mouse_move(
+        gpui_kit::point(px(-10.), px(-10.)),
+        None,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.run_until_parked();
+}
+
+/// The tooltip's surface, when one is shown.
+fn shown_tooltip(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Option<AnyWindowHandle> {
+    cx.read(|cx| shell.read(cx).tooltips.window())
+}
+
+/// Runs the dock step of the shell's poll loop on a workspace that shows the
+/// dock, and returns the dock's surface.
+fn open_dock(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<AnyWindowHandle> {
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.sync_dock(true, cx)));
+    cx.run_until_parked();
+    let dock = cx.read(|cx| shell.read(cx).dock_window);
+    Ok(dock.ok_or("Should open the dock")?)
 }
 
 /// Runs the OSD step of the shell's poll loop, and returns the pill's surface.

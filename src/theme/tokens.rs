@@ -125,6 +125,9 @@ pub struct Tokens {
     pub paper: MaterialToken,
     pub droplet: MaterialToken,
     pub frost: MaterialToken,
+
+    /// Dark frost, the tooltip's material: a dark tint with light text.
+    pub dark_frost: MaterialToken,
     pub focus: FocusToken,
     pub selection: SelectionToken,
     pub fallbacks: Fallbacks,
@@ -277,6 +280,7 @@ impl Tokens {
             glass,
             paper,
             frost,
+            dark_frost,
             droplet,
             fallback,
             mut radii,
@@ -298,7 +302,13 @@ impl Tokens {
         // becomes its solid fallback, still lifted by its tint if its inks
         // need it. Power saving keeps the tint and only drops the blur.
         let solid = preferences.reduced_transparency || preferences.high_contrast;
-        let [ambient, utility, frost_material, mut hug] = translucents(&meniscus, preferences);
+        let [
+            ambient,
+            utility,
+            frost_material,
+            mut hug,
+            dark_frost_material,
+        ] = translucents(&meniscus, preferences);
         let (ambient_fill, glass_opacity) = ambient.resolve(solid, backdrop, accent);
         let (utility_fill, _) = utility.resolve(solid, backdrop, accent);
         let (frost_fill, frost_opacity) = frost_material.resolve(solid, backdrop, accent);
@@ -316,6 +326,7 @@ impl Tokens {
         } else {
             hug_fill
         };
+        let (dark_frost_fill, _) = dark_frost_material.resolve(solid, backdrop, accent);
         // A see-through pane carries no text of its own, so the contrast rule
         // leaves its tint alone, but it never takes more tint than frost. It
         // turns solid with frost.
@@ -368,6 +379,14 @@ impl Tokens {
                 border_width: 1.,
                 text: colors.ink,
             },
+            dark_frost: MaterialToken {
+                shape: Shape::Rounded,
+                radius: radii.chip,
+                background: dark_frost_fill,
+                border: Some(dark_frost.rim.dark),
+                border_width: 1.,
+                text: colors.ink_inverse,
+            },
             focus: FocusToken {
                 color: accent,
                 ring: accent.with_opacity(controls.focus.opacity),
@@ -412,13 +431,14 @@ impl Default for Tokens {
 
 // region:    --- Translucent
 
-/// The translucent materials, ambient glass, utility glass, frost, and the
-/// selection hug, with their floors under `preferences`.
-pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Translucent; 4] {
+/// The translucent materials, ambient glass, utility glass, frost, the
+/// selection hug, and dark frost, with their floors under `preferences`.
+pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Translucent; 5] {
     let Meniscus {
         colors,
         glass,
         frost,
+        dark_frost,
         fallback,
         controls,
         ..
@@ -459,6 +479,17 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             floor: controls.selection.opacity,
             inks: vec![colors.accent_ink],
             states: &[ControlState::Selected],
+        },
+        // A tooltip's light text is hardest to read over the lightest
+        // backdrop. §2.4 names no solid dark frost, so without transparency
+        // the tint itself is the fill.
+        Translucent {
+            key: "dark_frost.tint",
+            tint: dark_frost.tint,
+            fallback: dark_frost.tint,
+            floor: dark_frost.opacity,
+            inks: vec![colors.ink_inverse],
+            states: &[ControlState::Resting],
         },
     ]
 }
@@ -622,6 +653,63 @@ mod tests {
         // -- Check
         // The OSD pill writes a failure on frost in danger ink.
         assert!(tokens.colors.danger.contrast_ratio(frost) >= MIN_TEXT_CONTRAST);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_default_dark_frost_keeps_its_light_text_readable_over_white() -> Result<()>
+    {
+        // -- Exec
+        let tokens = Tokens::default();
+
+        // -- Check
+        // The designed 90% already reads over white, the worst backdrop for
+        // light text, so the tint is not raised. The radius is the chip's.
+        let dark_frost = tokens.dark_frost;
+        assert_eq!(dark_frost.background, Color::new(0x2E, 0x34, 0x36, 230));
+        assert_eq!(dark_frost.text, Color::white());
+        assert_eq!(dark_frost.radius, 8.);
+        let over = |behind: Color| {
+            dark_frost
+                .text
+                .contrast_ratio(dark_frost.background.over(behind))
+        };
+        assert!(over(Color::white()) >= 9.3, "{}", over(Color::white()));
+        assert!(over(Color::black()) > over(Color::white()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_new_thin_dark_frost_rises_until_its_text_reads_over_white() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut meniscus = Meniscus::default();
+        meniscus.dark_frost.opacity = Opacity::from_percent(30);
+
+        // -- Exec
+        let tokens = Tokens::new(meniscus, Preferences::default());
+        let solid = Tokens::new(
+            meniscus,
+            Preferences {
+                reduced_transparency: true,
+                ..Preferences::default()
+            },
+        );
+
+        // -- Check
+        let fill = tokens.dark_frost.background;
+        assert!(fill.alpha > Opacity::from_percent(30).alpha());
+        assert!(fill.alpha < 255);
+        assert!(
+            tokens
+                .dark_frost
+                .text
+                .contrast_ratio(fill.over(Color::white()))
+                >= MIN_TEXT_CONTRAST
+        );
+        // Without transparency the tint itself is the fill.
+        assert_eq!(solid.dark_frost.background, meniscus.dark_frost.tint);
 
         Ok(())
     }

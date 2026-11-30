@@ -14,6 +14,9 @@ const TOAST_RIGHT: f32 = 12.;
 const TOAST_WIDTH: f32 = 352.;
 const TOAST_HEIGHT: f32 = 132.;
 
+/// The lines of the body the card shows.
+const BODY_LINES: usize = 2;
+
 pub(super) struct Toast {
     notice: Notification,
     until: Instant,
@@ -294,8 +297,16 @@ impl ToastView {
                         .truncate()
                         .child(summary),
                 )
+                // The text system ends a body longer than its two lines in
+                // an ellipsis, at a character boundary.
                 .when(!body.is_empty(), |card| {
-                    card.child(div().line_clamp(2).child(body))
+                    card.child(
+                        div()
+                            .debug_selector(|| "notification-toast-body".to_owned())
+                            .line_clamp(BODY_LINES)
+                            .text_ellipsis()
+                            .child(body),
+                    )
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     let shell = view.shell.clone();

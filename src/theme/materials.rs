@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use crate::theme::depth::{self, Card};
-use crate::theme::meniscus::Shadow;
+use crate::theme::meniscus::{Rim, Shadow};
 use crate::theme::tokens::{SelectionToken, Shape};
 use crate::theme::{Color, ControlState, MaterialType, Tokens, controls};
 
@@ -287,6 +287,52 @@ pub fn frost_palette(tokens: &Tokens) -> (Rgba, Rgba, Rgba) {
         to_rgba(tokens.colors.ink),
         to_rgba(tokens.colors.ink_2),
     )
+}
+
+/// The dark frost tint and the light ink on it, for tooltips. The tint is
+/// raised until the ink reads over the lightest backdrop. §2.3
+pub fn dark_frost_palette(tokens: &Tokens) -> (Rgba, Rgba) {
+    (
+        to_rgba(tokens.dark_frost.background),
+        to_rgba(tokens.dark_frost.text),
+    )
+}
+
+/// The two 1 px lines of a rim: the dark one along a surface's edge and the
+/// light one just inside it. High contrast draws one solid `edge` instead
+/// (§2.4).
+pub fn rim_lines(rim: Rim, edge: Color, tokens: &Tokens) -> (Rgba, Option<Rgba>) {
+    if tokens.preferences().high_contrast {
+        return (to_rgba(edge), None);
+    }
+    (to_rgba(rim.dark), Some(to_rgba(rim.light)))
+}
+
+/// A rounded box of `fill` with a rim along its edge, for a surface that
+/// casts no shadow of its own. The box fills its parent, and `content` sits
+/// inside the rim.
+pub fn rimmed(
+    fill: Rgba,
+    radius: f32,
+    (dark, light): (Rgba, Option<Rgba>),
+    content: impl IntoElement,
+) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .relative()
+        .rounded(px(radius))
+        .bg(fill)
+        .border_1()
+        .border_color(dark)
+        .children(light.map(|light| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px((radius - 1.).max(0.)))
+                .border_1()
+                .border_color(light)
+        }))
+        .child(content)
 }
 
 /// The depth of one frost card: its two-stage shadow, its tint, its inner

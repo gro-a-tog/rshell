@@ -308,7 +308,9 @@ pub struct ShellApp {
     /// The bar window that is cleared and input-transparent while the
     /// see-through workspace drag pane covers it.
     drag_hidden_bar: Option<AnyWindowHandle>,
-    bar_tooltip: bar_tooltip::BarTooltip,
+
+    /// The one tooltip, of a control of the bar or the dock.
+    tooltips: bar_tooltip::Tooltips,
     workspace_drag: workspace_drag::WorkspaceDrag,
     drag_elasticity: u8,
     bar_target: Option<BarTarget>,
@@ -1277,7 +1279,7 @@ impl ShellApp {
             capture_instance: 0,
             bar_window: None,
             drag_hidden_bar: None,
-            bar_tooltip: Default::default(),
+            tooltips: Default::default(),
             workspace_drag: workspace_drag::WorkspaceDrag::default(),
             drag_elasticity: workspace_drag::DEFAULT_ELASTICITY,
             bar_target: None,
@@ -3571,7 +3573,7 @@ impl ShellApp {
 
     /// Close the bar surface.
     fn close_bar_surface(&mut self, cx: &mut Context<Self>) {
-        self.close_bar_tooltip(cx);
+        self.close_tooltip(cx);
         self.close_notification_toast(cx);
         self.close_osd(cx);
         self.close_system_menu(cx);
