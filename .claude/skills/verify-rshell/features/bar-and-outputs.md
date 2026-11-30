@@ -8,7 +8,7 @@ rshell puts one top bar on the bar output and a wallpaper surface on every outpu
 - `bar-content` shows the workspace button, the title area, the sensor summary, the status icons, and the clock.
 - `wallpaper-static` fills each output with the configured static image.
 - `outputs-hotplug` adds a wallpaper surface for a new output and removes it again when the output goes away, while the bar stays on its output.
-- `bar-click` switches workspaces and opens panels from bar buttons. Unreachable with this harness.
+- `bar-click` switches workspaces and opens panels from bar buttons. No recipe yet.
 
 ## How to get to it (user POV)
 
@@ -30,7 +30,7 @@ Preconditions:
 - **Remove the output.** Run `V run -- hyprctl output remove RSV-2`. Exit code `0` and stdout `ok`. Then `V wait-layer rshell.wallpaper --count 1` reports 1 layer surface.
 - **Shell still healthy.** Run `V run -- rshell ping`. Stdout `pong`.
 - **Proof.** Keep `baseline.png`, `baseline.layers.json`, `outputs-two.png`, `outputs-two.layers.json`, `outputs-two.monitors.json`, and the `.run.txt` files for the `hyprctl output` and `rshell ping` steps.
-- **Bar clicks.** Report workspace switching and panel buttons as unreachable. They need a virtual pointer.
+- **Bar clicks.** No recipe yet. Drive them with `V pointer click X Y` on a button whose position you read off `baseline.png`, prove the result with `V wait-layer` or `V run -- hyprctl -j activeworkspace`, and add the steps here.
 
 ## Gotchas
 
