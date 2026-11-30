@@ -672,8 +672,13 @@ exit_report() {
         sleep 0.02
     done
     gained=$(($(wc -l <"$run_dir/logs/rshell.log") - lines))
+    if [ "$gained" -eq 1 ]; then
+        gained="1 line"
+    else
+        gained="$gained lines"
+    fi
     if [ ! -s "$exit_file" ]; then
-        printf 'rshell is still running %s s after the loss; its log gained %s lines\n' "$timeout" "$gained"
+        printf 'rshell is still running %s s after the loss; its log gained %s\n' "$timeout" "$gained"
         return 1
     fi
     status=$(sed -n 's/^status=\([0-9]*\) .*/\1/p' "$exit_file")
@@ -683,7 +688,7 @@ exit_report() {
     else
         socket="is gone"
     fi
-    printf 'rshell exited with status %s, %s s after the loss; its log gained %s lines, and its socket file %s\n' \
+    printf 'rshell exited with status %s, %s s after the loss; its log gained %s, and its socket file %s\n' \
         "$status" "$(awk -v a="$lost" -v b="$time" 'BEGIN { printf "%.3f", b - a }')" "$gained" "$socket"
 }
 

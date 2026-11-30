@@ -9,7 +9,7 @@ rshell implements a GPUI-based desktop shell with:
 - Layer-shell top bar with workspaces, window title, clock, system status, and actions
 - Settings pages for Wallpaper, Appearance, Shell configuration, and Default Apps
 - Default applications for PDF files, web links, email links, folders, and plain text, changed through GIO
-- Emoji in shell text, in color where the text system falls back to Noto Color Emoji
+- Emoji in shell text, in color at every weight with Noto Color Emoji, which rshell loads as a fallback font of its own. An emoji that the UI font has itself is drawn by the UI font.
 - Static wallpaper and slideshow modes with fit, shuffle, interval, pause, and persistence controls
 - XDG application launcher with icons, ranked search, keyboard controls, and terminal launches
 - Dock grouping for running windows with saved favorites and compositor activation requests
