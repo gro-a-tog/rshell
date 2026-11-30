@@ -49,6 +49,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Command socket CLI](./command-socket.md) covers `rshell ping`, `rshell settings`, and `rshell launcher` against a running shell, and the failure when no shell is running.
 - [Top bar and wallpaper on outputs](./bar-and-outputs.md) covers the bar surface, the wallpaper surface on every output, and output hotplug.
+- [Wallpaper backdrop](./wallpaper-backdrop.md) covers how opaque the bar and a panel are drawn over a dark, a mid-tone, and a pale wallpaper, with a window under them, and with xray blur.
 - [Launcher](./launcher.md) covers opening and closing the application launcher, typing a query, moving the selection, Escape, the return of keyboard focus, and pinning.
 - [Settings panel](./settings-panel.md) covers opening and closing Settings, switching pages, changing a control, and Apply with its saved file.
 - [Default Apps](./default-apps.md) covers the Settings page that lists and changes the default application for PDF files, web links, email links, folders, and plain text.
