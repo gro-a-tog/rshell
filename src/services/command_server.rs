@@ -4,10 +4,13 @@
 //! lives in a user-private runtime directory with restrictive permissions.
 //! Only an allowlist of commands is accepted; no arbitrary execution.
 
+use log::warn;
+use rustix::io::Errno;
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 pub type DispatchRequest = (String, std::sync::mpsc::Sender<String>);
 
@@ -16,6 +19,19 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 /// Read/write timeout for socket operations.
 pub const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long an idle server waits before it polls the listener again.
+const IDLE_POLL: Duration = Duration::from_millis(1);
+
+/// The wait after the first transient accept error. Each further error in a
+/// row doubles it, up to `ACCEPT_RETRY_MAX`.
+const ACCEPT_RETRY_MIN: Duration = Duration::from_millis(5);
+
+/// The longest wait between accepts while an accept error persists.
+const ACCEPT_RETRY_MAX: Duration = Duration::from_secs(1);
+
+/// The shortest time between two warnings about transient accept errors.
+const ACCEPT_WARNING_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A single framed command message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,29 +260,169 @@ impl CommandServer {
         Ok(()) // Always Ok to keep listener alive
     }
 
-    /// Serve until a shutdown signal is received.
+    /// Serves connections until `shutdown` receives a message or its sender
+    /// is dropped.
+    ///
+    /// A transient accept error, such as running out of file descriptors,
+    /// does not stop the server. It logs a warning at most once every
+    /// `ACCEPT_WARNING_INTERVAL` and accepts again after a wait that doubles
+    /// from `ACCEPT_RETRY_MIN` to `ACCEPT_RETRY_MAX` while the error persists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the accept error when it leaves the listener unusable:
+    /// `EBADF`, `EINVAL`, or `ENOTSOCK`.
     pub fn serve(
         &self,
         tx: &async_channel::Sender<DispatchRequest>,
-        shutdown: std::sync::mpsc::Receiver<()>,
+        shutdown: Receiver<()>,
     ) -> io::Result<()> {
-        loop {
-            if shutdown.try_recv().is_ok() {
-                return Ok(());
-            }
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    let _ = self.handle_stream(stream, tx);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if shutdown.try_recv().is_ok() {
-                        return Ok(());
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(_) => {}
-            }
+        serve_connections(
+            || self.listener.accept().map(|(stream, _)| stream),
+            |stream| {
+                let _ = self.handle_stream(stream, tx);
+            },
+            |timeout| shutdown_requested(&shutdown, timeout),
+        )
+    }
+}
+
+/// Runs the accept loop behind [`CommandServer::serve`].
+///
+/// It hands each accepted stream to `handle`. Before every accept it calls
+/// `wait` with how long to wait first, zero to only check, and stops with
+/// `Ok(())` when `wait` returns true.
+fn serve_connections(
+    mut accept: impl FnMut() -> io::Result<UnixStream>,
+    mut handle: impl FnMut(UnixStream),
+    mut wait: impl FnMut(Duration) -> bool,
+) -> io::Result<()> {
+    let mut retry = AcceptRetry::default();
+    let mut delay = Duration::ZERO;
+    loop {
+        if wait(delay) {
+            return Ok(());
         }
+        delay = match accept() {
+            Ok(stream) => {
+                retry.reset();
+                handle(stream);
+                Duration::ZERO
+            }
+            Err(error) => match AcceptFailure::from(&error) {
+                AcceptFailure::Idle => {
+                    retry.reset();
+                    IDLE_POLL
+                }
+                AcceptFailure::Retry => Duration::ZERO,
+                AcceptFailure::Transient => {
+                    if let Some(unlogged) = retry.warning(Instant::now()) {
+                        if unlogged == 0 {
+                            warn!(
+                                "the command socket cannot accept connections, retrying: {error}"
+                            );
+                        } else {
+                            warn!(
+                                "the command socket cannot accept connections, retrying: {error} ({unlogged} more failures since the last warning)"
+                            );
+                        }
+                    }
+                    retry.next_delay()
+                }
+                AcceptFailure::Unusable => return Err(error),
+            },
+        };
+    }
+}
+
+/// Waits up to `timeout` for a shutdown message. Returns true when one
+/// arrives or the sender is gone, since nothing could stop the server then.
+fn shutdown_requested(shutdown: &Receiver<()>, timeout: Duration) -> bool {
+    match shutdown.recv_timeout(timeout) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+        Err(RecvTimeoutError::Timeout) => false,
+    }
+}
+
+/// What a failed accept means for the accept loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AcceptFailure {
+    /// No connection is waiting.
+    Idle,
+
+    /// A signal interrupted the call, or a client gave up before the server
+    /// accepted it. Accepting again at once is safe.
+    Retry,
+
+    /// The process or the system is short of a resource, such as file
+    /// descriptors or memory. Accepting again can succeed later.
+    Transient,
+
+    /// The listener cannot accept any more connections.
+    Unusable,
+}
+
+impl From<&io::Error> for AcceptFailure {
+    fn from(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::WouldBlock => Self::Idle,
+            io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset => Self::Retry,
+            _ => match Errno::from_io_error(error) {
+                Some(Errno::BADF | Errno::INVAL | Errno::NOTSOCK) => Self::Unusable,
+                _ => Self::Transient,
+            },
+        }
+    }
+}
+
+/// Paces accepts while transient errors persist, and limits how often the
+/// accept loop warns about them.
+#[derive(Debug, Default)]
+struct AcceptRetry {
+    /// The wait before the last retry, or zero when the last accept did not
+    /// fail.
+    delay: Duration,
+
+    /// When the accept loop last warned.
+    last_warning: Option<Instant>,
+
+    /// Errors since the last warning that the accept loop did not log.
+    unlogged: u32,
+}
+
+impl AcceptRetry {
+    /// Returns how long to wait after one more transient error in a row.
+    fn next_delay(&mut self) -> Duration {
+        self.delay = if self.delay.is_zero() {
+            ACCEPT_RETRY_MIN
+        } else {
+            (self.delay * 2).min(ACCEPT_RETRY_MAX)
+        };
+        self.delay
+    }
+
+    /// Decides whether a transient error at `now` gets a warning. Returns the
+    /// number of errors left unlogged since the last warning when it does.
+    fn warning(&mut self, now: Instant) -> Option<u32> {
+        let due = self
+            .last_warning
+            .is_none_or(|last| now.saturating_duration_since(last) >= ACCEPT_WARNING_INTERVAL);
+        if due {
+            self.last_warning = Some(now);
+            Some(std::mem::take(&mut self.unlogged))
+        } else {
+            self.unlogged = self.unlogged.saturating_add(1);
+            None
+        }
+    }
+
+    /// Ends a run of errors, so the next one waits `ACCEPT_RETRY_MIN` again.
+    /// The warning limit carries on, so an error that comes and goes still
+    /// logs at most once per interval.
+    fn reset(&mut self) {
+        self.delay = Duration::ZERO;
     }
 }
 
@@ -311,6 +467,7 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use std::collections::VecDeque;
     use std::thread;
 
     #[test]
@@ -603,6 +760,143 @@ mod tests {
         assert!(sock.exists(), "replacement socket should be preserved");
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_dir_all(&tmp);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_serve_returns_unusable_listener_error() -> Result<()> {
+        // -- Setup & Fixtures
+        let tmp = std::env::temp_dir().join(format!("rshell-serve-unusable-{}", line!()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let server = CommandServer::bind_at(tmp.join("unusable.sock"))?;
+        // On Linux, a blocking accept on a listener shut down for reading
+        // fails with EINVAL.
+        server.listener.set_nonblocking(false)?;
+        rustix::net::shutdown(&server.listener, rustix::net::Shutdown::Both)?;
+        let (tx, _) = async_channel::bounded::<DispatchRequest>(1);
+        let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+
+        // -- Exec
+        std::thread::Builder::new().spawn(move || {
+            let _ = result_tx.send(server.serve(&tx, shutdown_rx));
+        })?;
+        let result = result_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Should stop serving within 5 s")?;
+        drop(shutdown_tx);
+
+        // -- Check
+        let error = result.err().ok_or("Should stop with the accept error")?;
+        assert_eq!(Errno::from_io_error(&error), Some(Errno::INVAL));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_serve_connections_backs_off_while_accept_fails() -> Result<()> {
+        // -- Setup & Fixtures
+        let (_client, stream) = UnixStream::pair()?;
+        let mut accepts: VecDeque<io::Result<UnixStream>> = VecDeque::new();
+        accepts.extend((0..10).map(|_| Err(Errno::MFILE.into())));
+        accepts.push_back(Err(io::ErrorKind::WouldBlock.into()));
+        accepts.push_back(Err(Errno::NFILE.into()));
+        accepts.push_back(Ok(stream));
+        accepts.push_back(Err(Errno::NOBUFS.into()));
+        accepts.push_back(Err(Errno::INTR.into()));
+        accepts.push_back(Err(Errno::CONNABORTED.into()));
+        accepts.push_back(Err(Errno::BADF.into()));
+        let mut handled = 0;
+        let mut waits = Vec::new();
+
+        // -- Exec
+        let result = serve_connections(
+            || {
+                accepts
+                    .pop_front()
+                    .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
+            },
+            |_| handled += 1,
+            |delay| {
+                waits.push(delay);
+                // Stop a loop that ignores the scripted EBADF.
+                waits.len() > 50
+            },
+        );
+
+        // -- Check
+        let error = result.err().ok_or("Should stop with the EBADF error")?;
+        assert_eq!(Errno::from_io_error(&error), Some(Errno::BADF));
+        assert_eq!(handled, 1);
+        // Ten EMFILE errors double the wait from 5 ms up to the 1 s cap. An
+        // idle poll and an accepted connection each reset it to 5 ms, and
+        // EINTR and ECONNABORTED retry at once.
+        let expected: Vec<Duration> = [
+            0, 5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1, 5, 0, 5, 0, 0,
+        ]
+        .into_iter()
+        .map(Duration::from_millis)
+        .collect();
+        assert_eq!(waits, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_accept_failure_from_classifies_errors() -> Result<()> {
+        // -- Setup & Fixtures
+        let cases = [
+            (
+                io::Error::from(io::ErrorKind::WouldBlock),
+                AcceptFailure::Idle,
+            ),
+            (Errno::AGAIN.into(), AcceptFailure::Idle),
+            (Errno::INTR.into(), AcceptFailure::Retry),
+            (Errno::CONNABORTED.into(), AcceptFailure::Retry),
+            (Errno::MFILE.into(), AcceptFailure::Transient),
+            (Errno::NFILE.into(), AcceptFailure::Transient),
+            (Errno::NOBUFS.into(), AcceptFailure::Transient),
+            (Errno::NOMEM.into(), AcceptFailure::Transient),
+            (Errno::BADF.into(), AcceptFailure::Unusable),
+            (Errno::INVAL.into(), AcceptFailure::Unusable),
+            (Errno::NOTSOCK.into(), AcceptFailure::Unusable),
+        ];
+
+        // -- Exec & Check
+        for (error, expected) in cases {
+            assert_eq!(AcceptFailure::from(&error), expected, "{error}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_accept_retry_warning_rate_limited() -> Result<()> {
+        // -- Setup & Fixtures
+        let start = Instant::now();
+        let mut retry = AcceptRetry::default();
+
+        // -- Exec
+        let warnings: Vec<Option<u32>> = [0, 1000, 4900, 5000, 6000, 7000, 10_000, 10_100]
+            .into_iter()
+            .map(|millis| retry.warning(start + Duration::from_millis(millis)))
+            .collect();
+
+        // -- Check
+        // A persistent error warns at most once per five seconds, and each
+        // warning counts the errors it stood for.
+        assert_eq!(
+            warnings,
+            vec![Some(0), None, None, Some(2), None, None, Some(2), None]
+        );
 
         Ok(())
     }
