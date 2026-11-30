@@ -526,6 +526,84 @@ fn test_app_toggle_clipboard_history_bar_window_retracts_on_escape(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn test_app_emerge_finish_popup_removes_the_retracted_menu_after_its_last_frame(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-close-after-frame");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        cx.run_until_parked();
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+
+        // -- Exec
+        draw_retracted_menu(cx, &shell, handle)?;
+
+        // -- Check
+        // GPUI updates a window once more after it has drawn it, so the frame
+        // that ends the close leaves the window in place.
+        assert_eq!(
+            cx.read(|cx| shell.read(cx).system_menu_window),
+            Some(handle)
+        );
+        assert!(cx.read(|cx| cx.windows().contains(&handle)));
+        // The removal runs once that frame is over.
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).system_menu_window), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&handle)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_app_emerge_finish_popup_menu_reopened_before_its_removal_stays_open(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("menu-reopen-before-removal");
+        let shell = create_shell(cx, &config_path)?;
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_system_menu(None, cx)));
+        cx.run_until_parked();
+        let handle = cx
+            .read(|cx| shell.read(cx).system_menu_window)
+            .ok_or("Should open the system menu window")?;
+        let menu = handle
+            .downcast::<super::system_menu::SystemMenu>()
+            .ok_or("Should hold the system menu")?;
+        draw_retracted_menu(cx, &shell, handle)?;
+
+        // -- Exec
+        // The bar's button toggles the menu before the pending removal runs.
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.retract_system_menu(true, cx)));
+        cx.run_until_parked();
+
+        // -- Check
+        assert_eq!(
+            cx.read(|cx| shell.read(cx).system_menu_window),
+            Some(handle)
+        );
+        assert!(cx.read(|cx| cx.windows().contains(&handle)));
+        assert!(!cx.read(|cx| menu.read(cx).map(|menu| menu.retracting()))?);
+        // The next close still removes it.
+        draw_retracted_menu(cx, &shell, handle)?;
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| shell.read(cx).system_menu_window), None);
+        assert!(!cx.read(|cx| cx.windows().contains(&handle)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
 fn test_app_diagnostics_report_brightness_for_correct_output(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::diagnostics::Availability;
@@ -3100,6 +3178,20 @@ fn remove_scenario_files(path: &Path) {
 
 /// What `wpctl` prints on stderr when no PipeWire server is running.
 const WPCTL_WITHOUT_PIPEWIRE: &str = "W 17:51:40.851884       mod.rt ../pipewire-1.6.9/src/modules/module-rt.c:975:rtkit_get_bus: Realtime scheduling disabled: insufficient realtime privileges\nCould not connect to PipeWire";
+
+/// Retracts the system menu, waits out its close animation, and draws the
+/// frame that ends it. Tasks that frame starts have not run on return.
+fn draw_retracted_menu(
+    cx: &mut TestAppContext,
+    shell: &Entity<ShellApp>,
+    menu: AnyWindowHandle,
+) -> Result<()> {
+    let close = cx.read(|cx| shell.read(cx).tokens.motion.popover.close);
+    cx.update(|cx| shell.update(cx, |shell, cx| shell.retract_system_menu(false, cx)));
+    std::thread::sleep(close + Duration::from_millis(40));
+    cx.update(|cx| menu.update(cx, |_, window, _| window.refresh()))?;
+    Ok(())
+}
 
 /// Opens the bar the way startup does, with the shell as its root view.
 fn open_bar(cx: &mut TestAppContext, shell: &Entity<ShellApp>) -> Result<AnyWindowHandle> {
