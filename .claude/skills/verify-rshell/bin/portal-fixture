@@ -1,23 +1,32 @@
 #!/usr/bin/env -S python3 -I
 """Verification scaffolding: a desktop portal's file chooser for the nested session.
 
-Usage: portal-fixture FOLDER
-       portal-fixture --cancel | --fail | --vanish
+Usage: portal-fixture [--delay SECONDS] FOLDER
+       portal-fixture [--delay SECONDS] --cancel | --fail | --vanish
 
 It owns org.freedesktop.portal.Desktop on the run's private bus and serves
 org.freedesktop.portal.FileChooser at /org/freedesktop/portal/desktop. It
-shows no dialog. OpenFile returns the request's handle, and 0.3 s later the
-fixture stands in for the person:
+shows no dialog. OpenFile returns the request's handle, and 0.3 s later, or
+after --delay SECONDS, the fixture stands in for the person:
 
   FOLDER    chooses that folder: Response 0 with its file:// URI
   --cancel  cancels the chooser: Response 1
   --fail    ends the request the way a broken portal does: Response 2
   --vanish  leaves the bus without an answer, as a portal that crashed
 
-It prints one line when it owns the name and one for each request:
+Until then the request is open, as it is while a real chooser's dialog is
+shown, and the fixture serves org.freedesktop.portal.Request at its handle.
+A Close call there ends the request without an answer, as the portal does.
+Use a long --delay and an ordinary window as the stand-in dialog to drive
+the shell while a chooser is open.
+
+It prints one line when it owns the name, one for each request, and one for
+each request it answers or the shell closes:
 
   owned org.freedesktop.portal.Desktop UNIQUE_NAME pid PID
   OpenFile parent_window='' title='...' directory=True sender=:1.N response=0
+  Response handle=/org/freedesktop/portal/desktop/request/1_N/rsv1 response=0
+  Close handle=/org/freedesktop/portal/desktop/request/1_N/rsv1 sender=:1.N
 
 The parent_window is what proves the chooser has no parent: the shell's
 surfaces are layer surfaces, which no compositor can export as one.
@@ -37,6 +46,13 @@ NAME = "org.freedesktop.portal.Desktop"
 PATH = "/org/freedesktop/portal/desktop"
 REQUEST = "org.freedesktop.portal.Request"
 DELAY_MS = 300
+REQUEST_INTERFACE = """
+<node>
+  <interface name="org.freedesktop.portal.Request">
+    <method name="Close"/>
+  </interface>
+</node>
+"""
 INTERFACE = """
 <node>
   <interface name="org.freedesktop.portal.FileChooser">
@@ -55,7 +71,14 @@ RESPONSES = {"--cancel": 1, "--fail": 2}
 
 def main():
     args = sys.argv[1:]
-    if len(args) != 1:
+    delay_ms = DELAY_MS
+    if len(args) == 3 and args[0] == "--delay":
+        try:
+            delay_ms = round(float(args[1]) * 1000)
+        except ValueError:
+            sys.exit(__doc__)
+        args = args[2:]
+    if len(args) != 1 or delay_ms < 0:
         sys.exit(__doc__)
     if not os.environ.get(MARKER):
         sys.exit(f"portal-fixture: {MARKER} is unset; this helper only runs inside a verify-rshell run")
@@ -75,17 +98,34 @@ def main():
         sys.exit("portal-fixture: PyGObject (gi) with Gio is not installed for the system python3")
 
     state = {"requests": 0}
+    # The open requests: handle -> (the object's registration, the answer's timer).
+    open_requests = {}
+    request_info = Gio.DBusNodeInfo.new_for_xml(REQUEST_INTERFACE).interfaces[0]
 
     def respond(connection, sender, handle):
         if vanish:
             # SystemExit does not leave a GLib callback.
             os._exit(0)
+        registration, _timer = open_requests.pop(handle)
+        connection.unregister_object(registration)
         results = {"uris": GLib.Variant("as", uris)} if uris else {}
         # The portal sends the answer to the caller alone.
         connection.emit_signal(
             sender, handle, REQUEST, "Response", GLib.Variant("(ua{sv})", (response, results))
         )
+        print(f"Response handle={handle} response={response}", flush=True)
         return GLib.SOURCE_REMOVE
+
+    def on_request_call(connection, sender, handle, _interface, method, _parameters, invocation):
+        if method != "Close" or handle not in open_requests:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        # A closed request gets no Response.
+        registration, timer = open_requests.pop(handle)
+        GLib.source_remove(timer)
+        connection.unregister_object(registration)
+        print(f"Close handle={handle} sender={sender}", flush=True)
+        invocation.return_value(None)
 
     def on_call(connection, sender, _path, _interface, method, parameters, invocation):
         if method != "OpenFile":
@@ -104,8 +144,10 @@ def main():
             f"directory={options.get('directory')} sender={sender} response={answered}",
             flush=True,
         )
+        registration = connection.register_object(handle, request_info, on_request_call, None, None)
+        timer = GLib.timeout_add(delay_ms, respond, connection, sender, handle)
+        open_requests[handle] = (registration, timer)
         invocation.return_value(GLib.Variant("(o)", (handle,)))
-        GLib.timeout_add(DELAY_MS, respond, connection, sender, handle)
 
     def get_property(_connection, _sender, _path, _interface, name):
         # Version 3 added the `directory` option.
