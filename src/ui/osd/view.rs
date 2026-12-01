@@ -476,7 +476,18 @@ impl Render for Pill {
         } else {
             ink
         };
-        let depth = self.depth.element(layout.card(), surface, &tokens, window);
+        // Red has no darker ink to fall back to, so a failure's pill takes
+        // the frost that was raised until the danger ink reads.
+        let alert_tokens;
+        let pill_tokens = if failure {
+            alert_tokens = tokens.for_failure();
+            &alert_tokens
+        } else {
+            &tokens
+        };
+        let depth = self
+            .depth
+            .element(layout.card(), surface, pill_tokens, window);
 
         div()
             .size_full()

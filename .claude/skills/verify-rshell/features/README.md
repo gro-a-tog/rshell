@@ -10,6 +10,7 @@ This directory is the maintained source for verifying rshell's user-facing behav
 - The private session bus has no activatable services. rshell owns `org.freedesktop.Notifications` and `org.kde.StatusNotifierWatcher` on it. The system bus is blocked.
 - `verify-rshell doctor` prints no `FAIL`, and `hyprctl -j layers` lists exactly `rshell.wallpaper` and `rshell-bar`.
 - Never drive an instance that this run did not start.
+- Opacity and ink figures: since 0.13.7 a surface's tint rises only until the darkest ink reads, and lighter text takes a darker ink where it would not read. The backdrop log line reads `(assumed), glass 62%, frost 63%` over an unknown backdrop and `(wallpaper), glass 52%, frost 54%` over the teal fixture. Six `contrast` steps in `frost-depth.md`, `notifications.md`, and `wallpaper-backdrop.md` still pass `--ink 656769` or another lighter ink, and their ratios were measured before the change. Over a dark or unknown backdrop that text is now `#2E3436`, so pass `--ink 2E3436` there until those steps are measured again.
 
 ## Driving conventions
 
