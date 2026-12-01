@@ -12,17 +12,29 @@ scan() {
         use strict;
 
         # Brackets that nest, which a pattern names as (?&angles), (?&braces),
-        # and (?&squares). In angle brackets the > of a -> closes nothing, and
-        # the braces of a const argument are one piece. (?&string) is String
-        # behind any path and inside any parentheses. A pattern ends with
-        # these definitions, so they leave its own capture groups their
-        # numbers.
+        # (?&squares), and (?&parens). In angle brackets the > of a -> closes
+        # nothing, and the braces of a const argument are one piece.
+        # (?&string) is String behind any path and inside any parentheses. A
+        # pattern ends with these definitions, so they leave its own capture
+        # groups their numbers.
         my $define = qr/(?(DEFINE)
             (?<angles>  < (?: -> | [^<>{}-] | -(?!>) | (?&angles) | (?&braces) )* > )
             (?<braces>  \{ (?: [^{}] | (?&braces) )* \} )
             (?<squares> \[ (?: [^\[\]] | (?&squares) )* \] )
+            (?<parens>  \( (?: [^()] | (?&parens) )* \) )
             (?<string>  (?: :: \s* )? (?: \w+ \s* :: \s* )* String | \( \s* (?&string) \s* \) )
         )/x;
+
+        # An expect attribute, on its own or inside cfg_attr, with its list of
+        # lints and its reason, and then the parameter list of the fn that the
+        # attribute sits on, if it sits on one. The look-ahead takes nothing,
+        # so a second expect on the same fn is read too. Under /x a bare #
+        # starts a comment, so the # of an attribute is escaped.
+        my $expect = qr/\#\s*\[\s*(?:cfg_attr\s*\(\s*(?:[^(),]|(?&parens))*,\s*)?expect\s*((?&parens))
+            (?=\s*\)?\s*\]
+                (?:\s*\#\s*(?&squares))*\s*
+                (?:pub(?:\s*(?&parens))?\s+)?(?:(?:const|async|unsafe|extern)\s+)*
+                (?:fn\s+(?:r\#)?\w+\s*(?&angles)?\s*((?&parens)))?)$define/x;
 
         my %patterns = (
             # Result<T, String> and Result::<T, String>, however the brackets
@@ -53,6 +65,9 @@ scan() {
                         |mod\s+\w+\s*\{|extern\s*\{|(?:macro_rules|thread_local|include)\s*!)
                 |   (?:\w+\s*::\s*)*\w+\s*!
                 )/mx,
+
+            blocking_expect => $expect,
+            legacy_expect => $expect,
         );
 
         # A comment, a string literal, or a char literal.
@@ -113,6 +128,16 @@ scan() {
             }
         }
 
+        # Whether the reason of an expect starts with legacy:, given the file,
+        # its code, where the attribute starts, and its list of lints. The
+        # reason is a string literal, which the code leaves blank, so this
+        # reads it from the text of the file at the same offset.
+        my $is_legacy = sub {
+            my ($file, $code, $start, $lints) = @_;
+            my $written = substr($text{$file}, index($code, $lints, $start), length $lints);
+            return $written =~ /\breason\s*=\s*"legacy:/;
+        };
+
         # Which matches break the rule, given the file, its code, where the
         # match starts, and the capture groups.
         my %breaks_rule = (
@@ -137,6 +162,21 @@ scan() {
             # main.rs and every mod.rs hold only module wiring, and fn main in
             # src/main.rs is the one item that wiring needs.
             wiring_only => sub { !($_[0] eq "src/main.rs" && defined $_[4] && $_[4] eq "main") },
+
+            # An expect of clippy::disallowed_methods lets a banned call
+            # through. It passes on a whole fn whose parameters name Blocking,
+            # which only a worker thread can hand over, and never on a
+            # statement inside a fn. It also passes with a reason that starts
+            # with legacy:, which marks a call from before the ban. Those are
+            # counted against a limit instead.
+            blocking_expect => sub {
+                my ($file, $code, $start, $lints, $parameters) = @_;
+                return 0 unless $lints =~ /\bclippy\s*::\s*disallowed_methods\b/;
+                return 0 if $is_legacy->($file, $code, $start, $lints);
+                return !(defined $parameters && $parameters =~ /\bBlocking\b/);
+            },
+
+            legacy_expect => sub { $is_legacy->(@_[0 .. 3]) },
         );
 
         for my $file (@files) {
@@ -244,6 +284,47 @@ if [ -n "$beside" ]; then
     printf '%s\n' "$beside" >&2
     echo "A module with children is a directory, and its mod.rs holds only the module wiring." >&2
     exit 1
+fi
+
+# The files where an expect of clippy::disallowed_methods must sit on a fn that
+# takes &Blocking. The rest make the Blocking token, block on purpose in the
+# command line's client, or test a service against a real socket or bus.
+blocking_files=$(printf '%s\n' "$src_files" | sed \
+    -e '/^src\/model\.rs$/d' \
+    -e '/^src\/services\/worker\/runtime\.rs$/d' \
+    -e '/^src\/cli\/client\.rs$/d' \
+    -e '/^src\/services\/.*_tests\.rs$/d')
+
+run_scan blocking_expect "$blocking_files"
+if [ -n "$found" ]; then
+    echo "error: an expect of clippy::disallowed_methods lets a banned call through:" >&2
+    printf '%s\n' "$found" >&2
+    echo "Blocking work belongs on a worker thread. Move the call into the worker of its service," >&2
+    echo "into a fn that already blocks there. An expect of this lint passes only on a whole fn that" >&2
+    echo "takes &Blocking, never on a statement, and a new one never takes a legacy: reason." >&2
+    exit 1
+fi
+
+# How many expects with a legacy: reason src/ may hold. Each marks a blocking
+# call that was in the shell when clippy began to ban them, and the lane named
+# in its reason removes it (docs/design/architecture-sketch.md). A change that
+# removes some lowers this number to the new count. Never raise it.
+legacy_limit=304
+
+run_scan legacy_expect "$src_files"
+legacy_count=$(($(printf '%s\n' "$found" | sed '/^$/d' | wc -l)))
+if [ "$legacy_count" -gt "$legacy_limit" ]; then
+    echo "error: src/ holds $legacy_count expects with a legacy: reason, and the limit is $legacy_limit." >&2
+    echo "A legacy: expect marks a blocking call from before clippy banned them. Never add one, and" >&2
+    echo "never raise legacy_limit in scripts/check. Move the new blocking call into the worker of its" >&2
+    echo "service, into a fn that already blocks there, and send the worker a command from the GPUI" >&2
+    echo "thread. To list the expects this change adds:" >&2
+    echo "    git diff main -- src | grep '^+.*legacy:'" >&2
+    exit 1
+fi
+if [ "$legacy_count" -lt "$legacy_limit" ]; then
+    echo "note: src/ holds $legacy_count expects with a legacy: reason, below the limit of $legacy_limit." >&2
+    echo "Set legacy_limit=$legacy_count in scripts/check in this pull request." >&2
 fi
 
 cargo fmt --all -- --check
