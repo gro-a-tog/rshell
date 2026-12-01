@@ -8,6 +8,7 @@ The launcher is a centered, frosted panel that lists the installed XDG applicati
 - `launcher-close` removes the panel, the backdrop, and the blur behind it.
 - `launcher-catalog` lists entries from the XDG data dirs, sorted by name, with their icons.
 - `launcher-letter-tile` shows the first letter of the name on a tile for an entry that has no icon, or whose icon file cannot be drawn.
+- `launcher-try-exec` leaves out an entry whose `TryExec` program is not installed.
 - `launcher-search` narrows and ranks the list as the user types.
 - `launcher-select` moves the highlighted row with the arrow keys.
 - `launcher-tab` moves the keyboard with Tab and Shift+Tab from the search field through every row and back, shows the focus ring on the row that has it, launches that row with Enter or Space, and sends typing and Backspace on a row to the search field.
@@ -55,6 +56,7 @@ The keyboard journey starts again from the baseline, with a terminal that record
 - **Backspace on a row.** Open the launcher, run `V type "fo"` and `V key Tab`, and take a shot: the first match has the ring. Run `V key BackSpace` and take `V shot launcher-backspace --settle rshell-launcher`. The field reads `f` and has the border and ring again, and the list holds the matches for `f`.
 - **Wrap to the last row.** Clear the field with `V key BackSpace` four times, then run `V key shift+Tab` and take a shot. The list has scrolled to its end, and its last row is selected with the ring. `V key Escape` closes the launcher from a row: `V wait-layer rshell-launcher --absent` reports 0 layer surfaces.
 - **Letter tile.** Give the catalog three entries of its own and wait 12 seconds, because the catalog is read again every 10 seconds. Run `V run -- sh -c 'mkdir -p "$XDG_DATA_HOME/applications" && printf "not an image\n" >"$XDG_DATA_HOME/broken.png" && printf "[Desktop Entry]\nType=Application\nName=Zz Broken Icon\nExec=true\nIcon=%s\n" "$XDG_DATA_HOME/broken.png" >"$XDG_DATA_HOME/applications/zz-broken-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz Xpm Icon\nExec=true\nIcon=/usr/share/pixmaps/missing.xpm\n" >"$XDG_DATA_HOME/applications/zz-xpm-icon.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz No Icon\nExec=true\n" >"$XDG_DATA_HOME/applications/zz-no-icon.desktop"'`. Open the launcher, run `V type "zz "`, and run `V shot launcher-letter-tile --settle rshell-launcher`. The three rows `Zz Broken Icon`, `Zz No Icon`, and `Zz Xpm Icon` each start with a white tile holding `Z`. None has an empty slot.
+- **TryExec.** Give the catalog three entries of its own and wait 12 seconds, because the catalog is read again every 10 seconds. Run `V run -- sh -c 'mkdir -p "$XDG_DATA_HOME/applications" && printf "[Desktop Entry]\nType=Application\nName=Zz Tryexec Present\nExec=true\nTryExec=/bin/sh\n" >"$XDG_DATA_HOME/applications/zz-tryexec-present.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz Tryexec Missing\nExec=true\nTryExec=/definitely/missing/rshell-try-exec\n" >"$XDG_DATA_HOME/applications/zz-tryexec-missing.desktop" && printf "[Desktop Entry]\nType=Application\nName=Zz Tryexec None\nExec=true\n" >"$XDG_DATA_HOME/applications/zz-tryexec-none.desktop"'`. Open the launcher, run `V type "zz tryexec"`, and run `V shot launcher-tryexec --settle rshell-launcher`. The list holds exactly `Zz Tryexec None` and `Zz Tryexec Present`. `Zz Tryexec Missing` is not in it.
 - **Launch.** No recipe yet. Enter or a click on a row starts a real application from the host's catalog inside the nested session. Drive it with `V key Return` or `V pointer click`, prove it with the new client in `V run -- hyprctl -j clients`, and add the steps here.
 
 ## Gotchas
@@ -62,6 +64,7 @@ The keyboard journey starts again from the baseline, with a terminal that record
 - The panel animates in. A shot taken without `--settle rshell-launcher` can catch it partly drawn.
 - The catalog comes from the host's XDG data dirs, such as `/usr/share/applications`, because the run only isolates `XDG_DATA_HOME`. Its contents differ between machines. Assert the panel's structure, not specific application names.
 - Opening the launcher closes Settings and the system menu.
+- The shell looks for an entry's `TryExec` program when it reads the catalog, not when the launcher opens or a query changes. A program installed or removed later shows at the next read, which a change to a desktop file starts.
 - The search field has keyboard focus as soon as the panel opens. No click is needed before `V type`.
 - `V type` takes printable ASCII only. Edit the field with `V key BackSpace`.
 - The focus ring shows only after a key press, on the row or field that has the keyboard. The selected row's white box follows the ring.

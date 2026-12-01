@@ -1,6 +1,6 @@
 # Architecture sketch: modules, services, and entity state
 
-This is the target shape for rshell's module tree, its service API, and its entity state. It is a sketch: the Rust below has `todo!()` bodies, and `src/` implements only lane 1 of it so far. The lanes at the end build it one pull request at a time. The decisions behind it are recorded in ADRs [0002](../adr/0002-services-are-gpui-models-with-private-workers.md), [0003](../adr/0003-blocking-work-needs-a-blocking-token.md) and [0004](../adr/0004-every-entity-is-a-model.md).
+This is the target shape for rshell's module tree, its service API, and its entity state. It is a sketch: the Rust below has `todo!()` bodies, and `src/` implements only lanes 1 to 3 of it so far. The lanes at the end build it one pull request at a time. The decisions behind it are recorded in ADRs [0002](../adr/0002-services-are-gpui-models-with-private-workers.md), [0003](../adr/0003-blocking-work-needs-a-blocking-token.md) and [0004](../adr/0004-every-entity-is-a-model.md).
 
 GPUI citations are under `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.11/src/`, the crate behind `gpui-kit = "=0.9.0"`. Current code is cited at `main` `1777ac0`.
 
@@ -1237,7 +1237,23 @@ Recorded on 30 November 2026.
 
 ## Next implementation step
 
-Lanes 1 (`entry-layout`) and 2 (`ui-layout`) have landed. Lane 2 is complete, and lane 3 (`blocking-lint`) is next.
+Lanes 1 (`entry-layout`), 2 (`ui-layout`) and 3 (`blocking-lint`) have landed. Lane 4 (`model-notices`) is next.
+
+Lane 3 added the blocking group to `clippy.toml` as the Backstop section lists it, and set `disallowed_methods` and `disallowed_macros` to `deny` in `Cargo.toml`. Clippy then reported 633 banned calls, 241 of them in the shell as it ships. Each sits in a fn that now carries `#[expect(clippy::disallowed_methods, reason = "legacy: lane N")]`: 303 fns, 123 of them outside test code. The lane closed the two leaks of its row and changed no other function body. It differs from the sketch in these places:
+
+- **A script wrote the expects.** It reads clippy's diagnostics as JSON for the shipped build and for the test build, finds the innermost fn that holds each call, and writes the expect above it. No expect needed `cfg_attr`: every fn holds its call in each build that compiles it. The script and its table are kept with the lane's evidence, outside the repository.
+- **N comes from the file's path.** A table maps each path to the lane that migrates it, after the Service mapping and the lanes table, and the longest prefix wins. Test code takes the lane of the code it tests, so `ui/scenario_tests/settings.rs` takes 8. A path that no lane names takes 14: `ui/shell/root.rs`, `ui/harness/`, `ui/tooltip/`, `cli/`, `logging.rs`, and the services `bus_name`, `default_apps`, `display_socket`, `file_chooser` and `thread_name`, which the mapping does not list. So `ShellApp::new` carries `lane 14`, although the calls in it belong to several services. The counts by lane are 4, 9, 0, 22, 47, 36, 16, 58, 20, 55 and 37 for lanes 4 to 14.
+- **The grain holds in test code.** 181 of the 304 expects are in test code, under one and a half times the rest, so every expect sits on a fn there too, and no test module carries one.
+- **The limit.** `scripts/check` records `legacy_limit=304`. A second entry of the scan, `legacy_expect`, counts the expects whose reason starts with `legacy:`. Above the limit the check fails and says to move the call into a worker. Below it the check passes and says to lower the limit, as decision 2 asks.
+- **The scan reads more than the sketch's pattern.** `blocking_expect` also reads an expect inside `cfg_attr`. The fn after the attribute is a look-ahead, so a second expect on the same fn is read too. `extern` counts among a fn's qualifiers. `scan` already passed the file name to each rule. It blanks string literals, so the rule reads the reason from the file's text at the same offset.
+- **Nothing can pass the scan yet.** `Blocking` arrives in lane 5. Until then every new expect of `clippy::disallowed_methods` fails, so a new blocking call can only go into a fn that already carries a `legacy:` expect.
+- **The one expect that was there.** `say` in the tests of `theme/emoji_font.rs` writes to stderr around the test harness, under an expect of `clippy::disallowed_methods` that had a reason of its own. It now reads `legacy: lane 8` and is the 304th. The lane that removes the `legacy:` clause has to give it another home.
+- **A path that does not resolve only warns.** Clippy says that such a path "does not refer to a reachable function", but the warning comes from reading `clippy.toml`, not from a lint, and `-D warnings` does not fail on it. All 62 paths of the blocking group resolve. A later lane that adds to the list has to read clippy's output, or `scripts/check` has to learn to fail on that line.
+- **TryExec.** `DesktopEntry::try_exec_missing` holds the answer, where the Service mapping drew a `launchable` in the launcher's catalog. `desktop_entry::discover_in` sets it on the launcher worker, and `is_launchable_for_desktop` reads it, so `AppCatalog::search` asks the file system nothing. An entry whose program is installed or removed later changes at the worker's next rescan, which runs when a desktop file changes, where it changed at the next search before.
+- **The slideshow folder.** `WallpaperRuntime::apply_slideshow_with` no longer looks at the folder. The worker's `scan_images` already did, with the same sentences. Settings therefore shows `Applying...` and then `Error: folder does not exist: …`, where it showed the error at once. Three things changed with it. The log gains the two `wallpaper apply failed` warnings that every failed apply writes. Diagnostics names the action `Apply wallpaper`, where it said `Apply wallpaper slideshow`. A saved slideshow whose folder is gone is now recorded as a failure at startup, as a missing static image always was, where it was dropped without a word. The slideshow's schedule stays in the UI until lane 8.
+- **Two of the four pieces of work on the GPUI thread remain.** The notification `Mutex` locked in render carries `lane 10`, and `PopupBlur::start` in render carries `lane 13`.
+
+Lane 4 finds that a new blocking call fails the build, and that `git grep 'legacy:'` lists what is left. It adds `src/model.rs` and `services/notices/`. A lane that removes `legacy:` expects lowers `legacy_limit` in `scripts/check` to the new count in the same pull request. The four expects of the OSD carry `lane 4`: one in `ui/osd/view.rs` and three in its scenario tests.
 
 Lane 2 landed in two parts. Part 2a moved `app.rs`, `app/`, `top_bar.rs`, `greeter.rs`, `layer_shell.rs` and `capture/harness.rs` into `src/ui/`. Part 2b split `ShellApp`'s impl by concern into files under `ui/shell/`. The lane changed `mod` and `use` lines, visibility, paths and test names, and no function body. It differs from the sketch in these places:
 
@@ -1256,8 +1272,6 @@ Lane 2 landed in two parts. Part 2a moved `app.rs`, `app/`, `top_bar.rs`, `greet
 - **Log lines name the new modules.** `env_logger` prints the module that logs, so part 2a turned `[ERROR rshell::app]` into `[ERROR rshell::ui::shell::root]`, and part 2b gave each line the file of its concern, such as `[WARN rshell::ui::shell::wallpaper]`. `scripts/cli-matrix` leaves that module path out of its comparison. Stdout, every exit status, and the rest of stderr are unchanged.
 
 Part 2b moved each method of `ShellApp` out of `ui/shell/root.rs` into the file of its concern and changed no method body. Two comparisons of every function before and after, the test list, `scripts/cli-matrix`, and one `verify-rshell` run show it.
-
-Lane 3 finds the views under `src/ui/` and `ShellApp`'s impl in one file per concern under `src/ui/shell/`. It adds the blocking group to `clippy.toml`, the Cargo `deny`s, a fn-level `legacy: lane N` expect at every existing site, and the `blocking_expect` scan.
 
 Lane 1 differed from the sketch in these places:
 
