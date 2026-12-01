@@ -11,6 +11,7 @@ use super::support::{
     answered_default_app_rows, apply_settings, click_control, connect_folder_chooser, create_shell,
     default_app_row, desktop_defaults, open_default_apps, open_settings, open_settings_panel,
     press_key, remove_scenario_files, run_scenario, scenario_path, scroll_to_control, sync_osd,
+    wait_for_wallpaper_result,
 };
 use crate::services::command_server::CommandServer;
 use crate::services::default_apps::Category;
@@ -592,6 +593,70 @@ fn test_ui_settings_toggle_settings_browse_sends_one_request_and_the_chosen_fold
         assert_eq!(portal.titles().len(), 2);
         assert_eq!(folder(&mut menu), "/srv/wall papers");
         assert_eq!(sync_osd(&mut menu, &shell)?, None);
+
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
+        remove_scenario_files(&config_path);
+
+        Ok(())
+    });
+}
+
+#[gpui_kit::test]
+fn test_ui_settings_apply_slideshow_missing_folder_fails_when_the_worker_answers(
+    cx: &mut TestAppContext,
+) {
+    run_scenario(cx, |cx| {
+        // -- Setup & Fixtures
+        cx.update(gpui_kit::init);
+        let config_path = scenario_path("settings-slideshow-missing-folder");
+        let shell = create_shell(cx, &config_path)?;
+        let (menu, panel) = open_settings(cx, &shell)?;
+        let mut menu = gpui_kit::VisualTestContext::from_window(menu, cx);
+        let portal = file_chooser::fake::FakeBackend::default().with_reply(
+            file_chooser::RESPONSE_CHOSEN,
+            &["file:///definitely/missing/rshell-slideshow"],
+        );
+        let worker = connect_folder_chooser(&mut menu, &panel, portal);
+        scroll_to_control(&mut menu, "browse-slideshow")?;
+        click_control(&mut menu, "browse-slideshow")?;
+        worker.answer_requests()?;
+        let status = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.read(|cx| {
+                let panel = panel.read(cx);
+                (panel.status.clone(), panel.pending)
+            })
+        };
+        scroll_to_control(&mut menu, "apply-slideshow")?;
+
+        // -- Exec
+        click_control(&mut menu, "apply-slideshow")?;
+
+        // -- Check
+        // The click hands the folder to the wallpaper worker and does not
+        // look at it.
+        assert_eq!(status(&mut menu), (Some("Applying...".to_owned()), true));
+
+        // -- Exec
+        let result = wait_for_wallpaper_result(&mut menu, &shell)?;
+        menu.update(|_, cx| shell.update(cx, |shell, cx| shell.show_wallpaper_result(result, cx)));
+
+        // -- Check
+        // The worker's answer is the sentence Settings showed for a missing
+        // folder when the click looked for it.
+        let sentence = "folder does not exist: /definitely/missing/rshell-slideshow";
+        assert_eq!(
+            status(&mut menu),
+            (Some(format!("Error: {sentence}")), false)
+        );
+        let recorded = menu.read(|cx| {
+            shell
+                .read(cx)
+                .failure_history
+                .entries()
+                .map(|report| report.message.to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(recorded, [sentence]);
 
         menu.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_settings(cx)));
         remove_scenario_files(&config_path);

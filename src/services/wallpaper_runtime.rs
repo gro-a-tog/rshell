@@ -281,6 +281,10 @@ impl WallpaperRuntime {
     }
 
     /// Apply slideshow settings with an explicit fit and shuffle.
+    ///
+    /// The worker looks at the folder, so this never asks the file system. A
+    /// folder that is missing, is no directory, or holds no image comes back
+    /// from `poll_results` as a failed result.
     pub fn apply_slideshow_with(
         &mut self,
         folder: String,
@@ -290,14 +294,6 @@ impl WallpaperRuntime {
     ) -> crate::Result<u64> {
         if interval == 0 {
             return Err("slideshow interval must be positive".into());
-        }
-        let p = std::path::Path::new(&folder);
-        // Validate folder exists (quick check; full scan happens in worker)
-        if !p.exists() {
-            return Err(format!("folder does not exist: {folder}").into());
-        }
-        if !p.is_dir() {
-            return Err(format!("not a directory: {folder}").into());
         }
         let mut settings = self.accepted.settings.clone();
         settings.mode = WallpaperMode::Slideshow;
@@ -538,10 +534,41 @@ mod tests {
         let mut runtime = WallpaperRuntime::new(settings)?;
 
         // -- Exec
-        let result = runtime.apply_slideshow("/nonexistent/folder".to_owned(), 30);
+        // The worker finds that the folder is missing: the apply itself
+        // does not look.
+        runtime.apply_slideshow("/nonexistent/folder".to_owned(), 30)?;
+        let result = wait_for_result(&mut runtime)?;
 
         // -- Check
-        assert!(result.is_err());
+        assert_eq!(
+            failure_text(&result)?,
+            "folder does not exist: /nonexistent/folder"
+        );
+        assert!(!runtime.slideshow_active);
+        assert_eq!(runtime.pending_generation, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_wallpaper_runtime_apply_slideshow_file_as_folder_errors() -> Result<()> {
+        // -- Setup & Fixtures
+        let file = std::env::temp_dir().join(format!(
+            "rshell-rt-test-not-a-folder-{}.png",
+            std::process::id()
+        ));
+        image::RgbImage::from_pixel(1, 1, image::Rgb([0, 255, 0])).save(&file)?;
+        let folder = file.to_string_lossy().into_owned();
+        let mut runtime = WallpaperRuntime::new(WallpaperSettings::default())?;
+
+        // -- Exec
+        runtime.apply_slideshow(folder.clone(), 30)?;
+        let result = wait_for_result(&mut runtime)?;
+        fs::remove_file(&file)?;
+
+        // -- Check
+        assert_eq!(failure_text(&result)?, format!("not a directory: {folder}"));
+        assert!(!runtime.slideshow_active);
 
         Ok(())
     }
@@ -908,6 +935,28 @@ mod tests {
         assert_eq!(runtime.settings().fit, WallpaperFit::Fit);
 
         Ok(())
+    }
+
+    // -- Test Support
+
+    /// Polls the worker until it returns the result of the latest apply.
+    fn wait_for_result(runtime: &mut WallpaperRuntime) -> Result<ApplyResult> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match runtime.poll_results() {
+                Some(result) => return Ok(result),
+                None if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                None => return Err("the wallpaper worker did not return a result".into()),
+            }
+        }
+    }
+
+    /// The sentence of a failed result.
+    fn failure_text(result: &ApplyResult) -> Result<String> {
+        match result {
+            ApplyResult::Failure(failure) => Ok(failure.to_string()),
+            ApplyResult::Success { .. } => Err("Should fail to apply".into()),
+        }
     }
 }
 
