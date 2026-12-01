@@ -258,6 +258,7 @@ mod tests {
             only_show_in: Vec::new(),
             not_show_in: Vec::new(),
             try_exec: None,
+            try_exec_missing: false,
         }
     }
 

@@ -559,6 +559,31 @@ mod tests {
     }
 
     #[test]
+    fn test_services_app_launcher_search_reads_what_discovery_found_of_try_exec() -> Result<()> {
+        // -- Setup & Fixtures
+        // What discovery recorded disagrees with the file system, which
+        // shows that a search does not ask the file system.
+        let mut removed = entry("removed", "Removed", None);
+        removed.try_exec = Some("/bin/sh".to_owned());
+        removed.try_exec_missing = true;
+        let mut installed = entry("installed", "Installed", None);
+        installed.try_exec = Some("/definitely/missing/rshell-try-exec".to_owned());
+        let catalog = AppCatalog::from_entries([removed, installed]);
+
+        // -- Exec
+        let names: Vec<_> = catalog
+            .search("")
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+
+        // -- Check
+        assert_eq!(names, vec!["installed".to_owned()]);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_services_app_launcher_entry_for_class_uses_startup_wm_class() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", Some("firefox"))]);
@@ -714,6 +739,7 @@ mod tests {
             only_show_in: Vec::new(),
             not_show_in: Vec::new(),
             try_exec: None,
+            try_exec_missing: false,
         }
     }
 
