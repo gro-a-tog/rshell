@@ -3,9 +3,11 @@
 //!
 //! Resolution applies two of the design language's rules. Each translucent
 //! material's tint opacity starts at its floor, the user's setting or the
-//! token, and rises until its inks read (section 8, see `contrast`). And the
-//! least concentric corner radius comes from the user's setting or the token
-//! (section 3, see [`Radii::concentric`]).
+//! token, and rises until the darkest ink reads on it, and text whose
+//! designed ink would not read there takes a darker one (sections 7.1 and 8,
+//! see `contrast` and [`TextInks`]). And the least concentric corner radius
+//! comes from the user's setting or the token (section 3, see
+//! [`Radii::concentric`]).
 
 use crate::theme::color::{Color, MIN_MARK_CONTRAST, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::contrast::{Backdrop, Surface};
