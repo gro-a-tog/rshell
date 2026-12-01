@@ -328,7 +328,36 @@ if [ "$legacy_count" -lt "$legacy_limit" ]; then
 fi
 
 cargo fmt --all -- --check
-cargo clippy --locked --offline --all-targets -- -D warnings
+
+# Clippy only warns about a path in clippy.toml that it cannot find, and
+# -D warnings does not turn that warning into an error, so a mistyped path
+# would ban nothing. This keeps what clippy prints and fails on that warning.
+clippy_run=$(mktemp -d)
+clippy_color=auto
+if [ -t 2 ]; then
+    clippy_color=always
+fi
+{
+    cargo clippy --color "$clippy_color" --locked --offline --all-targets -- -D warnings 2>&1 \
+        || : >"$clippy_run/failed"
+} | tee "$clippy_run/log" >&2
+clippy_failed=0
+if [ -e "$clippy_run/failed" ]; then
+    clippy_failed=1
+fi
+unfound=$(grep 'does not refer to' "$clippy_run/log" | sort -u)
+rm -rf "$clippy_run"
+if [ "$clippy_failed" -eq 1 ]; then
+    exit 1
+fi
+if [ -n "$unfound" ]; then
+    echo "error: clippy.toml names a path that clippy cannot find, so its ban stops nothing:" >&2
+    printf '%s\n' "$unfound" >&2
+    echo "Correct the path in clippy.toml. Clippy only warns about it, and -D warnings does not" >&2
+    echo "fail on that warning." >&2
+    exit 1
+fi
+
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
     cargo test --locked --offline
 
