@@ -146,10 +146,13 @@ impl ShellApp {
             .filter(|address| *address != 0)
             .ok_or_else(|| "No compositor address for the focused window".to_owned())?;
         let instance = self.capture_instance;
-        let (controller, frames, statuses) = CaptureController::start(CaptureOptions {
-            target_address: Some(address),
-            ..Default::default()
-        })?;
+        let (controller, frames, statuses) = CaptureController::start(
+            CaptureOptions {
+                target_address: Some(address),
+                ..Default::default()
+            },
+            self.display_socket.clone(),
+        )?;
         self.capture_controller = Some(controller);
         cx.spawn(async move |weak, cx| {
             loop {

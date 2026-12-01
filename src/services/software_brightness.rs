@@ -26,6 +26,7 @@ mod protocol {
 
 use protocol::hyprland_ctm_control_manager_v1::{self as ctm, HyprlandCtmControlManagerV1};
 
+use super::display_socket::{self, DisplaySocket};
 use crate::Result;
 
 const NEUTRAL: u8 = 100;
@@ -52,8 +53,9 @@ pub(super) struct SoftwareBrightness {
 }
 
 impl SoftwareBrightness {
-    pub(super) fn connect() -> Result<Self> {
-        let connection = Connection::connect_to_env()?;
+    /// Open a connection of its own to `display`, the shell's display.
+    pub(super) fn connect(display: Option<&DisplaySocket>) -> Result<Self> {
+        let connection = display_socket::connect_to(display)?;
         let (globals, queue) = registry_queue_init(&connection)?;
         Ok(Self {
             globals,

@@ -31,7 +31,8 @@ impl ShellApp {
         if self.clipboard_worker.is_some() {
             return;
         }
-        match crate::services::clipboard_worker::ClipboardWorker::spawn() {
+        match crate::services::clipboard_worker::ClipboardWorker::spawn(self.display_socket.clone())
+        {
             Ok(worker) => {
                 self.clipboard_worker = Some(worker);
                 self.clipboard_status =

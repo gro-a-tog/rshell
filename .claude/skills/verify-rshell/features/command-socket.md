@@ -39,5 +39,6 @@ Preconditions:
 - Opening the launcher closes the system menu, and opening Settings closes the launcher. When you check one toggle, start with both closed.
 - `rshell` with any argument list other than exactly one of `ping`, `settings`, or `launcher` starts a second shell instead of sending a command. That second shell never takes the socket of the running shell: it tries again every quarter of a second and binds the socket when the running shell exits. It still opens surfaces of its own, so start one only in the Restart step.
 - A shell that was killed leaves its socket file behind. The next shell replaces a socket file that nothing listens on at once, without waiting.
+- `rshell.sock.lock` beside the socket is the lock a shell holds while it looks at the socket and binds it. The file is empty and stays when the shell exits. Two shells that start at the same moment therefore end with one that owns the socket and one that logs that it waits.
 - After the Restart step, `V doctor` fails its rshell checks, because the shell that `launch` recorded is gone. `V cleanup` still stops every shell the run started.
 - The socket is `$XDG_RUNTIME_DIR/rshell.sock`. If `XDG_RUNTIME_DIR` is unset, it is `/tmp/rshell-<uid>/rshell.sock`. Running `rshell` outside `V run` would talk to the host's shell, if one is running.

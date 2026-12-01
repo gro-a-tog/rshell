@@ -21,6 +21,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
 };
 
+use super::display_socket::{self, DisplaySocket};
 use crate::Result;
 
 /// Maximum time that the worker waits for one clipboard transfer.
@@ -69,8 +70,8 @@ pub enum ClipboardWorkerResult {
 
 /// Clipboard selection worker.
 ///
-/// The worker owns a separate Wayland connection. The shell receives only
-/// bounded text and status results through a channel.
+/// The worker owns a separate Wayland connection to the shell's display. The
+/// shell receives only bounded text and status results through a channel.
 pub struct ClipboardWorker {
     pub cmd_tx: SyncSender<ClipboardWorkerCommand>,
     pub result_rx: Receiver<ClipboardWorkerResult>,
@@ -79,9 +80,10 @@ pub struct ClipboardWorker {
 }
 
 impl ClipboardWorker {
-    /// Spawn the worker on its own thread. Fails when the OS refuses the
-    /// worker thread.
-    pub fn spawn() -> crate::Result<Self> {
+    /// Spawn the worker on its own thread, where it connects to `display`,
+    /// the shell's display. Without one the worker reports that the
+    /// clipboard is unavailable. Fails when the OS refuses the worker thread.
+    pub fn spawn(display: Option<DisplaySocket>) -> crate::Result<Self> {
         let (result_tx, result_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
         let stop = Arc::new(AtomicBool::new(false));
@@ -89,7 +91,7 @@ impl ClipboardWorker {
         let thread = std::thread::Builder::new()
             .name(crate::services::thread_name::CLIPBOARD.into())
             .spawn(move || {
-                if let Err(error) = run(&result_tx, &worker_stop, &cmd_rx) {
+                if let Err(error) = run(display.as_ref(), &result_tx, &worker_stop, &cmd_rx) {
                     let _ = result_tx.send(ClipboardWorkerResult::Unavailable(error.into()));
                 }
             })?;
@@ -171,11 +173,12 @@ impl ClipboardState {
 }
 
 fn run(
+    display: Option<&DisplaySocket>,
     results: &SyncSender<ClipboardWorkerResult>,
     stop: &Arc<AtomicBool>,
     cmd_rx: &Receiver<ClipboardWorkerCommand>,
 ) -> Result<()> {
-    let connection = Connection::connect_to_env()
+    let connection = display_socket::connect_to(display)
         .map_err(|error| format!("failed to connect to the Wayland compositor: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<ClipboardState>(&connection)
         .map_err(|error| format!("failed to initialize the Wayland registry: {error}"))?;
@@ -424,6 +427,47 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::services::display_socket::Decoy;
+
+    #[test]
+    fn test_services_clipboard_worker_spawn_connects_to_the_display_it_is_handed() -> Result<()> {
+        // -- Setup & Fixtures
+        let decoy = Decoy::new("clipboard")?;
+
+        // -- Exec
+        let worker = ClipboardWorker::spawn(Some(decoy.socket.clone()))?;
+        // The decoy closes the connection, so the worker cannot go on.
+        let connected = decoy.connected_within(Duration::from_secs(5));
+        let result = worker.result_rx.recv_timeout(Duration::from_secs(5))?;
+
+        // -- Check
+        assert!(connected, "Should connect to the display it was handed");
+        assert!(
+            matches!(result, ClipboardWorkerResult::Unavailable(_)),
+            "{result:?}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_clipboard_worker_spawn_without_a_display_is_unavailable() -> Result<()> {
+        // -- Exec
+        // A shell built for a test has no display to hand over.
+        let worker = ClipboardWorker::spawn(None)?;
+        let result = worker.result_rx.recv_timeout(Duration::from_secs(5))?;
+
+        // -- Check
+        let ClipboardWorkerResult::Unavailable(reason) = result else {
+            return Err(format!("Should be unavailable: {result:?}").into());
+        };
+        assert_eq!(
+            reason.to_string(),
+            "failed to connect to the Wayland compositor: Could not find wayland compositor"
+        );
+
+        Ok(())
+    }
 
     #[test]
     fn test_services_clipboard_worker_handle_commands_clear_is_acknowledged() -> Result<()> {

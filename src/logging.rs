@@ -127,6 +127,9 @@ fn exit_without_display(cause: &str) {
     // The exit tears the renderer down against a display that is gone, and
     // the errors of that would follow the line above.
     log::set_max_level(LevelFilter::Off);
+    // The exit drops nothing, so the command server cannot remove its socket
+    // file itself.
+    crate::services::command_server::remove_served_socket();
     std::process::exit(LOST_DISPLAY_STATUS);
 }
 

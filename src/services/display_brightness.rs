@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::backlight::{self, BacklightBackend, BacklightDevice};
+use super::display_socket::DisplaySocket;
 use super::software_brightness::SoftwareBrightness;
 
 // A bus-specific ddcutil command can take several seconds to initialize the display.
@@ -31,13 +32,20 @@ enum Operation {
 
 pub(super) struct DisplayBrightness {
     use_ddc: bool,
+
+    /// The display that software brightness connects to. A shell without a
+    /// display has none.
+    display: Option<DisplaySocket>,
     software: Option<SoftwareBrightness>,
 }
 
 impl DisplayBrightness {
-    pub(super) fn from_env() -> Self {
+    /// Brightness controls for the outputs of `display`. `RSHELL_DDC_BRIGHTNESS`
+    /// set to `1` turns DDC on.
+    pub(super) fn new(display: Option<DisplaySocket>) -> Self {
         Self {
             use_ddc: std::env::var("RSHELL_DDC_BRIGHTNESS").as_deref() == Ok("1"),
+            display,
             software: None,
         }
     }
@@ -65,7 +73,7 @@ impl DisplayBrightness {
         {
             return run_software(software, output, operation);
         }
-        let mut software = SoftwareBrightness::connect()?;
+        let mut software = SoftwareBrightness::connect(self.display.as_ref())?;
         let result = run_software(&mut software, output, operation);
         self.software = Some(software);
         result
@@ -240,6 +248,53 @@ mod tests {
     type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
     use super::*;
+    use crate::services::display_socket::Decoy;
+
+    /// An output that no DRM connector is named after, so only software
+    /// brightness can dim it.
+    const OUTPUT_WITHOUT_CONNECTOR: &str = "rshell-test-no-connector";
+
+    #[test]
+    fn test_services_display_brightness_read_software_without_a_display_is_an_error() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        // A shell built for a test has no display to hand over.
+        let mut displays = DisplayBrightness::new(None);
+
+        // -- Exec
+        let reading = displays.read(OUTPUT_WITHOUT_CONNECTOR, &backlight::SysfsBackend);
+
+        // -- Check
+        let error = reading.err().ok_or("Should fail without a display")?;
+        assert_eq!(error.to_string(), "Could not find wayland compositor");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_display_brightness_read_software_connects_to_the_display_it_is_handed()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let decoy = Decoy::new("brightness")?;
+        let socket = decoy.socket.clone();
+
+        // -- Exec
+        // The read waits for the compositor's answer, so it runs on a thread
+        // while the decoy takes the connection and closes it.
+        let reading = std::thread::Builder::new().spawn(move || {
+            DisplayBrightness::new(Some(socket))
+                .read(OUTPUT_WITHOUT_CONNECTOR, &backlight::SysfsBackend)
+                .map_err(|error| error.to_string())
+        })?;
+        let connected = decoy.connected_within(Duration::from_secs(5));
+        let reading = reading.join().map_err(|_| "Should join the read")?;
+
+        // -- Check
+        assert!(connected, "Should connect to the display it was handed");
+        assert!(reading.is_err(), "Should fail when the display goes away");
+
+        Ok(())
+    }
 
     #[test]
     fn test_services_display_brightness_confirm_ddc_level_requires_matching_readback() -> Result<()>

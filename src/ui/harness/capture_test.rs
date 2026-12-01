@@ -271,7 +271,9 @@ pub fn open(
     failed: Arc<AtomicBool>,
     received_frame: Arc<AtomicBool>,
 ) -> Result<AnyWindowHandle> {
-    let (controller, frames, statuses) = CaptureController::start(options)?;
+    // This run mode has no shell, so it resolves the display itself, once.
+    let display = crate::services::display_socket::DisplaySocket::from_env();
+    let (controller, frames, statuses) = CaptureController::start(options, display)?;
     let visible = Arc::clone(&controller.visible);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(

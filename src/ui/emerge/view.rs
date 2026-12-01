@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::services::display_socket::DisplaySocket;
 use crate::services::popup_blur::{Mask as BlurMask, Placement as BlurPlacement, PopupBlur};
 use crate::theme::materials::FrostDepth;
 use crate::theme::{Card, CubicBezier, Margin, MaterialType, Pointer, Tokens, materials};
@@ -74,13 +75,14 @@ fn shadow_room(tokens: &Tokens) -> Edges<Pixels> {
     }
 }
 
-/// The output a panel's blur surface goes on. Tests have no compositor to
-/// blur, and a blur surface would connect to the display the tests run in.
-fn blur_output(display: &dyn gpui_kit::PlatformDisplay) -> Option<uuid::Uuid> {
-    if cfg!(test) {
-        return None;
-    }
-    display.uuid().ok()
+/// Where a panel's blur surface goes: the display its worker connects to,
+/// and the output on it. A shell without a display socket, such as a shell
+/// built for a test, has nothing to blur.
+fn blur_output(
+    display: &dyn gpui_kit::PlatformDisplay,
+    socket: Option<&DisplaySocket>,
+) -> Option<(DisplaySocket, uuid::Uuid)> {
+    socket.cloned().zip(display.uuid().ok())
 }
 
 /// Use the laid-out control bounds for mouse and keyboard activation.
@@ -174,7 +176,7 @@ pub(in crate::ui) struct OverlayAnchor {
     button: Bounds<Pixels>,
     display_id: DisplayId,
     output: Size<Pixels>,
-    output_uuid: Option<uuid::Uuid>,
+    blur_output: Option<(DisplaySocket, uuid::Uuid)>,
 }
 
 impl OverlayAnchor {
@@ -203,7 +205,7 @@ impl OverlayAnchor {
             button,
             display_id: display.id(),
             output,
-            output_uuid: blur_output(&*display),
+            blur_output: blur_output(&*display, shell.display_socket.as_ref()),
         })
     }
 
@@ -222,8 +224,8 @@ impl OverlayAnchor {
         popover.place(options);
         let mut motion = popover.motion();
         motion.blur_origin = self
-            .output_uuid
-            .map(|output| (output, popover.surface.origin));
+            .blur_output
+            .map(|(display, output)| (display, output, popover.surface.origin));
         motion
     }
 }
@@ -283,7 +285,10 @@ pub(in crate::ui) struct Emerge {
     /// Set by a press that reaches the surface outside the card.
     pressed_outside: Rc<Cell<bool>>,
     size_limit: Option<Size<Pixels>>,
-    blur_origin: Option<(uuid::Uuid, Point<Pixels>)>,
+
+    /// The display and the output the blur surface goes on, and where the
+    /// panel's surface sits on that output.
+    blur_origin: Option<(DisplaySocket, uuid::Uuid, Point<Pixels>)>,
     blur: Option<(BlurPlacement, PopupBlur, BlurMask)>,
     depth: FrostDepth,
 }
@@ -452,9 +457,11 @@ impl Emerge {
     }
 
     /// A panel in the middle of its output, at the size `options` asks for.
+    /// Its blur surface connects to `display_socket`.
     pub fn centered(
         options: &mut WindowOptions,
         display: &dyn gpui_kit::PlatformDisplay,
+        display_socket: Option<&DisplaySocket>,
         output: Size<Pixels>,
         tokens: &Tokens,
     ) -> Self {
@@ -473,6 +480,7 @@ impl Emerge {
         Self::placed(
             options,
             display,
+            display_socket,
             output,
             Bounds::new(top_left, panel),
             tokens,
@@ -481,10 +489,12 @@ impl Emerge {
 
     /// A panel whose card is at `card` on its output, on a layer surface
     /// that also has room for the card's shadow. It has no control to grow
-    /// from, so it is shown settled.
+    /// from, so it is shown settled. Its blur surface connects to
+    /// `display_socket`.
     pub fn placed(
         options: &mut WindowOptions,
         display: &dyn gpui_kit::PlatformDisplay,
+        display_socket: Option<&DisplaySocket>,
         output: Size<Pixels>,
         card: Bounds<Pixels>,
         tokens: &Tokens,
@@ -494,7 +504,8 @@ impl Emerge {
         Self {
             origin: None,
             from: 1.,
-            blur_origin: blur_output(display).map(|output| (output, placement.surface.origin)),
+            blur_origin: blur_output(display, display_socket)
+                .map(|(display, output)| (display, output, placement.surface.origin)),
             ..placement.motion()
         }
     }
@@ -770,7 +781,7 @@ impl Emerge {
     }
 
     fn sync_blur(&mut self, size: Size<Pixels>, tokens: &Tokens, mask: BlurMask) {
-        let Some((output, origin)) = self.blur_origin.filter(|_| {
+        let Some((display, output, origin)) = self.blur_origin.as_ref().filter(|_| {
             matches!(
                 materials::glass_window_background(tokens),
                 gpui_kit::WindowBackgroundAppearance::Blurred
@@ -780,7 +791,7 @@ impl Emerge {
             return;
         };
         let placement = BlurPlacement {
-            output,
+            output: *output,
             x: f32::from(origin.x) as i32,
             y: f32::from(origin.y) as i32,
             width: f32::from(size.width) as i32,
@@ -794,7 +805,7 @@ impl Emerge {
             .as_ref()
             .is_none_or(|(current, _, _)| *current != placement)
         {
-            self.blur = PopupBlur::start(placement)
+            self.blur = PopupBlur::start(display.clone(), placement)
                 .ok()
                 .map(|blur| (placement, blur, BlurMask::Empty));
         }

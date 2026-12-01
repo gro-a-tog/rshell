@@ -202,8 +202,15 @@ impl ShellApp {
                     gpui_kit::point(output.width - px(12.) - panel.width, top),
                     panel,
                 );
-                emerge::Emerge::placed(options, &*display, output, card, &self.tokens)
-                    .with_opening()
+                emerge::Emerge::placed(
+                    options,
+                    &*display,
+                    self.display_socket.as_ref(),
+                    output,
+                    card,
+                    &self.tokens,
+                )
+                .with_opening()
             }
             _ => emerge::Emerge::new(None),
         };
@@ -232,6 +239,7 @@ impl ShellApp {
         let motion = emerge::Emerge::centered(
             options,
             &*display,
+            self.display_socket.as_ref(),
             self.logical_display_size(&*display),
             &self.tokens,
         );

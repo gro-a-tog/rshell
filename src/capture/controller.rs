@@ -9,6 +9,7 @@ use std::{
 
 use super::{CaptureStatus, CapturedFrame, hyprland};
 use crate::Result;
+use crate::services::display_socket::DisplaySocket;
 
 pub(crate) const FRAME_QUEUE_CAPACITY: usize = 1;
 
@@ -30,8 +31,12 @@ pub struct CaptureController {
 }
 
 impl CaptureController {
+    /// Start the capture worker, which opens a connection of its own to
+    /// `display`, the shell's display. Without one the worker reports that
+    /// it found no compositor.
     pub(crate) fn start(
         options: CaptureOptions,
+        display: Option<DisplaySocket>,
     ) -> Result<(Self, Receiver<CapturedFrame>, Receiver<CaptureStatus>)> {
         let (frame_sender, frame_receiver) = sync_channel(FRAME_QUEUE_CAPACITY);
         let (status_sender, status_receiver) = channel();
@@ -45,6 +50,7 @@ impl CaptureController {
             .spawn(move || {
                 if let Err(error) = hyprland::run(
                     options,
+                    display.as_ref(),
                     frame_sender,
                     status_sender.clone(),
                     worker_visible,

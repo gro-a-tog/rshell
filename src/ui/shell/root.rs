@@ -702,7 +702,9 @@ impl ShellApp {
 
             // Startup: spawn backlight worker.
             let _ = weak.update(cx, |shell, _cx| {
-                let started = crate::services::backlight_worker::BacklightWorker::spawn();
+                let started = crate::services::backlight_worker::BacklightWorker::spawn(
+                    shell.display_socket.clone(),
+                );
                 if let Some(worker) = shell
                     .failure_history
                     .record_start(crate::services::diagnostics::Worker::Backlight, started)

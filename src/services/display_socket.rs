@@ -1,18 +1,34 @@
 //! Where rshell's own Wayland surfaces connect.
 //!
-//! GPUI holds the shell's main connection. A helper that needs a surface of
-//! its own, such as the click target behind a popup, opens another
-//! connection to the same display. The shell resolves that display once,
-//! when it starts, and hands it to each helper, so that no helper reads the
-//! environment. A shell built for a test has no display, and starts no helper.
+//! GPUI holds the shell's main connection. A helper that needs a connection
+//! of its own opens another one to the same display: the click target and
+//! the blur behind a popup, and the clipboard, capture, and software
+//! brightness workers. The shell resolves that display once, when it starts,
+//! and hands it to each helper, so that no helper reads the environment. A
+//! shell built for a test has no display, and none of them connects.
 
 use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf};
 
-use wayland_client::Connection;
+use wayland_client::{ConnectError, Connection};
 
 /// The socket of the Wayland display the shell runs on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplaySocket(PathBuf);
+
+/// Open a new connection to `display`, the shell's display if it has one,
+/// for a worker that holds a connection of its own.
+///
+/// # Errors
+///
+/// Fails with [`ConnectError::NoCompositor`] when the shell has no display,
+/// or the display's socket takes no connection. `Connection::connect_to_env`
+/// reports the same for an environment that names no display, so a worker
+/// that used to call it reports what it always did.
+pub(crate) fn connect_to(display: Option<&DisplaySocket>) -> Result<Connection, ConnectError> {
+    display
+        .and_then(|display| display.connect().ok())
+        .ok_or(ConnectError::NoCompositor)
+}
 
 impl DisplaySocket {
     /// The socket that `WAYLAND_DISPLAY` names, or `None` when the
@@ -43,6 +59,61 @@ impl DisplaySocket {
         Ok(Connection::from_socket(UnixStream::connect(&self.0)?)?)
     }
 }
+
+// region:    --- Test Support
+
+/// A listener in a scratch directory that stands in for the compositor, for
+/// the test of a helper that connects to the display it is handed.
+#[cfg(test)]
+pub(crate) struct Decoy {
+    /// The socket to hand to the helper.
+    pub socket: DisplaySocket,
+    listener: std::os::unix::net::UnixListener,
+    dir: PathBuf,
+}
+
+#[cfg(test)]
+impl Decoy {
+    /// A decoy in a directory of its own, named after `test`.
+    pub fn new(test: &str) -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("rshell-decoy-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("wayland-decoy");
+        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            socket: DisplaySocket(path),
+            listener,
+            dir,
+        })
+    }
+
+    /// Whether a client connects within `limit`. The connection is closed at
+    /// once, so a client that waits for the compositor's answer fails
+    /// instead of waiting on.
+    pub fn connected_within(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if self.listener.accept().is_ok() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Decoy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+// endregion: --- Test Support
 
 // region:    --- Tests
 

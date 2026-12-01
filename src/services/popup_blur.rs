@@ -29,6 +29,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1 as layer_shell, zwlr_layer_surface_v1 as layer_surface,
 };
 
+use super::display_socket::{self, DisplaySocket};
 use super::popup_backdrop::{run_with_control, transparent_buffer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,13 +77,18 @@ pub struct CardBlur {
 }
 
 impl CardBlur {
-    /// Blur `mask` of the surface at `placement`. `None` ends the blur, for
-    /// a surface that is not placed yet or must not be blurred.
-    pub fn sync(&mut self, placement: Option<Placement>, mask: Mask) {
-        // Tests have no compositor to blur, and a blur surface would connect
-        // to the display the tests run in.
-        let Some(placement) = placement
-            .filter(|placement| !cfg!(test) && placement.width > 0 && placement.height > 0)
+    /// Blur `mask` of the surface at `placement`, on `display`. No
+    /// `placement` ends the blur, for a surface that is not placed yet or
+    /// must not be blurred. So does no `display`: a shell without one, such
+    /// as a shell built for a test, has nothing to blur.
+    pub fn sync(
+        &mut self,
+        display: Option<&DisplaySocket>,
+        placement: Option<Placement>,
+        mask: Mask,
+    ) {
+        let Some((display, placement)) =
+            display.zip(placement.filter(|placement| placement.width > 0 && placement.height > 0))
         else {
             self.blur = None;
             return;
@@ -92,7 +98,7 @@ impl CardBlur {
             .as_ref()
             .is_none_or(|(current, _, _)| *current != placement)
         {
-            self.blur = match PopupBlur::start(placement) {
+            self.blur = match PopupBlur::start(display.clone(), placement) {
                 Ok(blur) => Some((placement, blur, Mask::Empty)),
                 Err(error) => {
                     warn!("popup blur unavailable: {error}");
@@ -110,7 +116,9 @@ impl CardBlur {
 }
 
 impl PopupBlur {
-    pub fn start(placement: Placement) -> std::io::Result<Self> {
+    /// Start the worker that puts a blur surface at `placement` over its own
+    /// connection to `display`.
+    pub fn start(display: DisplaySocket, placement: Placement) -> std::io::Result<Self> {
         let (control, worker) = UnixStream::pair()?;
         control.set_nonblocking(true)?;
         let pending = PendingMask::default();
@@ -118,7 +126,7 @@ impl PopupBlur {
         std::thread::Builder::new()
             .name(crate::services::thread_name::POPUP_BLUR.to_owned())
             .spawn(move || {
-                if let Err(error) = run(worker, placement, worker_pending) {
+                if let Err(error) = run(worker, &display, placement, worker_pending) {
                     warn!("popup blur unavailable: {error}");
                 }
             })?;
@@ -148,8 +156,13 @@ struct Surface {
     buffer: wl_buffer::WlBuffer,
 }
 
-fn run(control: UnixStream, placement: Placement, pending: PendingMask) -> crate::Result<()> {
-    let connection = Connection::connect_to_env()?;
+fn run(
+    control: UnixStream,
+    display: &DisplaySocket,
+    placement: Placement,
+    pending: PendingMask,
+) -> crate::Result<()> {
+    let connection = display_socket::connect_to(Some(display))?;
     let (globals, mut queue) = registry_queue_init::<Blur>(&connection)?;
     let qh = queue.handle();
     let Ok(manager) =
@@ -343,3 +356,61 @@ impl Dispatch<layer_surface::ZwlrLayerSurfaceV1, Surface> for Blur {
         }
     }
 }
+
+// region:    --- Tests
+
+#[cfg(test)]
+mod tests {
+    type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>; // For tests.
+
+    use std::time::Duration;
+
+    use super::*;
+    use crate::services::display_socket::Decoy;
+
+    const PLACEMENT: Placement = Placement {
+        output: Uuid::nil(),
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+    };
+
+    #[test]
+    fn test_services_popup_blur_card_blur_sync_without_a_display_starts_no_blur() -> Result<()> {
+        // -- Setup & Fixtures
+        let mut blur = CardBlur::default();
+
+        // -- Exec
+        // A shell built for a test has no display to hand over.
+        blur.sync(None, Some(PLACEMENT), Mask::Empty);
+
+        // -- Check
+        assert!(blur.blur.is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_popup_blur_card_blur_sync_connects_to_the_display_it_is_handed() -> Result<()>
+    {
+        // -- Setup & Fixtures
+        let decoy = Decoy::new("popup-blur")?;
+        let mut blur = CardBlur::default();
+
+        // -- Exec
+        blur.sync(Some(&decoy.socket), Some(PLACEMENT), Mask::Empty);
+        let connected = decoy.connected_within(Duration::from_secs(5));
+        let started = blur.blur.is_some();
+        blur.sync(Some(&decoy.socket), None, Mask::Empty);
+
+        // -- Check
+        assert!(started, "Should start the blur worker");
+        assert!(connected, "Should connect to the display it was handed");
+        assert!(blur.blur.is_none(), "Should end the blur with no placement");
+
+        Ok(())
+    }
+}
+
+// endregion: --- Tests
