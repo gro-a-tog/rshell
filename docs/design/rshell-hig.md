@@ -15,7 +15,7 @@ The entries come from the design review of 30 November 2026, which studied v0.3.
 
 The owner recorded D1 to D4 on 30 November 2026. D5 is the working scope set the same day. It stands until the owner changes it.
 
-- **D1.** Contrast raises the tint of a surface. It never changes the colour of the text.
+- **D1.** Glass and frost stay thin. A surface's tint rises only until the darkest ink reads on it at 4.5:1, and text whose designed ink would not read there takes a darker ink. The owner changed this on 2026-11-30: the first rule, which never changed a text colour, made frost 93% opaque and the bar 99%.
 - **D2.** Concentric radii are derived: the inner radius is the outer radius minus the padding, with a minimum of 6.
 - **D3.** Shell surfaces:
   - The persistent dock is utility glass, and frost only with edge reveal.
@@ -52,16 +52,16 @@ Classify each element with the questions in §1.1 before you choose a colour. In
 - **Don't.** Stack glass on glass (§1.2).
 - **Today.** `Dock::palette` (`src/ui/dock/view.rs`) draws the persistent dock as utility glass with the glass rim, and as frost with the frost rim when it is revealed from the screen edge. Its tiles are still bordered `materials::control` boxes, which puts glass on the dock's glass until they become ghost tiles. A dock revealed from the screen edge stays while the pointer is on it and hides 250 ms after the pointer has left its surface, from a tile, from the padding, or through the top edge (`Dock::set_pointer_over`).
 
-### 1.2 Get contrast from the tint, never from the text colour
+### 1.2 Keep the material thin, and darken text that would not read
 
 **Rule.** §2.4, §8; D1, D4.
 
-Transparency never carries information. When text on glass or frost falls below the contrast in 11.1, raise the surface's tint until it holds. Never switch the text to another ink. A user's opacity setting never lowers the tint below that point.
+Transparency never carries information. A surface's tint rises until the darkest ink, #2E3436, holds the contrast in 11.1 on it, and no further. Text keeps its designed ink where that reads. Where it does not, primary text takes the darkest ink and secondary text takes its surface's primary ink. A user's opacity setting never lowers the tint below that point.
 
-- **Why.** Wallpapers are arbitrary. The review measured that #4B5052 on glass holds 4.5:1 over black only at 85% tint or more.
-- **Do.** Raise the tint.
-- **Don't.** Swap the ink to black.
-- **Today.** `readable_glass_inks` (`src/theme/materials.rs`) falls back to black ink. The tokens branch replaces it.
+- **Why.** Wallpapers are arbitrary, and the material is the main signal. Holding every designed ink over any backdrop needs frost at 93% and glass at 99%, which hides the blur. Holding only the darkest ink needs 63% and 62%.
+- **Do.** Tell primary from secondary text by size and weight, so they still differ when both take one ink.
+- **Don't.** Raise a tint to carry a lighter ink, or read a lighter ink straight from the palette.
+- **Today.** `Tokens::text` (`src/theme/tokens.rs`) holds the ink of each text role, and `materials::bar_inks` and `materials::frost_palette` hand them to views. A failure written in the danger ink is the exception: its surface draws with `Tokens::for_failure`, whose frost rises until the red reads.
 
 ### 1.3 Give frost its shadow and rims
 

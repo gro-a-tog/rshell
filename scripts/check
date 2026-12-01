@@ -44,10 +44,12 @@ scan() {
             # a line, and the name of a fn. A string literal is blank here, so
             # extern "C" reads as extern. A macro call counts as an item when
             # its line has no indentation, and thread_local!, include!, and
-            # macro_rules! count at any indentation.
+            # macro_rules! count at any indentation. union is a keyword only
+            # before the name of a union, so a line of a use list that names
+            # something called union, alone or with as, is no item.
             wiring_only => qr/^(?:
                     [ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:async|const|unsafe|extern)\s+)*
-                    (fn\s+(?:r\#)?(\w+)|struct\b|enum\b|union\b|impl\b|trait\b|static\b|const\b|type\b
+                    (fn\s+(?:r\#)?(\w+)|struct\b|enum\b|union\s+(?!as\b)(?:r\#)?\w|impl\b|trait\b|static\b|const\b|type\b
                         |mod\s+\w+\s*\{|extern\s*\{|(?:macro_rules|thread_local|include)\s*!)
                 |   (?:\w+\s*::\s*)*\w+\s*!
                 )/mx,
@@ -91,9 +93,7 @@ scan() {
         my (@files, %text, %code);
         while (my $file = <STDIN>) {
             chomp $file;
-            # git ls-files --cached also lists a tracked file deleted from the
-            # working tree.
-            next if $file eq "" || !-e $file;
+            next if $file eq "";
             open my $handle, "<", $file or die "scan: cannot read $file: $!\n";
             my $text = do { local $/; <$handle> };
             defined $text or die "scan: cannot read $file: $!\n";
@@ -167,10 +167,18 @@ run_scan() {
 }
 
 # Tracked and untracked Rust files, so a file is checked before anyone adds it.
-if ! src_files=$(git ls-files --cached --others --exclude-standard --deduplicate -- 'src/*.rs'); then
+if ! listed=$(git ls-files --cached --others --exclude-standard --deduplicate -- 'src/*.rs'); then
     echo "error: scripts/check could not list the Rust files in src/." >&2
     exit 1
 fi
+
+# The files that are in the working tree. git lists a tracked file until its
+# removal is staged, so after a plain mv it lists the file under both names.
+src_files=$(printf '%s\n' "$listed" | while IFS= read -r file; do
+    if [ -e "$file" ]; then
+        printf '%s\n' "$file"
+    fi
+done)
 
 run_scan string_result "$src_files"
 if [ -n "$found" ]; then

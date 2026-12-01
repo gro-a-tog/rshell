@@ -265,10 +265,13 @@ fn test_ui_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut 
             (&under_bar, crate::theme::Color::black()),
             (&under_bar, crate::theme::Color::white()),
         ] {
-            let frost = tokens.frost.background.over(behind);
-            for ink in [tokens.colors.ink, tokens.colors.danger] {
+            // A failure's pill takes the frost raised for the danger ink.
+            for (frost, ink) in [
+                (tokens.frost.background, tokens.colors.ink),
+                (tokens.alert_frost, tokens.colors.danger),
+            ] {
                 assert_eq!(ink.alpha, 255);
-                assert!(ink.contrast_ratio(frost) >= crate::theme::MIN_TEXT_CONTRAST);
+                assert!(ink.contrast_ratio(frost.over(behind)) >= crate::theme::MIN_TEXT_CONTRAST);
             }
         }
         let _ = std::fs::remove_file(&image_path);

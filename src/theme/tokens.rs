@@ -3,11 +3,13 @@
 //!
 //! Resolution applies two of the design language's rules. Each translucent
 //! material's tint opacity starts at its floor, the user's setting or the
-//! token, and rises until its inks read (section 8, see `contrast`). And the
-//! least concentric corner radius comes from the user's setting or the token
-//! (section 3, see [`Radii::concentric`]).
+//! token, and rises until the darkest ink reads on it, and text whose
+//! designed ink would not read there takes a darker one (sections 7.1 and 8,
+//! see `contrast` and [`TextInks`]). And the least concentric corner radius
+//! comes from the user's setting or the token (section 3, see
+//! [`Radii::concentric`]).
 
-use crate::theme::color::{Color, MIN_TEXT_CONTRAST, Opacity};
+use crate::theme::color::{Color, MIN_MARK_CONTRAST, MIN_TEXT_CONTRAST, Opacity};
 use crate::theme::contrast::{Backdrop, Surface};
 use crate::theme::meniscus::{Controls, Fallbacks, Meniscus, Palette, Radii, Spacing};
 use crate::theme::motion::Motion;
@@ -112,6 +114,27 @@ pub struct Opacities {
     pub frost: Opacity,
 }
 
+/// The inks text is drawn in on the translucent materials.
+///
+/// A material's tint rises only until the darkest ink, `colors.ink`, reads
+/// on it. Each role below is its designed ink where that reads at 4.5:1 on
+/// the material over what is behind it. Where it does not, primary text
+/// takes `colors.ink` and secondary text takes its material's primary text.
+/// Text therefore always reads, and the material stays as thin as its
+/// darkest text allows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextInks {
+    /// Primary text on ambient glass, such as the bar's window title.
+    /// Designed: `colors.ink_glass`.
+    pub glass: Color,
+
+    /// Secondary text on ambient glass. Designed: `colors.ink_glass_2`.
+    pub glass_2: Color,
+
+    /// Secondary text on frost. Designed: `colors.ink_2`.
+    pub frost_2: Color,
+}
+
 /// The complete resolved token set.
 ///
 /// The fields are the values views draw with. They are derived from the
@@ -132,8 +155,24 @@ pub struct Tokens {
     pub selection: SelectionToken,
     pub fallbacks: Fallbacks,
 
-    /// The designed colours. Inks never change; materials rise to meet them.
+    /// The designed colours. Text on a translucent material takes its ink
+    /// from [`Tokens::text`], which falls back to `colors.ink` where the
+    /// designed ink would not read.
     pub colors: Palette,
+
+    /// The inks text is drawn in on glass and frost.
+    pub text: TextInks,
+
+    /// The frost fill under a failure written in the danger ink, such as the
+    /// OSD pill's: frost raised until that ink reads. Red has no darker ink
+    /// to fall back to, so here the tint rises instead.
+    pub alert_frost: Color,
+
+    /// The colour of a small mark on a utility control that sits on utility
+    /// glass, such as the dock's running dot: the accent where it stands out
+    /// at 3:1 on the control at rest and hovered, and `colors.ink` where it
+    /// does not.
+    pub accent_mark: Color,
 
     /// The accent in use: the token's, or the wallpaper's.
     pub accent: Color,
@@ -167,7 +206,8 @@ pub struct Tokens {
 }
 
 /// A translucent material before the contrast rule: its tint, its solid
-/// fallback, the opacity it may not go below, and the text drawn on it.
+/// fallback, the opacity it may not go below, and the inks its tint must
+/// carry.
 pub struct Translucent {
     /// The token key of the tint, for errors.
     pub key: &'static str,
@@ -175,6 +215,10 @@ pub struct Translucent {
     tint: Color,
     fallback: Color,
     floor: Opacity,
+
+    /// The inks the tint rises for. Glass and frost carry only the darkest
+    /// ink, `colors.ink`: their other text falls back toward it where its
+    /// designed ink would not read, see [`TextInks`].
     inks: Vec<Color>,
     states: &'static [ControlState],
 }
@@ -226,6 +270,14 @@ impl Tokens {
             self.wallpaper_accent,
             backdrop,
         )
+    }
+
+    /// The same tokens for a surface that writes a failure in the danger
+    /// ink, such as the OSD pill: its frost is [`Tokens::alert_frost`].
+    pub fn for_failure(&self) -> Self {
+        let mut tokens = self.clone();
+        tokens.frost.background = self.alert_frost;
+        tokens
     }
 
     /// The preferences the tokens are resolved under.
@@ -310,8 +362,54 @@ impl Tokens {
             dark_frost_material,
         ] = translucents(&meniscus, preferences);
         let (ambient_fill, glass_opacity) = ambient.resolve(solid, backdrop, accent);
-        let (utility_fill, _) = utility.resolve(solid, backdrop, accent);
+        let (utility_fill, utility_opacity) = utility.resolve(solid, backdrop, accent);
         let (frost_fill, frost_opacity) = frost_material.resolve(solid, backdrop, accent);
+        // Each text role keeps its designed ink where that reads on its
+        // material. Primary text falls back to the darkest ink, and
+        // secondary text to its material's primary text.
+        let reads = |material: &Translucent, ink: Color, opacity: Opacity| {
+            material.carries(ink, solid, opacity, backdrop, accent)
+        };
+        let glass_text = if reads(&ambient, colors.ink_glass, glass_opacity) {
+            colors.ink_glass
+        } else {
+            colors.ink
+        };
+        let text = TextInks {
+            glass: glass_text,
+            glass_2: if reads(&ambient, colors.ink_glass_2, glass_opacity) {
+                colors.ink_glass_2
+            } else {
+                glass_text
+            },
+            frost_2: if reads(&frost_material, colors.ink_2, frost_opacity) {
+                colors.ink_2
+            } else {
+                colors.ink
+            },
+        };
+        let utility_text = if reads(&utility, colors.ink_glass, utility_opacity) {
+            colors.ink_glass
+        } else {
+            colors.ink
+        };
+        let (alert_frost, _) = frost_material
+            .carrying(colors.danger)
+            .resolve(solid, backdrop, accent);
+        // A mark on a control is seen against that control over the glass
+        // the control sits on, over what is behind the glass.
+        let mark_stands_out = [backdrop.darkest, backdrop.lightest]
+            .into_iter()
+            .all(|behind| {
+                let glass = utility_fill.over(behind);
+                [ControlState::Resting, ControlState::Hovered]
+                    .into_iter()
+                    .all(|state| {
+                        let control = state.fill(utility_fill, accent).over(glass);
+                        accent.contrast_ratio(control) >= MIN_MARK_CONTRAST
+                    })
+            });
+        let accent_mark = if mark_stands_out { accent } else { colors.ink };
         // A selection hug is drawn on frost, so the frost over the backdrop
         // is what shows through it. Its tint rises until the accent ink in
         // use reads, and it turns solid with the frost under it.
@@ -345,7 +443,7 @@ impl Tokens {
                 background: ambient_fill,
                 border: Some(glass.rim.dark),
                 border_width: 1.,
-                text: colors.ink_glass,
+                text: text.glass,
             },
             utility: MaterialToken {
                 shape: Shape::Rounded,
@@ -353,7 +451,7 @@ impl Tokens {
                 background: utility_fill,
                 border: Some(glass.hairline),
                 border_width: 1.,
-                text: colors.ink_glass,
+                text: utility_text,
             },
             paper: MaterialToken {
                 shape: Shape::Rounded,
@@ -400,6 +498,9 @@ impl Tokens {
             },
             fallbacks: fallback,
             colors,
+            text,
+            alert_frost,
+            accent_mark,
             accent,
             accent_ink,
             hairline: glass.hairline,
@@ -450,7 +551,7 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: glass.tint,
             fallback: fallback.glass,
             floor: glass_floor,
-            inks: vec![colors.ink_glass, colors.ink_glass_2],
+            inks: vec![colors.ink],
             states: &[ControlState::Resting],
         },
         // Controls are drawn on utility glass, so every enabled state reads.
@@ -459,7 +560,7 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: glass.utility_tint,
             fallback: fallback.utility,
             floor: glass_floor.stacked(glass.utility_opacity),
-            inks: vec![colors.ink_glass, colors.ink],
+            inks: vec![colors.ink],
             states: &ControlState::ENABLED,
         },
         Translucent {
@@ -467,8 +568,7 @@ pub fn translucents(meniscus: &Meniscus, preferences: Preferences) -> [Transluce
             tint: frost.tint,
             fallback: fallback.frost,
             floor: preferences.frost_opacity.unwrap_or(frost.popover_opacity),
-            // The OSD pill writes a failure on frost in danger ink.
-            inks: vec![colors.ink, colors.ink_2, colors.danger],
+            inks: vec![colors.ink],
             states: &[ControlState::Resting],
         },
         // A selected label is bold accent ink on the hug.
@@ -528,6 +628,39 @@ impl Translucent {
             .unwrap_or(full);
         (self.tint.with_opacity(opacity), opacity)
     }
+
+    /// Whether `ink` reads on this material at `opacity` over `backdrop`, in
+    /// every state the material is drawn in.
+    ///
+    /// `solid` and `opacity` are what [`Translucent::resolve`] was given and
+    /// what it returned, so the answer is for the fill that is drawn.
+    fn carries(
+        &self,
+        ink: Color,
+        solid: bool,
+        opacity: Opacity,
+        backdrop: Backdrop,
+        accent: Color,
+    ) -> bool {
+        let behind = if solid {
+            Backdrop::solid(self.fallback)
+        } else {
+            backdrop
+        };
+        let surface = Surface {
+            tint: self.tint,
+            inks: &[ink],
+            states: self.states,
+            accent,
+        };
+        surface.worst_ratio(opacity, behind) >= MIN_TEXT_CONTRAST
+    }
+
+    /// This material with one more ink for its tint to carry.
+    fn carrying(mut self, ink: Color) -> Self {
+        self.inks.push(ink);
+        self
+    }
 }
 
 // endregion: --- Translucent
@@ -582,15 +715,20 @@ mod tests {
         );
         for (tokens, behind) in [(&over_dark, dark), (&over_light, light)] {
             let shown = tokens.ambient.background.over(behind.darkest);
-            for ink in [tokens.colors.ink_glass, tokens.colors.ink_glass_2] {
+            for ink in [tokens.text.glass, tokens.text.glass_2] {
                 assert!(ink.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
             }
-            // The inks are the designed ones over any backdrop.
+            // The palette keeps the designed inks over any backdrop.
             assert_eq!(
                 tokens.colors.ink_glass_2,
                 Tokens::default().colors.ink_glass_2
             );
         }
+        // Over the light backdrop the designed glass inks read, so the text
+        // keeps them. Over the dark one it takes the darkest ink.
+        assert_eq!(over_light.text.glass, tokens.colors.ink_glass);
+        assert_eq!(over_light.text.glass_2, tokens.colors.ink_glass_2);
+        assert_eq!(over_dark.text.glass_2, tokens.colors.ink);
 
         Ok(())
     }
@@ -642,17 +780,22 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_tokens_translucents_frost_keeps_the_danger_ink_readable_over_black() -> Result<()>
-    {
+    fn test_theme_tokens_for_failure_raises_frost_until_the_danger_ink_reads() -> Result<()> {
         // -- Setup & Fixtures
         let tokens = Tokens::default();
 
         // -- Exec
-        let frost = tokens.frost.background.over(Color::black());
+        let failure = tokens.for_failure();
 
         // -- Check
-        // The OSD pill writes a failure on frost in danger ink.
-        assert!(tokens.colors.danger.contrast_ratio(frost) >= MIN_TEXT_CONTRAST);
+        // The OSD pill writes a failure on frost in danger ink. Red has no
+        // darker ink to fall back to, so that pill's frost rises instead.
+        assert!(failure.frost.background.alpha > tokens.frost.background.alpha);
+        for behind in [Color::black(), Color::white()] {
+            let frost = failure.frost.background.over(behind);
+            assert!(tokens.colors.danger.contrast_ratio(frost) >= MIN_TEXT_CONTRAST);
+            assert!(tokens.colors.ink.contrast_ratio(frost) >= MIN_TEXT_CONTRAST);
+        }
 
         Ok(())
     }
@@ -762,7 +905,8 @@ mod tests {
 
         // -- Check
         assert_eq!(tokens.droplet.shape, Shape::Pill);
-        assert_eq!(tokens.ambient.text, Color::from_rgb(0x4B, 0x50, 0x52));
+        assert_eq!(tokens.colors.ink_glass, Color::from_rgb(0x4B, 0x50, 0x52));
+        assert_eq!(tokens.ambient.text, tokens.text.glass);
         assert_eq!(tokens.frost.text, Color::from_rgb(0x2E, 0x34, 0x36));
         assert_eq!(tokens.paper.border, Some(Color::new(0, 0, 0, 20)));
         assert_eq!(
@@ -775,15 +919,16 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_tokens_default_raises_translucent_tints_until_their_inks_read() -> Result<()> {
+    fn test_theme_tokens_default_raises_translucent_tints_until_the_darkest_ink_reads() -> Result<()>
+    {
         // -- Exec
         let tokens = Tokens::default();
 
         // -- Check
-        // The tints keep their colours and only gain opacity: glass for
-        // #6E7274, frost for #656769, both over a black backdrop.
-        assert_eq!(tokens.opacity.glass.percent(), 99);
-        assert_eq!(tokens.opacity.frost.percent(), 93);
+        // The tints keep their colours and only gain opacity, and only as
+        // far as the darkest ink, #2E3436, needs over a black backdrop.
+        assert_eq!(tokens.opacity.glass.percent(), 62);
+        assert_eq!(tokens.opacity.frost.percent(), 63);
         let tint = |color: Color| Color {
             alpha: 255,
             ..color
@@ -796,20 +941,44 @@ mod tests {
             tint(tokens.frost.background),
             Color::from_rgb(0xF2, 0xF7, 0xFC)
         );
+        // Nothing is known about the backdrop, so every text role takes the
+        // darkest ink, which reads over black and over white.
+        let ink = tokens.colors.ink;
+        assert_eq!(tokens.text.glass, ink);
+        assert_eq!(tokens.text.glass_2, ink);
+        assert_eq!(tokens.text.frost_2, ink);
         for (fill, inks) in [
             (
                 tokens.ambient.background,
-                [tokens.colors.ink_glass, tokens.colors.ink_glass_2],
+                [tokens.text.glass, tokens.text.glass_2],
             ),
-            (
-                tokens.frost.background,
-                [tokens.colors.ink, tokens.colors.ink_2],
-            ),
+            (tokens.frost.background, [ink, tokens.text.frost_2]),
         ] {
             for ink in inks {
-                assert!(ink.contrast_ratio(fill.over(Color::black())) >= MIN_TEXT_CONTRAST);
+                for behind in [Color::black(), Color::white()] {
+                    assert!(ink.contrast_ratio(fill.over(behind)) >= MIN_TEXT_CONTRAST);
+                }
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_tokens_over_white_backdrop_keeps_the_designed_inks() -> Result<()> {
+        // -- Setup & Fixtures
+        let white = Backdrop::solid(Color::white());
+
+        // -- Exec
+        let tokens = Tokens::default().over(white);
+
+        // -- Check
+        // Over white every designed ink reads at the floors, so no text
+        // falls back.
+        assert_eq!(tokens.text.glass, tokens.colors.ink_glass);
+        assert_eq!(tokens.text.glass_2, tokens.colors.ink_glass_2);
+        assert_eq!(tokens.text.frost_2, tokens.colors.ink_2);
+        assert_eq!(tokens.utility.text, tokens.colors.ink_glass);
 
         Ok(())
     }
@@ -861,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn test_theme_tokens_set_preferences_reduced_transparency_lifts_the_solid_fallback()
+    fn test_theme_tokens_set_preferences_reduced_transparency_draws_the_solid_fallbacks()
     -> Result<()> {
         // -- Setup & Fixtures
         let mut tokens = Tokens::default();
@@ -873,15 +1042,17 @@ mod tests {
         });
 
         // -- Check
-        // Solid frost already reads, so it is the plain fallback. Solid
-        // glass reads #6E7274 at only 4.18:1, so its tint lifts it.
+        // The darkest ink reads on both solid fallbacks, so each is drawn
+        // plain. Solid glass reads #6E7274 at only 4.18:1, so secondary text
+        // on it takes the primary glass ink.
         assert_eq!(tokens.frost.background, tokens.fallbacks.frost);
-        assert_eq!(tokens.ambient.background.alpha, 255);
-        assert_ne!(tokens.ambient.background, tokens.fallbacks.glass);
+        assert_eq!(tokens.ambient.background, tokens.fallbacks.glass);
+        assert_eq!(tokens.text.glass, tokens.colors.ink_glass);
+        assert_eq!(tokens.text.glass_2, tokens.colors.ink_glass);
         assert!(
             tokens
-                .colors
-                .ink_glass_2
+                .text
+                .glass_2
                 .contrast_ratio(tokens.ambient.background)
                 >= MIN_TEXT_CONTRAST
         );
@@ -924,7 +1095,7 @@ mod tests {
         assert!(tokens.opacity.glass < default.opacity.glass);
         assert!(tokens.opacity.frost < default.opacity.frost);
         let shown = tokens.ambient.background.over(meniscus.contrast.darkest);
-        assert!(tokens.colors.ink_glass_2.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
+        assert!(tokens.text.glass_2.contrast_ratio(shown) >= MIN_TEXT_CONTRAST);
 
         Ok(())
     }

@@ -2,8 +2,10 @@
 //!
 //! Section 8 of the design language sets the rule: text on a translucent
 //! surface reaches 4.5:1 against the *worst* backdrop under it, and where it
-//! does not, the surface's tint opacity rises until it does. rshell keeps the
-//! designed inks and only ever raises the tint.
+//! does not, the surface's tint opacity rises until it does. rshell raises a
+//! tint only until the darkest ink reads on it, and gives lighter text a
+//! darker ink where it would not read (section 7.1, see `TextInks` in
+//! `tokens`).
 //!
 //! A [`Backdrop`] bounds every colour behind a surface channel by channel:
 //! each of its red, green, and blue lies between `darkest`'s and

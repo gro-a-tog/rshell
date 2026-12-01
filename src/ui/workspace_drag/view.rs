@@ -367,6 +367,7 @@ impl ShellApp {
         let generation = self.workspace_drag.generation;
         self.workspace_drag.set_rectangles(rectangles);
         let addresses = self.workspace_drag.capture_addresses();
+        let display = self.display_socket.clone();
         cx.notify();
         // Each capture worker stops after the first frame, and all workers
         // stop when the drag ends.
@@ -384,10 +385,11 @@ impl ShellApp {
                     );
                     continue;
                 };
-                match CaptureController::start(CaptureOptions {
+                let options = CaptureOptions {
                     target_address: Some(window),
                     ..Default::default()
-                }) {
+                };
+                match CaptureController::start(options, display.clone()) {
                     Ok((controller, frames, statuses)) => {
                         pending.push((address, controller, frames, statuses));
                     }
@@ -1090,10 +1092,10 @@ mod tests {
 
         // -- Exec & Check
         // Card labels use `ink`, and the titles of uncaptured windows
-        // `secondary`. Both are the designed inks, and the backing rises to
-        // meet them.
+        // `secondary`. The backing rises until the darkest ink reads, and
+        // the secondary text takes that ink where its own would not read.
         let inks = [ink, secondary].map(materials::to_color);
-        assert_eq!(inks, [tokens.colors.ink, tokens.colors.ink_2]);
+        assert_eq!(inks, [tokens.colors.ink, tokens.text.frost_2]);
         // A black wallpaper is the darkest backdrop the strip can cover.
         for ink in inks {
             let thin = ink.contrast_ratio(over_black(pane_fill(&tokens)));

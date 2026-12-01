@@ -81,9 +81,11 @@ popover = { open = 400 }
 
 ## How contrast raises the tint
 
-Text keeps its designed colour: `#4B5052` and `#6E7274` on glass, `#2E3436` and `#656769` on frost. Each translucent surface starts at its opacity floor and rises one percent at a time until every ink on it reaches 4.5:1 over the darkest and the lightest colour that can be behind it. Controls are checked resting, hovered, focused, and pressed. With the built-in tokens and the assumed backdrop of black to white, glass rises from 52% to 99% and frost from 54% to 93%. Over wallpaper that rshell has measured, the tint can stop lower, as the next section describes.
+Each translucent surface starts at its opacity floor and rises one percent at a time until the darkest ink, `colors.ink` (`#2E3436`), reaches 4.5:1 on it over the darkest and the lightest colour that can be behind it. Controls are checked resting, hovered, focused, and pressed. With the built-in tokens and the assumed backdrop of black to white, glass rises from 52% to 62% and frost from 54% to 63%. Over wallpaper that rshell has measured, the tint can stop lower, as the next section describes.
 
-With reduced transparency or high contrast on, each surface is its solid fallback instead. If an ink does not read on that fill, the surface's tint is laid over it until the ink reads. Solid glass `#ECEEF2` gets this treatment, because `#6E7274` reads on it at only 4.18:1.
+Text keeps its designed ink where that ink reads at 4.5:1 on the surface: `#4B5052` and `#6E7274` on glass, `#656769` for secondary text on frost. Where it does not, primary text takes `colors.ink`, and secondary text takes its surface's primary ink. So over a dark or unknown backdrop every line of text on the bar and on a panel is `#2E3436`, and over a white one each keeps its own ink. Two things do not fall back. A failure written in the danger ink, such as the OSD pill's, gets frost raised until the red reads on it. A small accent mark on a control, such as the dock's running dot, keeps the accent where it stands out at 3:1 and takes `colors.ink` where it does not.
+
+With reduced transparency or high contrast on, each surface is its solid fallback instead. The darkest ink reads on both solid fills. On solid glass `#ECEEF2`, `#6E7274` reads at only 4.18:1, so secondary text there takes `#4B5052`.
 
 A tooltip is dark frost, `#2E3436` at 90%, with white text, `colors.ink_inverse`. Light text is hardest to read over a light backdrop, and the same rule covers it: at 90% it reads at 9.3:1 over white and 13.6:1 over black, so the built-in tint never rises. With reduced transparency or high contrast on, the tint itself is the solid fill.
 
@@ -103,14 +105,15 @@ rshell also assumes `darkest` to `lightest` when it cannot know what is behind a
 
 rshell reads where the compositor has settled its windows after every compositor event. A window that moves sends no event, so rshell also reads every 250 ms, but only while the wallpaper behind some mapped surface asks for other tints than the assumed backdrop. It fades between the two backdrops over `motion.medium`, or over `motion.reduced` under reduced motion. The tint can lag while the compositor animates a window across a surface, or for up to 250 ms plus the fade after a window moves.
 
-Glass thins only over light wallpaper, because `#6E7274` reads at only about 4.65:1 on the opaque glass tint. Frost's inks have more room. With Hyprland's default blur, the bar and a panel measure:
+The tint only has to carry the darkest ink, so it stays near its floor over most wallpapers. With Hyprland's default blur, the bar and a panel come to:
 
-| Wallpaper behind the surface | Glass | Frost |
-|---|---|---|
-| Dark, `#060A18` to `#181D2C` | 99% | 93% |
-| Mid tone, teal `#1F6F8B` | 98% | 90% |
-| Pale, `#F2F1EB` to `#FFFFFA` | 85% | 54%, its floor |
-| White | 52%, its floor | 54%, its floor |
+| Wallpaper behind the surface | Glass | Frost | Text |
+|---|---|---|---|
+| Unknown, black to white | 62% | 63% | all `#2E3436` |
+| Dark, `#060A18` to `#181D2C` | 61% | 61% | all `#2E3436` |
+| Mid tone, teal `#1F6F8B` | 52%, its floor | 54%, its floor | all `#2E3436` |
+| Pale, `#F2F1EB` to `#FFFFFA` | 52%, its floor | 54%, its floor | glass text `#4B5052`, frost secondary `#656769` |
+| White | 52%, its floor | 54%, its floor | every designed ink |
 
 The bar is within the blur's reach of every panel that opens under it: the system menu, Settings, toasts, the OSD pill, and bar tooltips. With a live blur those panels therefore keep the assumed backdrop. They are measured with `decoration:blur:xray` on or with blur off.
 

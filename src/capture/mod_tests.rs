@@ -176,6 +176,55 @@ fn test_capture_stop_does_not_stall() -> Result<()> {
 }
 
 #[test]
+fn test_capture_start_without_a_display_reports_no_compositor() -> Result<()> {
+    // -- Exec
+    // A shell built for a test has no display to hand over.
+    let (_controller, _frames, statuses) =
+        CaptureController::start(CaptureOptions::default(), None)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut failure = None;
+    while failure.is_none() && Instant::now() < deadline {
+        if let Ok(CaptureStatus::Error(reason)) = statuses.recv_timeout(Duration::from_millis(50)) {
+            failure = Some(reason.to_string());
+        }
+    }
+
+    // -- Check
+    assert_eq!(
+        failure.as_deref(),
+        Some("failed to connect to the Wayland compositor: Could not find wayland compositor")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_capture_start_connects_to_the_display_it_is_handed() -> Result<()> {
+    // -- Setup & Fixtures
+    let decoy = crate::services::display_socket::Decoy::new("capture")?;
+
+    // -- Exec
+    let (_controller, _frames, statuses) =
+        CaptureController::start(CaptureOptions::default(), Some(decoy.socket.clone()))?;
+    // The decoy closes the connection, so the worker cannot go on.
+    let connected = decoy.connected_within(Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut failed = false;
+    while !failed && Instant::now() < deadline {
+        failed = matches!(
+            statuses.recv_timeout(Duration::from_millis(50)),
+            Ok(CaptureStatus::Error(_))
+        );
+    }
+
+    // -- Check
+    assert!(connected, "Should connect to the display it was handed");
+    assert!(failed, "Should report that the display went away");
+
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a mapped Hyprland window and its address"]
 #[expect(
     clippy::disallowed_macros,
@@ -188,12 +237,18 @@ fn test_capture_start_mapped_window_produces_live_frame() -> Result<()> {
         return Ok(());
     };
     let address = u64::from_str_radix(address.trim_start_matches("0x"), 16)?;
+    // A live test: whoever names the window runs it beside that window's
+    // compositor, so the display comes from the environment.
+    let display = crate::services::display_socket::DisplaySocket::from_env();
 
     // -- Exec
-    let (_controller, frames, statuses) = CaptureController::start(CaptureOptions {
-        target_address: Some(address),
-        ..Default::default()
-    })?;
+    let (_controller, frames, statuses) = CaptureController::start(
+        CaptureOptions {
+            target_address: Some(address),
+            ..Default::default()
+        },
+        display,
+    )?;
 
     // -- Check
     let frame = frames.recv_timeout(Duration::from_secs(8)).map_err(|err| {

@@ -53,8 +53,8 @@ impl ShellApp {
                 "Clipboard history",
                 Availability::Ready,
                 format!(
-                    "{} entries; stored only in memory",
-                    self.clipboard_history.len()
+                    "{}; stored only in memory",
+                    crate::ui::clipboard::entry_count(self.clipboard_history.len())
                 ),
             ),
             crate::services::clipboard_history::ClipboardStatus::Unavailable(reason) => {

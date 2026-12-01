@@ -6,15 +6,21 @@
 //!
 //! One rshell serves the socket at a time. A shell that starts while another
 //! one answers on the socket leaves it alone and binds it once the other has
-//! exited: see [`CommandServer::bind_when_free`].
+//! exited: see [`CommandServer::bind_when_free`]. Shells that start at the
+//! same moment take turns at the socket through a lock file beside it: see
+//! [`lock_for_bind`].
 
 use log::{info, warn};
+use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 pub type DispatchRequest = (String, std::sync::mpsc::Sender<String>);
@@ -157,16 +163,102 @@ fn is_served(path: &Path) -> io::Result<bool> {
     ))
 }
 
+/// Takes the lock a server holds from its look at the socket at `path` until
+/// it has bound it, or returns `None` while another server holds the lock.
+/// Closing the returned file gives the lock up.
+///
+/// Whether a server answers on the socket, and binding it, are two steps.
+/// Without the lock, two servers that start together both find the socket
+/// free. Then one fails with `EADDRINUSE`, or each removes a stale socket
+/// file and binds, and the first serves a socket whose file is gone.
+///
+/// The lock is an advisory `flock` on a file beside the socket, named after
+/// it with `.lock` at the end, as libwayland names the lock of a display
+/// socket. `flock` belongs to the open file, so it also keeps two threads of
+/// one process apart, which a `fcntl` lock does not. The attempt never blocks:
+/// a server that finds the lock taken waits as it does for a socket that is
+/// taken, and so never hangs on a holder that has stopped.
+///
+/// The file stays when the server exits. Were it removed, a server that had
+/// opened it and one that created it anew would each lock a file of that
+/// name.
+///
+/// # Errors
+///
+/// Fails when the file cannot be opened or created, or the lock cannot be
+/// asked for.
+fn lock_for_bind(path: &Path) -> io::Result<Option<OwnedFd>> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let file = open(
+        Path::new(&lock_path),
+        OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(file)),
+        Err(Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The file of a bound socket: its path, and the device and inode that tell
+/// whether the path still leads to that socket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SocketFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl SocketFile {
+    /// The file at `path`, which a socket was just bound to.
+    fn new(path: PathBuf) -> io::Result<Self> {
+        let meta = std::fs::symlink_metadata(&path)?;
+        Ok(Self {
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    /// Removes the file, unless a different file has replaced it at its path.
+    fn remove(&self) {
+        if let Ok(meta) = std::fs::symlink_metadata(&self.path)
+            && meta.dev() == self.dev
+            && meta.ino() == self.ino
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The socket file of the server that [`CommandServer::bind_when_free`]
+/// bound, while that server lives. [`remove_served_socket`] reads it.
+static SERVED: Mutex<Option<SocketFile>> = Mutex::new(None);
+
+fn served() -> MutexGuard<'static, Option<SocketFile>> {
+    SERVED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes the socket file of the server that
+/// [`CommandServer::bind_when_free`] bound, if that server still lives.
+///
+/// A server removes its socket file when it is dropped. This is for an exit
+/// that drops nothing: rshell ends at once when it loses its display. The
+/// next shell replaces a stale socket file at once, so a file that cannot be
+/// removed is left without a report. A shell that only waits for the socket
+/// bound none, and removes none.
+pub fn remove_served_socket() {
+    if let Some(socket) = served().take() {
+        socket.remove();
+    }
+}
+
 /// A command server that listens on a Unix socket.
 pub struct CommandServer {
     listener: UnixListener,
-    socket_path: PathBuf,
-
-    #[cfg(unix)]
-    socket_dev: u64,
-
-    #[cfg(unix)]
-    socket_ino: u64,
+    socket: SocketFile,
 }
 
 impl CommandServer {
@@ -187,13 +279,24 @@ impl CommandServer {
     /// Fails when the first attempt cannot bind the socket for another
     /// reason, such as a runtime directory that other users can enter.
     /// Waiting for the socket is not an error, and neither is an attempt that
-    /// fails during the wait: it is logged and made again.
+    /// finds the address in use or that fails during the wait: it is logged
+    /// and made again.
     pub fn bind_when_free(shutdown: &Receiver<()>) -> crate::Result<Option<Self>> {
         let path = socket_path();
-        retry_bind(
+        let server = retry_bind(
             || Self::try_bind_at(path.clone()),
             |timeout| shutdown_requested(shutdown, timeout),
-        )
+        )?;
+        if let Some(server) = &server {
+            server.record_served();
+        }
+        Ok(server)
+    }
+
+    /// Records this server's socket file for [`remove_served_socket`], until
+    /// the server is dropped.
+    fn record_served(&self) {
+        *served() = Some(self.socket.clone());
     }
 
     /// Binds a server at `path`. Fails with `AddrInUse` when another server
@@ -206,10 +309,13 @@ impl CommandServer {
     }
 
     /// Binds a server at `path`, or returns `None` when another server
-    /// answers on the socket there.
+    /// answers on the socket there, or is at this moment finding out whether
+    /// to bind it.
     ///
     /// A socket file that nothing listens on is stale, because the shell
-    /// that bound it is gone. The new server replaces it at once.
+    /// that bound it is gone. The new server replaces it at once. It holds
+    /// the lock of [`lock_for_bind`] from the look at the socket until it
+    /// has bound it, so that no other server replaces what it bound.
     fn try_bind_at(path: PathBuf) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
             if !parent.exists() {
@@ -231,7 +337,6 @@ impl CommandServer {
                         "runtime directory has overly permissive permissions",
                     ));
                 }
-                use std::os::unix::fs::MetadataExt;
                 if meta.uid() != uid {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -240,6 +345,9 @@ impl CommandServer {
                 }
             }
         }
+        let Some(_lock) = lock_for_bind(&path)? else {
+            return Ok(None);
+        };
         if path.exists() {
             if is_served(&path)? {
                 return Ok(None);
@@ -253,19 +361,9 @@ impl CommandServer {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         listener.set_nonblocking(true)?;
-        #[cfg(unix)]
-        let (dev, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            let meta = std::fs::symlink_metadata(&path)?;
-            (meta.dev(), meta.ino())
-        };
         Ok(Some(Self {
             listener,
-            socket_path: path,
-            #[cfg(unix)]
-            socket_dev: dev,
-            #[cfg(unix)]
-            socket_ino: ino,
+            socket: SocketFile::new(path)?,
         }))
     }
 
@@ -361,35 +459,40 @@ impl CommandServer {
 /// It logs the wait once, and logs once more when the wait ends with a
 /// server.
 ///
-/// An error of the first `bind` ends the loop. An error of a later one does
-/// not, because it can pass: two shells that waited for one socket both bind
-/// it when it is free, and one of them fails. The loop logs the first error
-/// of a row, waits as it does for another server, and calls `bind` again.
+/// An error of the first `bind` ends the loop, unless it says that the
+/// address is in use. That one means that something bound the socket after
+/// `bind` looked at it, such as an rshell that takes no lock, so the socket
+/// is taken like any other. An error of a later `bind` does not end the loop
+/// either, because it can pass. The loop logs the first error of a row,
+/// waits as it does for another server, and calls `bind` again.
 fn retry_bind(
     mut bind: impl FnMut() -> io::Result<Option<CommandServer>>,
     mut wait: impl FnMut(Duration) -> bool,
 ) -> crate::Result<Option<CommandServer>> {
-    let mut waited = false;
+    let mut first = true;
+    let mut found_owner = false;
     let mut failing = false;
     loop {
         match bind() {
             Ok(Some(server)) => {
-                if waited {
+                if !first {
                     info!("rshell now owns the command socket and answers commands");
                 }
                 return Ok(Some(server));
             }
             Ok(None) => {
                 failing = false;
-                if !waited {
-                    waited = true;
+                if !found_owner {
+                    found_owner = true;
                     info!(
                         "another rshell owns the command socket and answers commands; \
                          this one takes over when it exits"
                     );
                 }
             }
-            Err(error) if !waited => return Err(error.into()),
+            Err(error) if first && error.kind() != io::ErrorKind::AddrInUse => {
+                return Err(error.into());
+            }
             Err(error) => {
                 if !failing {
                     failing = true;
@@ -397,6 +500,7 @@ fn retry_bind(
                 }
             }
         }
+        first = false;
         if wait(BIND_RETRY_INTERVAL) {
             return Ok(None);
         }
@@ -544,20 +648,10 @@ impl AcceptRetry {
 
 impl Drop for CommandServer {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = std::fs::symlink_metadata(&self.socket_path)
-                && meta.dev() == self.socket_dev
-                && meta.ino() == self.socket_ino
-            {
-                let _ = std::fs::remove_file(&self.socket_path);
-            }
-            // Otherwise, a different file replaced it; leave it alone.
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = cleanup_socket(&self.socket_path);
+        self.socket.remove();
+        let mut served = served();
+        if served.as_ref() == Some(&self.socket) {
+            *served = None;
         }
     }
 }
@@ -586,7 +680,9 @@ mod tests {
     use crate::services::test_log;
     use std::collections::VecDeque;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Sender};
+    use std::sync::{Arc, Barrier};
     use std::thread;
 
     #[test]
@@ -748,7 +844,7 @@ mod tests {
         // After drop, socket should be removed
         assert!(!sock.exists());
 
-        let _ = std::fs::remove_dir(&tmp_dir);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
 
         Ok(())
     }
@@ -1237,6 +1333,155 @@ mod tests {
     }
 
     #[test]
+    fn test_services_command_server_retry_bind_first_address_in_use_waits_and_then_binds()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("first-in-use")?;
+        let sock = dir.join("rshell.sock");
+        // A file that is no socket holds the path. Nothing answers there and
+        // a server leaves the file alone, so its first bind fails with
+        // EADDRINUSE, as it does when something binds the path after the
+        // server looked at it.
+        std::fs::write(&sock, b"")?;
+        let mut waits = 0;
+
+        // -- Exec
+        let (bound, logged) = test_log::logged_during(|| {
+            retry_bind(
+                || CommandServer::try_bind_at(sock.clone()),
+                |_| {
+                    waits += 1;
+                    // The path is free before the second bind, so a second
+                    // wait is one too many.
+                    waits > 1 || std::fs::remove_file(&sock).is_err()
+                },
+            )
+        });
+        let server = bound?.ok_or("Should bind once the address is free")?;
+
+        // -- Check
+        assert_eq!(waits, 1, "Should wait once for the address");
+        let [warning] = logged.as_slice() else {
+            return Err(format!("Should log the address in use once: {logged:?}").into());
+        };
+        assert_eq!(warning.level, log::Level::Warn);
+        assert_eq!(
+            warning.text,
+            "the command socket cannot be bound, retrying: Address already in use (os error 98)"
+        );
+        let (shutdown, thread) = serve_as(server, "late")?;
+        assert_eq!(ask(&sock)?, "late");
+
+        stop(&shutdown, thread)?;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_retry_bind_two_servers_at_once_one_binds_and_one_waits()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        const ROUNDS: usize = 400;
+        let dir = private_dir("at-once")?;
+        let sock = dir.join("rshell.sock");
+
+        // -- Exec & Check
+        for round in 0..ROUNDS {
+            // Every other round starts with the socket file of a shell that
+            // was killed, which a server removes before it binds. The rounds
+            // between start with no socket file.
+            let stale = round % 2 == 0;
+            if stale {
+                drop(UnixListener::bind(&sock)?);
+            }
+            let outcome = start_two_at_once(&sock)?;
+            assert_eq!(
+                outcome,
+                AtOnce {
+                    bound: 1,
+                    waiting: 1,
+                    path_leads_to_a_bound_socket: true,
+                },
+                "round {round}, stale socket file: {stale}"
+            );
+            assert!(!sock.exists(), "Should remove the socket with its server");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_remove_served_socket_removes_only_the_served_socket()
+    -> Result<()> {
+        // -- Setup & Fixtures
+        // Only this test touches the record of the served socket.
+        let dir = private_dir("served")?;
+        let sock = dir.join("rshell.sock");
+
+        // -- Exec
+        // The shell serves a socket and exits without dropping the server.
+        let server = CommandServer::bind_at(sock.clone())?;
+        server.record_served();
+        remove_served_socket();
+        let removed = !sock.exists();
+        let forgotten = served().is_none();
+        drop(server);
+        // A server that was dropped is forgotten, so the socket that another
+        // server bound at the same path afterwards stays.
+        let first = CommandServer::bind_at(sock.clone())?;
+        first.record_served();
+        drop(first);
+        let other = CommandServer::bind_at(sock.clone())?;
+        remove_served_socket();
+        let kept = sock.exists();
+
+        // -- Check
+        assert!(removed, "Should remove the served socket's file");
+        assert!(forgotten, "Should forget the socket it removed");
+        assert!(kept, "Should leave another server's socket alone");
+
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_services_command_server_lock_for_bind_one_holder_at_a_time() -> Result<()> {
+        // -- Setup & Fixtures
+        let dir = private_dir("lock")?;
+        let sock = dir.join("rshell.sock");
+
+        // -- Exec
+        let held = lock_for_bind(&sock)?.ok_or("Should take a lock nobody holds")?;
+        let second = lock_for_bind(&sock)?;
+        // A server that finds the lock taken leaves the socket alone.
+        let bound_meanwhile = CommandServer::try_bind_at(sock.clone())?;
+        let socket_meanwhile = sock.exists();
+        drop(held);
+        let third = lock_for_bind(&sock)?;
+
+        // -- Check
+        assert!(second.is_none(), "Should not take a lock that is held");
+        assert!(
+            bound_meanwhile.is_none(),
+            "Should not bind without the lock"
+        );
+        assert!(!socket_meanwhile, "Should not create the socket");
+        assert!(third.is_some(), "Should take the lock once it is given up");
+        let lock_file = std::fs::symlink_metadata(dir.join("rshell.sock.lock"))?;
+        assert!(lock_file.is_file());
+        assert_eq!(lock_file.permissions().mode() & 0o077, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_services_command_server_try_bind_at_leaves_a_server_with_a_full_queue_alone()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1323,6 +1568,84 @@ mod tests {
                 outcome,
             })
         }
+    }
+
+    /// How two servers that started at the same moment on one path ended.
+    #[derive(Debug, Eq, PartialEq)]
+    struct AtOnce {
+        /// How many bound the socket.
+        bound: usize,
+
+        /// How many found the socket taken, and were still waiting for it
+        /// when the other one had bound it.
+        waiting: usize,
+
+        /// Whether the path led to the socket of a server that bound it. A
+        /// server whose socket file another one removed serves a socket that
+        /// no client can reach.
+        path_leads_to_a_bound_socket: bool,
+    }
+
+    /// Starts two servers on `path` from two threads at the same moment, as
+    /// two shells that start together do, and returns how they ended. The
+    /// servers are dropped before it returns.
+    ///
+    /// A server that waits tries again at once, until one of the two has
+    /// bound the socket. Both can wait at first: a stale socket answers for a
+    /// moment, and the lock is held for a moment, when a `fork` of another
+    /// test copied the file while it was open.
+    fn start_two_at_once(path: &Path) -> Result<AtOnce> {
+        // More tries than a copied file can outlast, and few enough to end a
+        // round in which neither server ever binds.
+        const TRIES: u32 = 100_000;
+        let start = Arc::new(Barrier::new(2));
+        let one_bound = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let start = Arc::clone(&start);
+            let one_bound = Arc::clone(&one_bound);
+            let path = path.to_owned();
+            threads.push(thread::Builder::new().spawn(move || {
+                let mut waits = 0;
+                start.wait();
+                let bound = retry_bind(
+                    || CommandServer::try_bind_at(path.clone()),
+                    |_| {
+                        waits += 1;
+                        thread::yield_now();
+                        one_bound.load(Ordering::Acquire) || waits >= TRIES
+                    },
+                );
+                if matches!(bound, Ok(Some(_))) {
+                    one_bound.store(true, Ordering::Release);
+                }
+                bound
+            })?);
+        }
+        let mut outcome = AtOnce {
+            bound: 0,
+            waiting: 0,
+            path_leads_to_a_bound_socket: false,
+        };
+        let mut servers = Vec::new();
+        for thread in threads {
+            let bound = thread
+                .join()
+                .map_err(|_| "Should join the server's thread")?;
+            match bound? {
+                Some(server) => {
+                    outcome.bound += 1;
+                    servers.push(server);
+                }
+                None => outcome.waiting += 1,
+            }
+        }
+        if let Ok(at_path) = std::fs::symlink_metadata(path) {
+            outcome.path_leads_to_a_bound_socket = servers.iter().any(|server| {
+                (server.socket.dev, server.socket.ino) == (at_path.dev(), at_path.ino())
+            });
+        }
+        Ok(outcome)
     }
 
     /// A new directory for one test's socket, which only this user can enter.

@@ -39,6 +39,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use super::{CaptureOptions, CapturePixelFormat, CaptureRoute, CaptureStatus, CapturedFrame};
+use crate::services::display_socket::{self, DisplaySocket};
 use crate::{Error, Result};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -587,13 +588,14 @@ impl CaptureState {
 
 pub(crate) fn run(
     options: CaptureOptions,
+    display: Option<&DisplaySocket>,
     frames: SyncSender<CapturedFrame>,
     statuses: Sender<CaptureStatus>,
     visible: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let _ = statuses.send(CaptureStatus::Starting);
-    let connection = Connection::connect_to_env()
+    let connection = display_socket::connect_to(display)
         .map_err(|error| format!("failed to connect to the Wayland compositor: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<CaptureState>(&connection)
         .map_err(|error| format!("failed to initialize the Wayland registry: {error}"))?;

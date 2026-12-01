@@ -118,7 +118,7 @@ Keyboard:
 
 Each call creates a virtual device, sends its events, and removes the device, which takes about 0.6 s. The devices are a `zwlr_virtual_pointer_v1` and a `zwp_virtual_keyboard_v1`; Hyprland 0.57.1 advertises both managers, and `doctor` checks for them. To see everything the nested compositor advertises, run `$V run -- python3 -I .claude/skills/verify-rshell/bin/wayland-input globals`.
 
-`lose-display` kills the run's nested Hyprland, which takes rshell's display away, and prints rshell's exit status, the seconds from the loss to the exit, and the lines its log gained. It fails when rshell is still running after `--timeout` seconds, 5 by default. Only `cleanup` can follow it. `features/lost-display.md` has the recipe.
+`lose-display` kills the run's nested Hyprland, which takes rshell's display away, and prints rshell's exit status, the seconds from the loss to the exit, the lines its log gained, and whether its command socket file is gone. It fails when rshell is still running after `--timeout` seconds, 5 by default. Only `cleanup` can follow it. `features/lost-display.md` has the recipe.
 
 `contrast SHOT X0 Y0 X1 Y1` measures text against its backing in a region of the screenshot `SHOT`, up to but not including `X1,Y1`. Draw the region tightly around one piece of text on one backing. It prints the backing (the most common colour), the text (the pixel that contrasts most with the backing), and their WCAG 2 ratio. `--ink RRGGBB` adds the count of pixels that match a designed colour and the ratio the design intends. `--min RATIO` makes it fail below that ratio. It needs Pillow and says so when Pillow is missing.
 

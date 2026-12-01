@@ -43,9 +43,9 @@ usage: verify-rshell COMMAND [ARGS]
   lose-display [--timeout SECONDS]
                              Kill the nested Hyprland, which takes rshell's display away,
                              and report rshell's exit status, the seconds from the loss to
-                             the exit, and the lines its log gained. Fails when rshell is
-                             still running after SECONDS (5 by default). Only cleanup can
-                             follow it.
+                             the exit, the lines its log gained, and whether its command
+                             socket file is gone. Fails when rshell is still running after
+                             SECONDS (5 by default). Only cleanup can follow it.
   cleanup                    Stop every process this run started, delete its runtime and
                              scratch state, and keep its evidence and logs.
   list                       List runs under the evidence root and whether each is live.
@@ -663,22 +663,33 @@ running_run_pids() {
 }
 
 # What rshell did since the display was lost at $1, when its log had $2 lines:
-# its exit status and how long it took, or that it is still running after $3 s.
+# its exit status, how long it took, and what became of its command socket
+# file, or that it is still running after $3 s.
 exit_report() {
-    local lost=$1 lines=$2 timeout=$3 exit_file=$run_dir/logs/rshell.exit status time gained deadline
+    local lost=$1 lines=$2 timeout=$3 exit_file=$run_dir/logs/rshell.exit status time gained deadline socket
     deadline=$((SECONDS + timeout))
     until [ -s "$exit_file" ] || [ $SECONDS -ge $deadline ]; do
         sleep 0.02
     done
     gained=$(($(wc -l <"$run_dir/logs/rshell.log") - lines))
+    if [ "$gained" -eq 1 ]; then
+        gained="1 line"
+    else
+        gained="$gained lines"
+    fi
     if [ ! -s "$exit_file" ]; then
-        printf 'rshell is still running %s s after the loss; its log gained %s lines\n' "$timeout" "$gained"
+        printf 'rshell is still running %s s after the loss; its log gained %s\n' "$timeout" "$gained"
         return 1
     fi
     status=$(sed -n 's/^status=\([0-9]*\) .*/\1/p' "$exit_file")
     time=$(sed -n 's/.* time=//p' "$exit_file")
-    printf 'rshell exited with status %s, %s s after the loss; its log gained %s lines\n' \
-        "$status" "$(awk -v a="$lost" -v b="$time" 'BEGIN { printf "%.3f", b - a }')" "$gained"
+    if [ -e "$RSV_RUNTIME/rshell.sock" ]; then
+        socket="is left behind"
+    else
+        socket="is gone"
+    fi
+    printf 'rshell exited with status %s, %s s after the loss; its log gained %s, and its socket file %s\n' \
+        "$status" "$(awk -v a="$lost" -v b="$time" 'BEGIN { printf "%.3f", b - a }')" "$gained" "$socket"
 }
 
 lose_display() {
