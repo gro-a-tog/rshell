@@ -31,6 +31,7 @@ impl VolumeWorker {
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
     pub fn spawn_with(backend: crate::services::volume::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<VolumeCommand>();
         let (res_tx, result_rx) = mpsc::channel::<VolumeResult>();
@@ -284,6 +285,7 @@ mod tests {
             self.state().writes.clone()
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
         fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -315,6 +317,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
     fn recv_result(worker: &VolumeWorker) -> Result<VolumeResult> {
         Ok(worker
             .result_rx

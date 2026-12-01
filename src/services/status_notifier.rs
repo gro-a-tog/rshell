@@ -103,6 +103,7 @@ pub struct WatcherInterface {
 #[interface(name = "org.kde.StatusNotifierWatcher")]
 impl WatcherInterface {
     #[zbus(property)]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn registered_status_notifier_items(&self) -> Vec<String> {
         self.registry
             .lock()
@@ -123,6 +124,7 @@ impl WatcherInterface {
         0
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn register_status_notifier_item(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -156,12 +158,14 @@ fn parse_service_and_path(service: &str) -> (&str, &str) {
 }
 
 /// Read one StatusNotifierItem from the session bus.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 pub fn read_item(service: &str) -> Option<NotifierItem> {
     let conn = Connection::session().ok()?;
     read_item_with(&conn, service)
 }
 
 /// Read one StatusNotifierItem using an existing connection.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 pub fn read_item_with(conn: &Connection, service: &str) -> Option<NotifierItem> {
     let (bus_name, object_path) = parse_service_and_path(service);
     let proxy = zbus::blocking::Proxy::new(
@@ -270,6 +274,7 @@ impl StatusNotifier {
     /// When another program owns `bus_name`, the watcher waits for it: see
     /// [`Self::claim`]. It serves [`WATCHER_PATH`] from the start, so
     /// applications that register when the name changes owner reach it.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn register(bus_name: &str) -> zbus::Result<Self> {
         let conn = zbus::blocking::connection::Builder::session()?
             .method_timeout(std::time::Duration::from_millis(750))
@@ -296,6 +301,7 @@ impl StatusNotifier {
     /// app that registers during the scan may have connected after
     /// `ListNames`, or started again under the name the reply missed, so the
     /// scan keeps its item and leaves it to the next scan.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn scan_items(&self) {
         let Ok(proxy) = zbus::blocking::Proxy::new(
             &self.conn,
@@ -337,6 +343,7 @@ impl StatusNotifier {
     }
 
     /// Confirmed tray entries.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn items(&self) -> Vec<NotifierItem> {
         self.registry
             .lock()
@@ -352,6 +359,7 @@ impl StatusNotifier {
         bus_name::claim(&self.conn, &self.bus_name)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn menu(&self, identity: &TrayItemIdentity, parent: i32) -> Result<Vec<MenuItem>> {
         let item = self
             .registry
@@ -411,6 +419,7 @@ impl StatusNotifier {
             .collect())
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn choose_menu(&self, identity: &TrayItemIdentity, id: i32) -> Result<()> {
         let path = self
             .registry
@@ -445,6 +454,7 @@ pub struct MenuItem {
     pub checked: Option<bool>,
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn menu_proxy<'a>(
     conn: &Connection,
     identity: &'a TrayItemIdentity,
@@ -463,6 +473,7 @@ fn menu_proxy<'a>(
 /// Newer items publish `Activate()` without arguments. Older items publish
 /// `Activate(x, y)`. The call tries the new form first and falls back to the
 /// old form when the item rejects it.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 pub fn activate_item_with_identity(conn: &Connection, identity: &TrayItemIdentity) -> Result<()> {
     let proxy = zbus::blocking::Proxy::new(
         conn,
@@ -644,6 +655,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_menu_loads_and_dispatches_to_item() -> Result<()> {
         // -- Setup & Fixtures
         let name = format!("org.kde.StatusNotifierItem-{}-7", std::process::id());
@@ -678,6 +690,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_register_private_bus_watcher_finds_item() -> Result<()> {
         // -- Setup & Fixtures
         let item_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
@@ -765,6 +778,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_register_second_watcher_leaves_the_name_with_the_first()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -798,6 +812,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_register_waiting_watcher_takes_the_name_when_the_owner_exits()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -859,6 +874,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_register_takes_the_name_from_an_owner_that_allows_it()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -889,6 +905,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_register_custom_item_path_and_activates_on_private_bus()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -971,6 +988,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_scan_items_keeps_path_registration_during_scan() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -1032,6 +1050,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_status_notifier_scan_items_keeps_name_reowned_during_scan() -> Result<()> {
         // -- Setup & Fixtures
         let watcher_name = unique_watcher_name("name_reowned_during_scan");
@@ -1105,6 +1124,7 @@ mod dbus_tests {
     impl ScanHold {
         /// Register a [`HeldItem`] by object path, and wait until the tray
         /// shows it.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
         fn start(worker: &TrayWorker, watcher_name: &str) -> Result<Self> {
             let armed = Arc::new(AtomicBool::new(false));
             let (held_tx, held) = mpsc::channel();
@@ -1132,6 +1152,7 @@ mod dbus_tests {
         /// Wait until the next scan reads the app. That scan then stays
         /// between its `ListNames` and its registry update until
         /// [`Self::release`]. Returns when the hold began.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
         fn hold_next_scan(&self) -> Result<Instant> {
             self.armed.store(true, Ordering::SeqCst);
             self.held.recv_timeout(Duration::from_secs(5))?;
@@ -1157,6 +1178,7 @@ mod dbus_tests {
 
     /// Register the item that `app` serves at [`ITEM_PATH`] by its object
     /// path, so the watcher files it under the app's unique bus name.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn register_by_path(app: &zbus::blocking::Connection, watcher_name: &str) -> Result<()> {
         zbus::blocking::Proxy::new(
             app,
@@ -1170,6 +1192,7 @@ mod dbus_tests {
 
     /// Start an app that owns `name`, serves an item titled `title` at
     /// [`ITEM_PATH`], and registers it under that name.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn register_by_name(
         name: &str,
         title: &str,
@@ -1207,6 +1230,7 @@ mod dbus_tests {
     }
 
     /// Wait until the tray worker publishes items that include `identity`.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn wait_until_shown(worker: &TrayWorker, identity: &TrayItemIdentity) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -1224,6 +1248,7 @@ mod dbus_tests {
     }
 
     /// The unique name of the connection that owns `watcher_name`.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn name_owner(client: &zbus::blocking::Connection, watcher_name: &str) -> Result<String> {
         let bus = zbus::blocking::Proxy::new(
             client,
@@ -1303,6 +1328,7 @@ mod dbus_tests {
     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
     impl HeldItem {
         #[zbus(property)]
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
         fn id(&self) -> String {
             if self.armed.swap(false, Ordering::SeqCst) {
                 let _ = self.held.send(());

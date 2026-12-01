@@ -43,6 +43,7 @@ impl PopupBackdrop {
     /// let them through to what lies under them. The targets stay mapped
     /// either way: a compositor that unmaps a layer surface under the pointer
     /// moves the keyboard to a window, away from the popup.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     pub fn set_catching(&self, catching: bool) {
         // A helper that has stopped has no targets left to change.
         let _ = (&self.0).write_all(&[u8::from(catching)]);
@@ -65,6 +66,7 @@ struct Backdrop {
     dismiss: async_channel::Sender<()>,
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn run(
     display: &DisplaySocket,
     cancel: UnixStream,
@@ -149,6 +151,7 @@ where
     Ok(buffer)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub(super) fn run_with_control<State>(
     queue: &mut EventQueue<State>,
     state: &mut State,

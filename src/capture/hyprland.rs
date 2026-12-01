@@ -586,6 +586,7 @@ impl CaptureState {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub(crate) fn run(
     options: CaptureOptions,
     display: Option<&DisplaySocket>,
@@ -711,6 +712,7 @@ fn event_loop(state: &mut CaptureState, queue: &mut EventQueue<CaptureState>) ->
     result
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn event_loop_inner(state: &mut CaptureState, queue: &mut EventQueue<CaptureState>) -> Result<()> {
     loop {
         if state.stop.load(Ordering::Acquire) {

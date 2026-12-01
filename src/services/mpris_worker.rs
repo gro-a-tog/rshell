@@ -27,6 +27,7 @@ impl MediaWorker {
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     pub fn spawn_with(backend: crate::services::mpris::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<MediaCommand>();
         let (res_tx, result_rx) = mpsc::channel::<MediaResult>();

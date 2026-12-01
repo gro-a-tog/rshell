@@ -125,6 +125,7 @@ mod tests {
 
     /// The thread names written as string literals in the Rust files under
     /// `dir`, which belong in the table instead.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn literal_names(dir: &Path) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(dir)? {

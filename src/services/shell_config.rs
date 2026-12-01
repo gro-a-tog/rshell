@@ -280,6 +280,7 @@ pub fn config_path() -> PathBuf {
 }
 
 /// Load the configuration from a path. A missing file gives the defaults.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn load_from_path(path: &Path) -> crate::Result<ShellConfig> {
     if !path.exists() {
         return Ok(ShellConfig::default());
@@ -292,6 +293,7 @@ pub fn load_from_path(path: &Path) -> crate::Result<ShellConfig> {
 }
 
 /// Save the configuration to a path with an atomic write.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn save_to_path(config: &ShellConfig, path: &Path) -> crate::Result<()> {
     config.validate()?;
     if let Some(parent) = path.parent() {
@@ -341,6 +343,7 @@ impl ShellConfigRuntime {
     }
 
     /// Build the runtime with an explicit save path. Fixture tests use this.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     pub fn from_path(settings: ShellConfig, path: impl Into<PathBuf>) -> crate::Result<Self> {
         let path = path.into();
         let (work_tx, work_rx) = mpsc::channel::<(u64, ShellConfig)>();
@@ -454,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_apply_favorites_are_backward_compatible_and_editable_while_saving()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -520,6 +524,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_load_from_path_rejects_unknown_fields() -> Result<()> {
         // -- Setup & Fixtures
         let body = r#"{"appearance":{"reduced_transparency":true,"high_contrast":false,"power_saver":false,"reduced_motion":false},"shell":{"clock_format":"twentyfourhour","date_display":"short","dock_max_items":8,"show_keyboard_layout":true,"show_volume":true,"show_brightness":true,"show_battery":true,"show_media":true,"show_tray":true,"show_dock":true,"show_launcher":true},"extra":1}"#;
@@ -551,6 +556,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_save_to_path_and_load_round_trip() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("round-trip");
@@ -588,6 +594,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_load_from_path_missing_file_gives_defaults() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("missing");
@@ -603,6 +610,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_load_from_path_rejects_invalid_saved_config() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("invalid");
@@ -654,6 +662,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_apply_accepts_valid_update() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("runtime-valid");
@@ -685,6 +694,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_apply_keeps_last_accepted_config_on_failure() -> Result<()> {
         // -- Setup & Fixtures
         let dir = temp_path("runtime-failure");
@@ -790,6 +800,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_shell_config_apply_saves_appearance_knobs_and_loads_them_back() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("knobs");

@@ -10,6 +10,7 @@ use super::support::{
 use crate::ui::background::{wallpaper_overscan, wallpaper_size};
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 fn test_ui_background_show_wallpaper_result_failed_apply_keeps_shown_image(
     cx: &mut TestAppContext,
 ) {

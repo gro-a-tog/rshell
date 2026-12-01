@@ -186,6 +186,7 @@ impl Default for WallpaperSettings {
 
 impl WallpaperSettings {
     /// Validate the settings. Returns an error message if invalid.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     pub fn validate(&self) -> Result<()> {
         match self.mode {
             WallpaperMode::Static => {
@@ -241,6 +242,7 @@ pub fn settings_path() -> PathBuf {
 }
 
 /// Load settings from disk. Returns default on missing file.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn load_settings() -> WallpaperSettings {
     let path = settings_path();
     if !path.exists() {
@@ -253,6 +255,7 @@ pub fn load_settings() -> WallpaperSettings {
 }
 
 /// Save settings to disk with atomic write.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn save_settings(settings: &WallpaperSettings) -> Result<()> {
     settings.validate()?;
     let dir = config_dir();
@@ -267,6 +270,7 @@ pub fn save_settings(settings: &WallpaperSettings) -> Result<()> {
 }
 
 /// Scan a directory for image files in deterministic (sorted) order.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn scan_images(folder: &Path) -> Result<Vec<PathBuf>> {
     if !folder.exists() {
         return Err(format!("folder does not exist: {}", folder.display()).into());
@@ -593,6 +597,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_scan_images_returns_sorted_list() -> Result<()> {
         // -- Setup & Fixtures
         let dir =
@@ -618,6 +623,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_scan_images_empty_folder_errors() -> Result<()> {
         // -- Setup & Fixtures
         let dir =
@@ -689,6 +695,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_settings_serialize_roundtrip() -> Result<()> {
         // -- Setup & Fixtures
         let dir =

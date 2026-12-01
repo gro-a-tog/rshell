@@ -123,6 +123,7 @@ fn test_ui_shell_handle_update_startup_without_compositor_stays_fail_closed(
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_dispatch_command_request_cli_ping_and_settings_through_local_socket(
     cx: &mut TestAppContext,
 ) {
@@ -390,6 +391,7 @@ fn test_ui_shell_watch_outside_click_offline_shell_starts_no_display_helper(
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark_one(
     cx: &mut TestAppContext,
 ) {
@@ -431,6 +433,7 @@ fn test_ui_shell_backdrop_tokens_light_wallpaper_draws_a_thinner_bar_than_a_dark
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_case_until_it_leaves(
     cx: &mut TestAppContext,
 ) {
@@ -489,6 +492,7 @@ fn test_ui_shell_backdrop_tokens_window_under_the_bar_raises_it_to_the_worst_cas
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_blur_is_xray(
     cx: &mut TestAppContext,
 ) {
@@ -535,6 +539,7 @@ fn test_ui_shell_backdrop_tokens_window_within_the_blur_reach_counts_unless_the_
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its_shadow_room(
     cx: &mut TestAppContext,
 ) {
@@ -606,6 +611,7 @@ fn test_ui_shell_backdrop_tokens_panel_is_checked_behind_its_card_not_behind_its
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(
     cx: &mut TestAppContext,
 ) {
@@ -655,6 +661,7 @@ fn test_ui_shell_backdrop_tokens_slideshow_advance_measures_the_new_wallpaper(
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst_case(
     cx: &mut TestAppContext,
 ) {
@@ -725,6 +732,7 @@ fn test_ui_shell_backdrop_tokens_solid_preferences_and_the_switch_keep_the_worst
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn test_ui_shell_backdrop_tokens_polls_the_compositor_only_while_a_window_could_change_a_tint(
     cx: &mut TestAppContext,
 ) {

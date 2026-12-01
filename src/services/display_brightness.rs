@@ -153,6 +153,7 @@ fn level_after_delta(device: &BacklightDevice, delta: i8) -> u32 {
     backlight::percentage_to_level(device, percentage)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn target(output: &str, backend: &dyn BacklightBackend, use_ddc: bool) -> Target {
     let Some(connector) =
         connector(Path::new("/sys/class/drm"), output).and_then(|path| path.canonicalize().ok())
@@ -185,6 +186,7 @@ fn target(output: &str, backend: &dyn BacklightBackend, use_ddc: bool) -> Target
         .map_or(Target::Software, Target::Ddc)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn connector(root: &Path, output: &str) -> Option<PathBuf> {
     let mut connectors = fs::read_dir(root)
         .ok()?
@@ -272,6 +274,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn test_services_display_brightness_read_software_connects_to_the_display_it_is_handed()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -326,6 +329,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn test_services_display_brightness_connector_resolves_exact_connected_output() -> Result<()> {
         // -- Setup & Fixtures
         let root = std::env::temp_dir().join(format!("rshell-brightness-{}", std::process::id()));

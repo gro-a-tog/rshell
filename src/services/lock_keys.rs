@@ -8,6 +8,7 @@ pub fn active() -> [bool; 2] {
     read(Path::new("/sys/class/leds"))
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn read(root: &Path) -> [bool; 2] {
     let mut active = [false; 2];
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
@@ -45,6 +46,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
     fn test_services_lock_keys_read_active_keyboard_leds_and_ignores_other_devices() -> Result<()> {
         // -- Setup & Fixtures
         let root = std::env::temp_dir().join(format!("rshell-lock-keys-{}", std::process::id()));

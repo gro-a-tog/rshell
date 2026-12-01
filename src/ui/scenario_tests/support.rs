@@ -186,6 +186,7 @@ pub(super) fn press_key(cx: &mut gpui_kit::VisualTestContext, key: &str) {
 }
 
 /// Applies the panel's pending settings and waits for the shell to take them.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn apply_settings(
     cx: &mut gpui_kit::VisualTestContext,
     shell: &Entity<ShellApp>,
@@ -254,6 +255,7 @@ pub(super) fn connect_with_windows(
 
 /// Posts a notification the way the D-Bus server does, lets the shell show
 /// its toast, and returns the toast window.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn post_notification(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
@@ -294,6 +296,7 @@ pub(super) fn click_toast_body(cx: &mut TestAppContext, toast: AnyWindowHandle) 
     Ok(())
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn assert_toast_hidden_and_history_kept(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
@@ -318,6 +321,7 @@ pub(super) fn assert_toast_hidden_and_history_kept(
 }
 
 /// Polls the wallpaper worker until it returns the result of the latest apply.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn wait_for_wallpaper_result(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
@@ -420,6 +424,7 @@ pub(super) fn settled_bar_tokens(
 
 /// The tokens the surface `namespace` draws with once the wallpaper is
 /// measured and the fade to them has ended.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn settled_tokens(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
@@ -439,6 +444,7 @@ pub(super) fn settled_tokens(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn remove_scenario_files(path: &Path) {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("json.tmp"));
@@ -449,6 +455,7 @@ const WPCTL_WITHOUT_PIPEWIRE: &str = "W 17:51:40.851884       mod.rt ../pipewire
 
 /// Retracts the system menu, waits out its close animation, and draws the
 /// frame that ends it. Tasks that frame starts have not run on return.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn draw_retracted_menu(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,
@@ -600,6 +607,7 @@ pub(super) fn start_volume_worker(
 }
 
 /// Applies volume worker results until `done` holds.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn poll_volume_until(
     cx: &mut TestAppContext,
     shell: &Entity<ShellApp>,

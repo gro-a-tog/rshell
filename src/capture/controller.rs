@@ -72,6 +72,7 @@ impl CaptureController {
         ))
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     pub(super) fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take()

@@ -70,6 +70,7 @@ impl SoftwareBrightness {
         self.disconnected
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn roundtrip(&mut self) -> Result<()> {
         self.queue
             .roundtrip(&mut self.state)

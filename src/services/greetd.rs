@@ -49,6 +49,7 @@ pub enum Update {
     Started,
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub fn authenticate(
     path: &Path,
     user: &str,
@@ -83,6 +84,7 @@ pub fn authenticate(
     let _ = updates.send_blocking(update);
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn converse(
     socket: &mut UnixStream,
     user: &str,
@@ -142,6 +144,7 @@ fn converse(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn exchange(socket: &mut UnixStream, request: Request<'_>) -> io::Result<Response> {
     let mut payload = serde_json::to_vec(&request)?;
     if payload.len() > MAX_FRAME {
@@ -173,6 +176,7 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_greetd_converse_handles_notice_and_secret_before_starting() -> Result<()> {
         // -- Setup & Fixtures
         let (mut client, mut server) = UnixStream::pair()?;
@@ -234,6 +238,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_greetd_exchange_rejects_oversized_frames_before_reading_body() -> Result<()> {
         // -- Setup & Fixtures
         let (mut client, mut server) = UnixStream::pair()?;
@@ -252,6 +257,7 @@ mod tests {
 
     // -- Test Support
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn read_request(socket: &mut UnixStream) -> crate::Result<Value> {
         let mut header = [0; 4];
         socket.read_exact(&mut header)?;
@@ -260,6 +266,7 @@ mod tests {
         Ok(serde_json::from_slice(&frame)?)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn send_reply(socket: &mut UnixStream, response: Value) -> crate::Result<()> {
         let response = serde_json::to_vec(&response)?;
         socket.write_all(&(response.len() as u32).to_ne_bytes())?;

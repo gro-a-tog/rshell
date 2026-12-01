@@ -49,10 +49,12 @@ pub trait MprisBackend: Send + Sync {
 pub struct DbusBackend;
 
 impl DbusBackend {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn connection() -> Result<Connection> {
         Ok(Connection::session()?)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn proxy<'a>(conn: &'a Connection, player: &'a str) -> Result<zbus::blocking::Proxy<'a>> {
         Ok(zbus::blocking::Proxy::new(
             conn,
@@ -62,6 +64,7 @@ impl DbusBackend {
         )?)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn properties_proxy<'a>(
         conn: &'a Connection,
         player: &'a str,
@@ -76,6 +79,7 @@ impl DbusBackend {
 }
 
 impl MprisBackend for DbusBackend {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn players(&self) -> Vec<String> {
         let Ok(conn) = Self::connection() else {
             return Vec::new();
@@ -99,6 +103,7 @@ impl MprisBackend for DbusBackend {
         players
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn read(&self, player: &str) -> Option<MediaInfo> {
         let conn = Self::connection().ok()?;
         let proxy = Self::properties_proxy(&conn, player).ok()?;
@@ -148,6 +153,7 @@ impl MprisBackend for DbusBackend {
         })
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn play_pause(&self, player: &str) -> Result<()> {
         let conn = Self::connection()?;
         let proxy = Self::proxy(&conn, player)?;
@@ -192,6 +198,7 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn test_services_mpris_read_metadata_from_backend() -> Result<()> {
         // -- Setup & Fixtures
         let backend = Arc::new(FakeBackend::default());
@@ -215,6 +222,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn test_services_mpris_play_pause_reaches_backend() -> Result<()> {
         // -- Setup & Fixtures
         let backend = Arc::new(FakeBackend::default());
@@ -241,18 +249,21 @@ mod tests {
     }
 
     impl MprisBackend for FakeBackend {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn players(&self) -> Vec<String> {
             self.players
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         }
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn read(&self, _player: &str) -> Option<MediaInfo> {
             self.info
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         }
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn play_pause(&self, player: &str) -> crate::Result<()> {
             self.play_pauses
                 .lock()
@@ -272,6 +283,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn test_services_mpris_read_private_bus_metadata_and_confirms_action() -> Result<()> {
         // -- Setup & Fixtures
         let calls = Arc::new(AtomicUsize::new(0));

@@ -33,6 +33,7 @@ pub(super) struct Outcome {
 
 /// Runs GPUI in the mode `args` chose, and returns once it has quit and the
 /// command socket worker has stopped.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub(super) fn launch(args: Args) -> Outcome {
     let Args {
         mode,
@@ -277,6 +278,7 @@ pub(crate) fn load_emoji_fallback(
 // region:    --- Support
 
 /// Resolve a system font alias through Fontconfig, when available.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn system_font(alias: &str) -> Option<String> {
     let output = std::process::Command::new("fc-match")
         .args(["-f", "%{family[0]}", alias])
@@ -288,6 +290,7 @@ fn system_font(alias: &str) -> Option<String> {
 
 /// Find the file of an installed font family through Fontconfig, when
 /// available.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn system_font_file(family: &str) -> Option<std::path::PathBuf> {
     let output = std::process::Command::new("fc-list")
         .args(["-f", "%{file}\n", &format!(":family={family}")])

@@ -133,6 +133,7 @@ impl PopupBlur {
         Ok(Self { control, pending })
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     pub fn set_mask(&self, mask: Mask) {
         // Keep the latest mask if the compositor falls behind the animation.
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(mask);
@@ -156,6 +157,7 @@ struct Surface {
     buffer: wl_buffer::WlBuffer,
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn run(
     control: UnixStream,
     display: &DisplaySocket,

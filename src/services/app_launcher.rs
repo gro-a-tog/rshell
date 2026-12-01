@@ -199,6 +199,7 @@ pub struct ProcessLaunchBackend {
 }
 
 impl LaunchBackend for ProcessLaunchBackend {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn launch(&self, entry: &DesktopEntry, args: &[String]) -> Result<u32> {
         let mut command = desktop_entry::launch(entry, args)?;
         command
@@ -214,6 +215,7 @@ impl LaunchBackend for ProcessLaunchBackend {
         Ok(pid)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn reap(&self) {
         self.children
             .lock()
@@ -255,6 +257,7 @@ const CATALOG_REFRESH: Duration = Duration::from_secs(10);
 type DesktopEntryStamp = (u64, u64, u64, Option<SystemTime>);
 type CatalogStamp = BTreeMap<PathBuf, DesktopEntryStamp>;
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn catalog_stamp(directories: &[PathBuf]) -> CatalogStamp {
     directories
         .iter()
@@ -359,6 +362,7 @@ impl LauncherWorker {
 }
 
 /// Run the launcher loop until the command channel closes.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn run_worker(
     mut catalog: AppCatalog,
     backend: Arc<dyn LaunchBackend>,
@@ -417,6 +421,7 @@ mod tests {
     use std::sync::PoisonError;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_app_launcher_catalog_stamp_changes_when_desktop_files_change() -> Result<()> {
         // -- Setup & Fixtures
         let root =
@@ -440,6 +445,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_app_launcher_reap_exited_desktop_process() -> Result<()> {
         // -- Setup & Fixtures
         let backend = ProcessLaunchBackend::default();
@@ -627,6 +633,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_app_launcher_spawn_with_launches_known_entry() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
@@ -660,6 +667,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_app_launcher_spawn_with_reports_unknown_entry() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
@@ -691,6 +699,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_app_launcher_spawn_with_reports_failed_start() -> Result<()> {
         // -- Setup & Fixtures
         let catalog = AppCatalog::from_entries([entry("firefox", "Firefox", None)]);
@@ -759,6 +768,7 @@ mod tests {
     }
 
     impl LaunchBackend for FakeBackend {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
         fn launch(&self, entry: &DesktopEntry, args: &[String]) -> crate::Result<u32> {
             self.launched
                 .lock()

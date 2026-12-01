@@ -1009,6 +1009,7 @@ impl SystemMenu {
         list
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn notifications(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shell = self.shell.read(cx);
         let (_, _, secondary) = materials::frost_palette(tokens);

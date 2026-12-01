@@ -331,6 +331,7 @@ impl StartupRuntimes {
 impl ShellApp {
     /// Build the application state on a started session and start the
     /// background runtime.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     pub(in crate::ui) fn new(
         cx: &mut Context<Self>,
         mut startup: StartupSettings,

@@ -60,6 +60,7 @@ fn test_capture_frame_to_render_image_rejects_short_stride() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_bounded_frame_sender_send_is_bounded_and_reports_drops() -> Result<()> {
     // -- Setup & Fixtures
     let (sender, receiver) = sync_channel(FRAME_QUEUE_CAPACITY);
@@ -89,6 +90,7 @@ fn test_capture_bounded_frame_sender_send_is_bounded_and_reports_drops() -> Resu
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_stop_before_first_frame_does_not_wait_for_worker() -> Result<()> {
     // -- Setup & Fixtures
     let stop = Arc::new(AtomicBool::new(false));
@@ -141,6 +143,7 @@ fn test_capture_route_to_string_matches_selected_protocols() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_stop_does_not_stall() -> Result<()> {
     // -- Setup & Fixtures
     let stop = Arc::new(AtomicBool::new(false));
@@ -176,6 +179,7 @@ fn test_capture_stop_does_not_stall() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_start_without_a_display_reports_no_compositor() -> Result<()> {
     // -- Exec
     // A shell built for a test has no display to hand over.
@@ -199,6 +203,7 @@ fn test_capture_start_without_a_display_reports_no_compositor() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_start_connects_to_the_display_it_is_handed() -> Result<()> {
     // -- Setup & Fixtures
     let decoy = crate::services::display_socket::Decoy::new("capture")?;
@@ -230,6 +235,7 @@ fn test_capture_start_connects_to_the_display_it_is_handed() -> Result<()> {
     clippy::disallowed_macros,
     reason = "tells the person running this ignored live test which variable to set"
 )]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn test_capture_start_mapped_window_produces_live_frame() -> Result<()> {
     // -- Setup & Fixtures
     let Ok(address) = std::env::var("RSHELL_CAPTURE_TEST_ADDRESS") else {

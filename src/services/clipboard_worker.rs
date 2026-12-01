@@ -83,6 +83,7 @@ impl ClipboardWorker {
     /// Spawn the worker on its own thread, where it connects to `display`,
     /// the shell's display. Without one the worker reports that the
     /// clipboard is unavailable. Fails when the OS refuses the worker thread.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn spawn(display: Option<DisplaySocket>) -> crate::Result<Self> {
         let (result_tx, result_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(RESULT_QUEUE_CAPACITY);
@@ -146,6 +147,7 @@ impl ClipboardState {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn publish_pending_selection(&mut self, connection: &Connection) {
         let Some(id) = self.pending_selection.take() else {
             return;
@@ -172,6 +174,7 @@ impl ClipboardState {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn run(
     display: Option<&DisplaySocket>,
     results: &SyncSender<ClipboardWorkerResult>,
@@ -206,6 +209,7 @@ fn run(
     event_loop(&mut state, &mut queue, &connection, cmd_rx)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn event_loop(
     state: &mut ClipboardState,
     queue: &mut EventQueue<ClipboardState>,
@@ -264,6 +268,7 @@ fn event_loop(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn handle_commands(state: &mut ClipboardState, cmd_rx: &Receiver<ClipboardWorkerCommand>) {
     while let Ok(command) = cmd_rx.try_recv() {
         match command {
@@ -297,6 +302,7 @@ fn receive_text(offer: &ExtOffer, mime_type: &str, connection: &Connection) -> R
         .map_err(|error| format!("clipboard data was not valid UTF-8: {error}").into())
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn read_pipe(read: rustix::fd::OwnedFd) -> Result<Vec<u8>> {
     let mut file = File::from(read);
     let flags = fcntl_getfl(&file)
@@ -430,6 +436,7 @@ mod tests {
     use crate::services::display_socket::Decoy;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_clipboard_worker_spawn_connects_to_the_display_it_is_handed() -> Result<()> {
         // -- Setup & Fixtures
         let decoy = Decoy::new("clipboard")?;
@@ -451,6 +458,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_clipboard_worker_spawn_without_a_display_is_unavailable() -> Result<()> {
         // -- Exec
         // A shell built for a test has no display to hand over.
@@ -470,6 +478,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     fn test_services_clipboard_worker_handle_commands_clear_is_acknowledged() -> Result<()> {
         // -- Setup & Fixtures
         let (result_tx, result_rx) = mpsc::sync_channel(1);

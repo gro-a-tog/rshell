@@ -117,6 +117,7 @@ pub fn watch() -> crate::Result<(SyncSender<bool>, async_channel::Receiver<Updat
     watch_with(Systemctl, POLL_INTERVAL)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn watch_with(
     backend: impl Backend,
     interval: Duration,
@@ -232,6 +233,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
     fn test_services_night_light_watch_with_reads_state_and_observes_external_changes() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -293,10 +295,12 @@ mod tests {
     }
 
     impl Backend for FakeService {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
         fn read(&self) -> Reading {
             Ok(*self.state.lock().unwrap_or_else(PoisonError::into_inner))
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
         fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if self.fail || *state == State::Unavailable {

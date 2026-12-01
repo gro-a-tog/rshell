@@ -6,6 +6,7 @@ use crate::ui::shell::ShellApp;
 
 impl ShellApp {
     /// Build a diagnostics report from confirmed runtime state.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn diagnostics_report(&self) -> crate::services::diagnostics::DiagnosticsReport {
         use crate::services::diagnostics::{
             Availability, ConnectionReport, DiagnosticsReport, FeatureReport, OutputReport, Worker,

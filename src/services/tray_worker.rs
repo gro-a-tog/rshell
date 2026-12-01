@@ -86,6 +86,7 @@ impl TrayWorker {
 
     /// Spawn a worker whose watcher service uses an explicit bus name.
     /// Session-bus tests use this.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn spawn_with(watcher_bus_name: impl Into<String>) -> crate::Result<Self> {
         let watcher_bus_name = watcher_bus_name.into();
         let (cmd_tx, cmd_rx) = mpsc::channel::<TrayCommand>();

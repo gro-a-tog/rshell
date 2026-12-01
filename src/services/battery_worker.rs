@@ -25,6 +25,7 @@ impl BatteryWorker {
     }
 
     /// Spawn a worker with an explicit backend. Fixture tests use this.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     pub fn spawn_with(backend: crate::services::battery::SharedBackend) -> crate::Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<BatteryCommand>();
         let (res_tx, result_rx) = mpsc::channel::<BatteryResult>();
@@ -130,12 +131,14 @@ mod tests {
             })
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn set(&self, reading: Option<BatteryReading>) {
             *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = reading;
         }
     }
 
     impl BatteryBackend for FakeBackend {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn read(&self) -> Option<BatteryReading> {
             self.reading
                 .lock()
@@ -144,6 +147,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn recv_result(worker: &BatteryWorker) -> Result<BatteryResult> {
         Ok(worker
             .result_rx

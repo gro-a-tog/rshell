@@ -95,6 +95,7 @@ pub trait Backend: Send + 'static {
 struct Portal;
 
 impl Backend for Portal {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn choose_folder(
         &self,
         title: &str,
@@ -270,6 +271,7 @@ pub fn watch() -> std::io::Result<(SyncSender<Request>, async_channel::Receiver<
 }
 
 /// Start the worker on `backend`. It stops when either channel end is dropped.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn watch_with(
     backend: impl Backend,
 ) -> std::io::Result<(SyncSender<Request>, async_channel::Receiver<Answer>)> {
@@ -340,6 +342,7 @@ pub mod fake {
             self.state().closed
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -523,6 +526,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn test_services_file_chooser_watch_with_answers_each_request_in_turn() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::default().with_reply(RESPONSE_CHOSEN, &["file:///srv/walls"]);
@@ -578,6 +582,7 @@ mod dbus_tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn test_services_file_chooser_portal_choose_folder_private_bus_asks_without_a_parent()
     -> Result<()> {
         // -- Setup & Fixtures

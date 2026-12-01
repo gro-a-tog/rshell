@@ -709,6 +709,7 @@ mod tests {
     use crate::theme::{Meniscus, Preferences};
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 4")]
     fn test_ui_osd_show_gives_each_notice_its_own_deadline() -> Result<()> {
         // -- Setup & Fixtures
         let mut osd = Osd::default();

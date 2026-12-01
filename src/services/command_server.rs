@@ -66,6 +66,7 @@ impl CommandMessage {
 }
 
 /// Reads one length-prefixed command message from `io`.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub fn read_message<R: Read>(mut io: R) -> io::Result<Option<CommandMessage>> {
     let mut len_buf = [0u8; 4];
     match io.read_exact(&mut len_buf) {
@@ -97,6 +98,7 @@ pub fn read_message<R: Read>(mut io: R) -> io::Result<Option<CommandMessage>> {
 }
 
 /// Writes one length-prefixed command message to `io`.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub fn write_message<W: Write>(mut io: W, message: &CommandMessage) -> io::Result<()> {
     let mut payload = Vec::with_capacity(2 + message.payload.len());
     payload.extend_from_slice(&message.version.to_le_bytes());
@@ -118,6 +120,7 @@ pub fn socket_path() -> PathBuf {
 }
 
 /// Remove a stale socket file if present, only if it is a socket.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub fn cleanup_socket(path: &Path) -> io::Result<()> {
     if path.exists() {
         let meta = std::fs::symlink_metadata(path)?;
@@ -213,6 +216,7 @@ struct SocketFile {
 
 impl SocketFile {
     /// The file at `path`, which a socket was just bound to.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn new(path: PathBuf) -> io::Result<Self> {
         let meta = std::fs::symlink_metadata(&path)?;
         Ok(Self {
@@ -223,6 +227,7 @@ impl SocketFile {
     }
 
     /// Removes the file, unless a different file has replaced it at its path.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn remove(&self) {
         if let Ok(meta) = std::fs::symlink_metadata(&self.path)
             && meta.dev() == self.dev
@@ -237,6 +242,7 @@ impl SocketFile {
 /// bound, while that server lives. [`remove_served_socket`] reads it.
 static SERVED: Mutex<Option<SocketFile>> = Mutex::new(None);
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn served() -> MutexGuard<'static, Option<SocketFile>> {
     SERVED.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -316,6 +322,7 @@ impl CommandServer {
     /// that bound it is gone. The new server replaces it at once. It holds
     /// the lock of [`lock_for_bind`] from the look at the socket until it
     /// has bound it, so that no other server replaces what it bound.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn try_bind_at(path: PathBuf) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
             if !parent.exists() {
@@ -371,6 +378,7 @@ impl CommandServer {
     /// Returns Ok even on per-client errors (listener stays alive).
     /// Each request gets a dedicated reply channel to avoid late-reply races.
     #[cfg(test)]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     pub fn accept_one_with_dispatch(
         &self,
         tx: &async_channel::Sender<DispatchRequest>,
@@ -386,6 +394,7 @@ impl CommandServer {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn handle_stream(
         &self,
         mut stream: UnixStream,
@@ -436,6 +445,7 @@ impl CommandServer {
     ///
     /// Returns the accept error when it leaves the listener unusable:
     /// `EBADF`, `EINVAL`, or `ENOTSOCK`.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     pub fn serve(
         &self,
         tx: &async_channel::Sender<DispatchRequest>,
@@ -557,6 +567,7 @@ fn serve_connections(
 
 /// Waits up to `timeout` for a shutdown message. Returns true when one
 /// arrives or the sender is gone, since nothing could stop the server then.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 fn shutdown_requested(shutdown: &Receiver<()>, timeout: Duration) -> bool {
     match shutdown.recv_timeout(timeout) {
         Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
@@ -662,6 +673,7 @@ pub fn connect_and_send(msg: &CommandMessage) -> io::Result<CommandMessage> {
 }
 
 /// Connect to a command server at an explicit path.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
 pub(crate) fn connect_and_send_at(path: &Path, msg: &CommandMessage) -> io::Result<CommandMessage> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
@@ -751,6 +763,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_read_message_server_client_round_trip() -> Result<()> {
         // -- Setup & Fixtures
         // Use a temp socket path by overriding env
@@ -799,6 +812,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_bind_duplicate_startup_rejected() -> Result<()> {
         // -- Setup & Fixtures
         let tmp_dir = std::env::temp_dir().join(format!("rshell-dup-test-{}", line!()));
@@ -824,6 +838,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_drop_removes_socket() -> Result<()> {
         // -- Setup & Fixtures
         let tmp_dir = std::env::temp_dir().join(format!("rshell-cleanup-test-{}", line!()));
@@ -850,6 +865,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_cleanup_socket_preserves_regular_file() -> Result<()> {
         // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-cleanup-reg-{}", line!()));
@@ -869,6 +885,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_cleanup_socket_preserves_replacement_at_shutdown() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -889,6 +906,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_serve_idle_shuts_down_and_removes_socket() -> Result<()> {
         // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-serve-idle-{}", line!()));
@@ -920,6 +938,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_bind_at_creates_private_dir() -> Result<()> {
         // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-bind-dir-{}", line!()));
@@ -945,6 +964,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_drop_preserves_replacement_socket() -> Result<()> {
         // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-drop-repl-{}", line!()));
@@ -980,6 +1000,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_serve_returns_unusable_listener_error() -> Result<()> {
         // -- Setup & Fixtures
         let tmp = std::env::temp_dir().join(format!("rshell-serve-unusable-{}", line!()));
@@ -1117,6 +1138,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_second_server_waits_and_the_first_keeps_answering()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1150,6 +1172,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_waiting_server_binds_when_the_first_exits()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1182,6 +1205,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_replaces_a_stale_socket_at_once() -> Result<()> {
         // -- Setup & Fixtures
         let dir = private_dir("stale")?;
@@ -1213,6 +1237,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_shutdown_ends_the_waiting() -> Result<()> {
         // -- Setup & Fixtures
         let dir = private_dir("wait-stop")?;
@@ -1333,6 +1358,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_first_address_in_use_waits_and_then_binds()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1379,6 +1405,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_retry_bind_two_servers_at_once_one_binds_and_one_waits()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1414,6 +1441,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_remove_served_socket_removes_only_the_served_socket()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1450,6 +1478,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_lock_for_bind_one_holder_at_a_time() -> Result<()> {
         // -- Setup & Fixtures
         let dir = private_dir("lock")?;
@@ -1482,6 +1511,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn test_services_command_server_try_bind_at_leaves_a_server_with_a_full_queue_alone()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1594,6 +1624,7 @@ mod tests {
     /// bound the socket. Both can wait at first: a stale socket answers for a
     /// moment, and the lock is held for a moment, when a `fork` of another
     /// test copied the file while it was open.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn start_two_at_once(path: &Path) -> Result<AtOnce> {
         // More tries than a copied file can outlast, and few enough to end a
         // round in which neither server ever binds.
@@ -1649,6 +1680,7 @@ mod tests {
     }
 
     /// A new directory for one test's socket, which only this user can enter.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn private_dir(name: &str) -> Result<PathBuf> {
         let dir = std::env::temp_dir().join(format!("rshell-cmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1666,6 +1698,7 @@ mod tests {
     /// Serves `server` on a thread, and answers every dispatched command with
     /// `name`, so that a reply tells which server took the request. Returns
     /// what [`stop`] needs.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn serve_as(
         server: CommandServer,
         name: &'static str,
@@ -1684,6 +1717,7 @@ mod tests {
 
     /// Stops a server that [`serve_as`] started. The server is dropped with
     /// its thread, as when its shell exits.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 13")]
     fn stop(shutdown: &Sender<()>, serving: thread::JoinHandle<io::Result<()>>) -> Result<()> {
         shutdown.send(())?;
         serving

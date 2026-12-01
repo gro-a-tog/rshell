@@ -79,6 +79,7 @@ fn test_ui_dock_tooltip_is_drawn_whole_on_its_own_surface_over_the_dock(cx: &mut
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn test_ui_dock_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(
     cx: &mut TestAppContext,
 ) {
@@ -132,6 +133,7 @@ fn test_ui_dock_sync_dock_is_utility_glass_and_frost_only_with_edge_reveal(
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn test_ui_dock_edge_reveal_hides_after_the_pointer_leaves_and_stays_while_it_rests(
     cx: &mut TestAppContext,
 ) {

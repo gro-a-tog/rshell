@@ -88,6 +88,7 @@ pub fn logged_during<T>(work: impl FnOnce() -> T) -> (T, Vec<Logged>) {
 
 // region:    --- Support
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn records() -> MutexGuard<'static, Vec<Logged>> {
     RECORDS.lock().unwrap_or_else(PoisonError::into_inner)
 }

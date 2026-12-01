@@ -92,6 +92,7 @@ pub fn load() -> Result<Meniscus> {
 }
 
 /// Load a token manifest. A missing file gives the built-in tokens.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn load_from_path(path: &Path) -> Result<Meniscus> {
     match fs::read_to_string(path) {
         Ok(text) => parse(&text),
@@ -2049,6 +2050,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_theme_manifest_load_from_path_missing_file_gives_the_built_in_tokens() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("missing");
@@ -2064,6 +2066,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_theme_manifest_load_from_path_reads_overrides_from_the_file() -> Result<()> {
         // -- Setup & Fixtures
         let path = temp_path("file");
@@ -2080,6 +2083,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_theme_manifest_load_from_path_every_radius_at_16_loads_as_it_did_at_0_10_1()
     -> Result<()> {
         // -- Setup & Fixtures

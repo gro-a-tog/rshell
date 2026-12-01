@@ -141,6 +141,7 @@ fn gio(content_type: &str, application: Option<&str>) -> crate::Result<String> {
     super::volume::run_bounded("env", &args, GIO_TIMEOUT)
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
@@ -236,6 +237,7 @@ pub fn watch() -> crate::Result<(SyncSender<Command>, async_channel::Receiver<Up
 }
 
 /// Start the worker on `backend`. It stops when either channel end is dropped.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
 pub fn watch_with(
     backend: impl Backend,
 ) -> crate::Result<(SyncSender<Command>, async_channel::Receiver<Update>)> {
@@ -310,6 +312,7 @@ pub mod fake {
             self.state().changes.clone()
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -532,6 +535,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn test_services_default_apps_watch_with_answers_each_command_in_order() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::default()

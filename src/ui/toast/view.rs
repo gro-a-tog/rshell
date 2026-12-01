@@ -31,6 +31,7 @@ pub(in crate::ui) struct Toast {
 }
 
 impl ShellApp {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub(in crate::ui) fn sync_notification_toast(&mut self, revision: u64, cx: &mut Context<Self>) {
         let now = Instant::now();
         if self

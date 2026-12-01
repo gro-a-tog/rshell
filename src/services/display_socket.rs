@@ -55,6 +55,7 @@ impl DisplaySocket {
     }
 
     /// Open a new connection to the display.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     pub(super) fn connect(&self) -> crate::Result<Connection> {
         Ok(Connection::from_socket(UnixStream::connect(&self.0)?)?)
     }
@@ -75,6 +76,7 @@ pub(crate) struct Decoy {
 #[cfg(test)]
 impl Decoy {
     /// A decoy in a directory of its own, named after `test`.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     pub fn new(test: &str) -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("rshell-decoy-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -92,6 +94,7 @@ impl Decoy {
     /// Whether a client connects within `limit`. The connection is closed at
     /// once, so a client that waits for the compositor's answer fails
     /// instead of waiting on.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     pub fn connected_within(&self, limit: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + limit;
         loop {
@@ -173,6 +176,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn test_services_display_socket_connect_reaches_the_named_socket_only() -> Result<()> {
         // -- Setup & Fixtures
         // A listener in a scratch directory stands in for the compositor.

@@ -591,6 +591,7 @@ impl CommandQueue {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 fn event_worker(
     config: SessionConfig,
     updates: Sender<SessionUpdate>,
@@ -693,6 +694,7 @@ fn event_worker(
 /// Every line wakes the surface worker, whether or not the view takes the
 /// event: most events move a window or a layer surface, and the layer events
 /// are among those the view does not take.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 fn read_events(
     stream: &UnixStream,
     updates: &Sender<SessionUpdate>,
@@ -766,6 +768,7 @@ fn read_events(
 /// restart takes longer than any fixed budget.
 ///
 /// Returns false when the worker must stop.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 fn report_and_wait(
     updates: &Sender<SessionUpdate>,
     stop: &AtomicBool,
@@ -804,6 +807,7 @@ fn report_and_wait(
 /// it for each compositor event, and the view when it needs the layout.
 /// Hyprland sends no event when a window moves or changes size, so while
 /// `poll` is set the worker also reads every [`SURFACE_POLL`].
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 fn surface_worker(
     config: SessionConfig,
     wake: mpsc::Receiver<()>,
@@ -841,6 +845,7 @@ fn surface_worker(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 fn command_worker(
     config: SessionConfig,
     commands: Receiver<Command>,
@@ -1301,6 +1306,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_surface_worker_reads_on_events_and_requests_and_polls_only_when_asked()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1524,6 +1530,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_reports_command_failure() -> Result<()> {
         // -- Setup & Fixtures
         let (command_tx, command_rx) = unbounded();
@@ -1561,6 +1568,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_refresh_drag_layout_failure_is_logged() -> Result<()> {
         // -- Setup & Fixtures
         crate::services::test_log::start();
@@ -1666,6 +1674,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_preview_drag_window_starts_once_per_entry() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -1699,6 +1708,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_preview_drag_window_ignores_stale_requests()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1735,6 +1745,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_drop_window_resets_preview_before_move() -> Result<()> {
         // -- Setup & Fixtures
         let fixture = Fixture::start_with_options("0.57.1", false, true)?;
@@ -1765,6 +1776,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_restore_drag_window_keeps_grab_offset() -> Result<()> {
         // -- Setup & Fixtures
         // The window sits at the origin, and the drag holds it 100 × 50 px in.
@@ -2001,6 +2013,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_session_command_worker_rejects_activate_window_without_instance() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -2075,6 +2088,7 @@ pub(crate) mod tests {
             Self::start_with_options("0.56.1", true, false)
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn start_with_options(
             version: &str,
             reject_commands: bool,
@@ -2234,6 +2248,7 @@ pub(crate) mod tests {
 
         /// Wait until the surface worker has asked for the layout `count`
         /// times.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn wait_for_surface_reads(&self, count: usize) -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(5);
             while self.surface_reads() < count {
@@ -2247,6 +2262,7 @@ pub(crate) mod tests {
         }
 
         /// Wait until the runtime subscribed to the event stream.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn subscription(&mut self) -> Result<&mut UnixStream> {
             let stream = match self.event_stream.take() {
                 Some(stream) => stream,
@@ -2255,6 +2271,7 @@ pub(crate) mod tests {
             Ok(self.event_stream.insert(stream))
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn send_event(&mut self, line: &str) -> Result<()> {
             let stream = self.subscription()?;
             stream.write_all(format!("{line}\n").as_bytes())?;
@@ -2262,12 +2279,14 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn next_request(&self) -> Result<String> {
             Ok(self.requests.recv_timeout(Duration::from_secs(5))?)
         }
 
         /// Close the live event stream and remove its path so the runtime
         /// cannot reconnect during the stale-command check.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
         fn disconnect_event_stream(&mut self) {
             let _ = std::fs::remove_file(self.root.join("hypr/fixture/.socket2.sock"));
             self.event_stream.take();
@@ -2283,6 +2302,7 @@ pub(crate) mod tests {
 
     /// The next update of the event and command workers. The surface worker
     /// reports on its own schedule, so its updates are left out.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn recv(receiver: &Receiver<SessionUpdate>) -> Result<SessionUpdate> {
         loop {
             let update = receiver.recv_blocking()?;

@@ -25,6 +25,7 @@ pub trait BatteryBackend: Send + Sync {
 pub struct SysfsBackend;
 
 impl BatteryBackend for SysfsBackend {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn read(&self) -> Option<BatteryReading> {
         let root = Path::new(POWER_SUPPLY_ROOT);
         let entries = fs::read_dir(root).ok()?;
@@ -73,6 +74,7 @@ pub fn read_with(backend: &dyn BatteryBackend) -> Option<BatteryReading> {
     backend.read()
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path)
         .ok()
@@ -193,12 +195,14 @@ mod tests {
             })
         }
 
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn set(&self, reading: Option<BatteryReading>) {
             *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = Some(reading);
         }
     }
 
     impl BatteryBackend for FakeBackend {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn read(&self) -> Option<BatteryReading> {
             self.reading
                 .lock()

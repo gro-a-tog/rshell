@@ -41,6 +41,7 @@ impl NotificationInterface {
         clippy::too_many_arguments,
         reason = "org.freedesktop.Notifications defines Notify with eight arguments"
     )]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn notify(
         &self,
         app_name: &str,
@@ -84,6 +85,7 @@ impl NotificationInterface {
         id.serial()
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     async fn close_notification(
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
@@ -133,6 +135,7 @@ impl NotificationServer {
     /// The server asks for [`NOTIFICATION_BUS_NAME`] and serves from the
     /// moment it owns the name. When another program owns the name, the
     /// server waits for it: see [`Self::claim`].
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn from_coordinator(
         coordinator: Arc<Mutex<crate::services::notification_state::NotificationCoordinator>>,
     ) -> zbus::Result<Self> {
@@ -152,6 +155,7 @@ impl NotificationServer {
 
     /// Access the coordinator (for testing).
     #[cfg(test)]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn coordinator(
         &self,
     ) -> crate::Result<
@@ -163,6 +167,7 @@ impl NotificationServer {
     }
 
     /// The earliest active expiry deadline.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn next_expiry(&self) -> Option<Instant> {
         self.coordinator
             .lock()
@@ -172,6 +177,7 @@ impl NotificationServer {
     }
 
     /// Expire due notifications and emit their close signals.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn expire_due(&self, now: Instant) -> Vec<u32> {
         let expired = {
             let mut coord = self
@@ -198,6 +204,7 @@ impl NotificationServer {
     ///
     /// `on_claim` hears how the claim on the bus name stands: once at the
     /// start, and once more when a name the server waited for arrives.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     pub fn run_scheduler(
         self,
         shutdown: mpsc::Receiver<()>,
@@ -271,6 +278,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn test_services_dbus_notification_notify_round_trip_on_private_bus() -> Result<()> {
         // -- Setup & Fixtures
         let _guard = NOTIFICATION_TEST_LOCK
@@ -416,6 +424,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn test_services_dbus_notification_run_scheduler_replacement_expiry_and_shutdown_release_name()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -530,6 +539,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn test_services_dbus_notification_from_coordinator_second_server_leaves_the_name_with_the_first()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -567,6 +577,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn test_services_dbus_notification_run_scheduler_waiting_server_takes_the_name_when_the_owner_exits()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -645,6 +656,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn test_services_dbus_notification_from_coordinator_takes_the_name_from_an_owner_that_allows_it()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -682,6 +694,7 @@ mod tests {
     static NOTIFICATION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// The unique name of the connection that owns [`NOTIFICATION_BUS_NAME`].
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 10")]
     fn name_owner(client: &Connection) -> Result<String> {
         let bus = zbus::blocking::Proxy::new(
             client,

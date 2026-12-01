@@ -186,6 +186,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn test_logging_display_watch_log_protocol_error_reports_the_loss() -> Result<()> {
         // -- Setup & Fixtures
         let (client, mut compositor) = UnixStream::pair()?;
@@ -326,6 +327,7 @@ mod tests {
         (watch, kept, losses)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 14")]
     fn lock(texts: &Texts) -> std::sync::MutexGuard<'_, Vec<String>> {
         texts.lock().unwrap_or_else(PoisonError::into_inner)
     }

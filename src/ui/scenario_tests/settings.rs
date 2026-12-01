@@ -23,6 +23,7 @@ use crate::ui::osd;
 use crate::ui::osd::Mishap;
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 fn test_ui_settings_toggle_settings_open_close_and_apply_round_trip(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
@@ -88,6 +89,7 @@ fn test_ui_settings_toggle_settings_open_close_and_apply_round_trip(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 fn test_ui_settings_toggle_settings_tuning_knobs_apply_to_the_tokens_and_save(
     cx: &mut TestAppContext,
 ) {
@@ -321,6 +323,7 @@ fn test_ui_settings_toggle_settings_stale_child_window_request_is_cancelled(
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 fn test_ui_settings_toggle_settings_teardown_closes_windows_and_releases_command_socket(
     cx: &mut TestAppContext,
 ) {

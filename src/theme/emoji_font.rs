@@ -79,6 +79,7 @@ const AXIS_NAME: u16 = 256;
 /// It reads only a regular file of at most [`MAX_FILE_LEN`] bytes. A
 /// directory, a pipe, and a file above that size are refused before they
 /// are opened, so none of them holds up the caller.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
 pub fn fallback_copy_of_file(path: &Path) -> Result<Vec<u8>> {
     let too_long = || {
         let limit = MAX_FILE_LEN >> 20;
@@ -887,6 +888,7 @@ mod tests {
     /// A file that was read would be rejected for what it holds, which is
     /// no font, instead of for its size.
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_theme_emoji_font_fallback_copy_of_file_refuses_oversized_file_without_reading_it()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -1049,11 +1051,10 @@ mod tests {
     }
 
     /// Writes `line` to the output of the test run. The test harness shows
-    /// what a passing test prints only on request, so this goes around it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a skipped test says so in the output of the test run, which shows no log record"
-    )]
+    /// what a passing test prints only on request, so this goes around it:
+    /// a skipped test says so in the output of the test run, which shows no
+    /// log record.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn say(line: &str) {
         use std::io::Write;
         let _ = writeln!(std::io::stderr(), "{line}");
@@ -1165,6 +1166,7 @@ mod tests {
         }
 
         /// Writes `font` to the path.
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
         fn with_font(self, font: &[u8]) -> Result<Self> {
             std::fs::write(&self.0, font)?;
             Ok(self)
@@ -1172,6 +1174,7 @@ mod tests {
     }
 
     impl Drop for TempPath {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0).or_else(|_| std::fs::remove_dir(&self.0));
         }

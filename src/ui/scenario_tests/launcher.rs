@@ -14,6 +14,7 @@ use super::support::{
 use crate::services::app_launcher::LauncherCommand;
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
 fn test_ui_launcher_row_whose_icon_cannot_load_shows_the_letter_tile(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         use crate::services::app_launcher::AppCatalog;

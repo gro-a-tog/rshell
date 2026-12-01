@@ -42,6 +42,7 @@ pub trait VolumeBackend: Send + Sync {
 ///
 /// The child handle is kept. On deadline the child is killed and reaped, so
 /// no process and no reader thread survives the call.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
 pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<String> {
     let mut child = Command::new(program)
         .args(args)
@@ -101,6 +102,7 @@ pub fn run_bounded(program: &str, args: &[String], timeout: Duration) -> Result<
 }
 
 /// Read a child pipe to its end on a named thread.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
 fn read_to_end_on_thread(
     name: &str,
     pipe: Option<impl Read + Send + 'static>,
@@ -216,6 +218,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
     fn test_services_volume_set_percentage_failed_write_reports_error() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(Some("Volume: 0.50"), true);
@@ -235,6 +238,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
     fn test_services_volume_run_bounded_kills_and_reaps_child_on_deadline() -> Result<()> {
         // -- Setup & Fixtures
         // The fixture child records its pid, then sleeps. The runner must
@@ -268,6 +272,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
     fn test_services_volume_set_percentage_successful_write_reaches_backend() -> Result<()> {
         // -- Setup & Fixtures
         let backend = FakeBackend::new(Some("Volume: 0.50"), false);
@@ -303,6 +308,7 @@ mod tests {
     }
 
     impl VolumeBackend for FakeBackend {
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 5")]
         fn run(&self, args: &[String]) -> crate::Result<String> {
             match args.first().map(String::as_str) {
                 Some("get-volume") => self

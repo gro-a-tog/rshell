@@ -6,6 +6,7 @@ use zbus::{
     zvariant::OwnedFd,
 };
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 pub fn acquire() -> zbus::Result<OwnedFd> {
     let connection = Builder::system()?
         .method_timeout(Duration::from_secs(2))

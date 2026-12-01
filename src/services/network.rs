@@ -44,6 +44,7 @@ fn proxy<'a>(
         .build()
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn read(connection: &Connection) -> zbus::Result<NetworkStatus> {
     let manager = proxy(connection, ROOT, SERVICE)?;
     let primary: OwnedObjectPath = manager.get_property("PrimaryConnection")?;
@@ -70,6 +71,7 @@ fn read(connection: &Connection) -> zbus::Result<NetworkStatus> {
     Ok(NetworkStatus::Connected { name, kind })
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn wifi_strength(connection: &Connection, active: &Proxy<'_>) -> zbus::Result<u8> {
     let devices: Vec<OwnedObjectPath> = active.get_property("Devices")?;
     let Some(device) = devices.first() else {
@@ -91,6 +93,7 @@ fn wifi_strength(connection: &Connection, active: &Proxy<'_>) -> zbus::Result<u8
 }
 
 /// Watch the network status. Fails when the OS refuses the watcher thread.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 pub fn watch() -> crate::Result<async_channel::Receiver<NetworkStatus>> {
     let (tx, rx) = async_channel::bounded(1);
     thread::Builder::new()
@@ -133,6 +136,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires dbus-run-session"]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
     fn test_services_network_read_primary_wifi_and_active_access_point_on_private_bus() -> Result<()>
     {
         // -- Setup & Fixtures

@@ -40,6 +40,7 @@ pub trait BacklightBackend: Send + Sync {
 pub struct SysfsBackend;
 
 impl BacklightBackend for SysfsBackend {
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn devices(&self) -> Vec<(String, u32, u32)> {
         let dir = Path::new(BACKLIGHT_ROOT);
         let mut out = Vec::new();
@@ -59,6 +60,7 @@ impl BacklightBackend for SysfsBackend {
         out
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
     fn write_level(&self, device: &str, level: u32) -> Result<()> {
         let path = Path::new(BACKLIGHT_ROOT).join(device).join("brightness");
         match fs::write(path, level.to_string()) {
@@ -74,6 +76,7 @@ impl BacklightBackend for SysfsBackend {
 }
 
 /// Let logind authenticate the desktop session and write the backlight.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn set_session_brightness(device: &str, level: u32) -> zbus::Result<()> {
     let connection = zbus::blocking::connection::Builder::system()?
         .method_timeout(std::time::Duration::from_secs(2))
@@ -112,6 +115,7 @@ pub fn percentage_to_level(device: &BacklightDevice, pct: u8) -> u32 {
     ((u64::from(pct.min(100)) * u64::from(device.max_brightness)) / 100) as u32
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn read_u32(path: &Path) -> Option<u32> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
@@ -241,6 +245,7 @@ mod tests {
         fn devices(&self) -> Vec<(String, u32, u32)> {
             self.devices.clone()
         }
+        #[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
         fn write_level(&self, device: &str, level: u32) -> crate::Result<()> {
             if self.fail_write {
                 return Err("permission denied".into());

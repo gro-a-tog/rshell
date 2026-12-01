@@ -86,6 +86,7 @@ pub enum IpcError {
 impl std::error::Error for IpcError {}
 
 /// Send one request to the command socket and return the raw reply.
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
 pub fn request(paths: &SocketPaths, request: &str) -> Result<String, IpcError> {
     let mut stream = UnixStream::connect(paths.command())?;
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
@@ -1870,6 +1871,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 7")]
     fn test_services_hyprland_update_wallpaper_borders_disable_preserves_external_border_change()
     -> Result<()> {
         use std::os::unix::net::UnixListener;

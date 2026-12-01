@@ -139,6 +139,7 @@ pub struct WallpaperRuntime {
 
 impl WallpaperRuntime {
     /// Start the decode worker. Fails when the OS refuses the worker thread.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     pub fn new(settings: WallpaperSettings) -> crate::Result<Self> {
         let (work_tx, work_rx): WorkPair = mpsc::channel();
         let (result_tx, result_rx): ResultPair = mpsc::channel();
@@ -178,6 +179,7 @@ impl WallpaperRuntime {
         })
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn decode_image(path: &str, settings: &WallpaperSettings) -> ApplyResult {
         let p = std::path::Path::new(path);
         if !p.exists() {
@@ -205,6 +207,7 @@ impl WallpaperRuntime {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn scan_and_decode(folder: &str, settings: &WallpaperSettings) -> ApplyResult {
         let p = std::path::Path::new(folder);
         match scan_images(p) {
@@ -468,6 +471,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_rejects_stale_result() -> Result<()> {
         // -- Setup & Fixtures
         let settings = WallpaperSettings::default();
@@ -492,6 +496,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_preserves_last_settings_on_failure()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -551,6 +556,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_slideshow_file_as_folder_errors() -> Result<()> {
         // -- Setup & Fixtures
         let file = std::env::temp_dir().join(format!(
@@ -626,6 +632,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_slideshow_valid_folder_starts() -> Result<()> {
         // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-test-{}", line!()));
@@ -674,6 +681,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_from_slideshow_preserves_on_failure()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -709,6 +717,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_advance_slideshow_publishes_next_image() -> Result<()> {
         // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-adv-{}", line!()));
@@ -746,6 +755,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_stops_slideshow() -> Result<()> {
         // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-stop-{}", line!()));
@@ -783,6 +793,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_failed_preserves_previous_state() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -816,6 +827,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_advance_slideshow_waits_for_its_interval() -> Result<()> {
         // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-interval-{}", line!()));
@@ -839,6 +851,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_toggle_slideshow_pause_waits_until_it_resumes() -> Result<()>
     {
         // -- Setup & Fixtures
@@ -869,6 +882,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_slideshow_with_accepts_fit_and_deterministic_shuffle()
     -> Result<()> {
         // -- Setup & Fixtures
@@ -913,6 +927,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn test_services_wallpaper_runtime_apply_static_with_accepts_fit() -> Result<()> {
         // -- Setup & Fixtures
         let dir = std::env::temp_dir().join(format!("rshell-rt-fit-{}", line!()));
@@ -940,6 +955,7 @@ mod tests {
     // -- Test Support
 
     /// Polls the worker until it returns the result of the latest apply.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 8")]
     fn wait_for_result(runtime: &mut WallpaperRuntime) -> Result<ApplyResult> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

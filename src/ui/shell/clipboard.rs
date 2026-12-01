@@ -170,6 +170,7 @@ impl ShellApp {
     }
 
     /// Clear every in-memory clipboard entry.
+    #[expect(clippy::disallowed_methods, reason = "legacy: lane 11")]
     pub fn clear_clipboard_history(&mut self, cx: &mut Context<Self>) {
         self.clipboard_history.clear();
         self.clipboard_clear_pending = false;

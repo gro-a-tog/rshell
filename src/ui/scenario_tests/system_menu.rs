@@ -125,6 +125,7 @@ fn test_ui_system_menu_toggle_system_menu_pages_and_clipboard_history_stay_on_th
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 9")]
 fn test_ui_system_menu_toggle_system_menu_notification_history_survives_close_and_reopen(
     cx: &mut TestAppContext,
 ) {

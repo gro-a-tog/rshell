@@ -108,6 +108,7 @@ fn test_ui_osd_new_notice_replaces_the_old_one_in_the_same_pill(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 4")]
 fn test_ui_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
@@ -143,6 +144,7 @@ fn test_ui_osd_pill_expires_and_closes_its_surface(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 4")]
 fn test_ui_osd_pill_surface_closes_after_the_frame_that_ends_its_slide(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures
@@ -214,6 +216,7 @@ fn test_ui_osd_pill_reduced_motion_crossfades_instead_of_sliding(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 4")]
 fn test_ui_osd_pill_frost_rises_only_as_far_as_what_is_behind_it_needs(cx: &mut TestAppContext) {
     run_scenario(cx, |cx| {
         // -- Setup & Fixtures

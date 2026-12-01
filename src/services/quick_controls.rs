@@ -90,6 +90,7 @@ fn bluetooth_path(objects: &zbus::fdo::ManagedObjects) -> zbus::Result<&OwnedObj
         .ok_or_else(|| zbus::Error::Failure("Bluetooth adapter unavailable".into()))
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn read_profiles(proxy: &Proxy<'_>) -> Vec<String> {
     proxy
         .get_property::<Vec<HashMap<String, OwnedValue>>>("Profiles")
@@ -99,6 +100,7 @@ fn read_profiles(proxy: &Proxy<'_>) -> Vec<String> {
         .collect()
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn read(bus: &Connection) -> State {
     let wifi = wifi(bus).ok().and_then(|proxy| {
         let hardware = proxy.get_property::<bool>("WirelessHardwareEnabled").ok()?;
@@ -157,6 +159,7 @@ fn read(bus: &Connection) -> State {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 fn apply(bus: &Connection, action: RadioOrPower) -> zbus::Result<()> {
     match action {
         RadioOrPower::Wifi(enabled) => wifi(bus)?.set_property("WirelessEnabled", enabled)?,
@@ -182,6 +185,7 @@ fn apply(bus: &Connection, action: RadioOrPower) -> zbus::Result<()> {
     Ok(())
 }
 
+#[expect(clippy::disallowed_methods, reason = "legacy: lane 12")]
 pub fn run(action: Option<Action>) -> Result<(Option<State>, Option<crate::Error>)> {
     let action = match action {
         Some(Action::Session(action)) => return session_action(action).map(|()| (None, None)),
