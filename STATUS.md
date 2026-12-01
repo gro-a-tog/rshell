@@ -51,7 +51,9 @@ The shell is implemented in small, independently verified slices. Offline checks
 
 ## Follow-up
 
+- Finish colour emoji coverage when the UI font also contains the requested glyph. Prefer the colour emoji font for emoji presentation and keep text presentation monochrome. Verify overlapping glyphs with DejaVu Sans in regular, semibold, and bold text.
 - Evaluate whether rshell should expose Night Light schedule and temperature settings. Decide how changes would persist and who would own the configuration before adding controls.
+
 ## UI thread audit
 
 | Path | Execution |
